@@ -139,6 +139,7 @@
 
 # Regenerated before being run by .bat
 /bin/TestRunner.exe
+/bin/PCUDiffTester.exe
 /bin/GitIgnoreTester.exe
 
 
