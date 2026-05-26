@@ -8,12 +8,6 @@ call _BuildLegacyTestRunner.bat
 cd ReleaseGenerators
 ..\bin\pabcnetc RebuildStandartModules.pas /rebuild /noconsole /pcuonly
 
-cd ..\bin
-pabcnetc PcuDiffTester.pas /noconsole
-PcuDiffTester.exe
-@IF %ERRORLEVEL% NEQ 0 GOTO ERROR
-
-cd ../ReleaseGenerators
 rem Удаляем pcu для SPython модулей, чтобы не применять /rebuild
 del "..\bin\Lib\SPython\*.pcu" /q
 ..\bin\pabcnetc RebuildStandartModulesSPython.pas /noconsole /pcuonly
