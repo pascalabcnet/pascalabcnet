@@ -17,6 +17,7 @@ GUI, обновление пакетов и интеграция в IDE — НЕ
 - NuGet-библиотека: dotnet build NuGet\PascalABCNet.NuGet.slnx -c Release -v q --nologo -p:PABCNET_LEGACY_ONLY=false
 - Тесты: dotnet run --project tests\NuGetRestoreTests\NuGetRestoreTests.csproj -c Release -p:PABCNET_LEGACY_ONLY=false
 - NuGetTools (появится в задаче 2): dotnet build NuGetTools\PabcNuGet.slnx -c Release -v q --nologo
+- scripts\build-net10-runtime.ps1 собирает bin-net10 — prerequisite для LSP-тестов.
 - Флаг PABCNET_LEGACY_ONLY=false обязателен для modern/net10-проектов репозитория:
   без него dual-target собирается как net472 → CS1061/CS0117 про PABCNET_MODERN.
 - ЗАПРЕЩЕНО: _RegisterHelixNUnit.bat, _GenerateAllSetups.bat, _RebuildReleaseAndRunTests.bat,

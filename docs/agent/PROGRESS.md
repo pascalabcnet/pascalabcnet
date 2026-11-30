@@ -14,3 +14,16 @@
   современная сборка требует `-p:PABCNET_LEGACY_ONLY=false`.
 - 2026-11-30: NuGetRestoreTests (offline): 7 PASS; LSP-тест возврата версии 1.1.0→1.0.0 падает.
   Без `-p:PABCNET_LEGACY_ONLY=false` тесты не собираются (CS1061, legacy net472).
+## Матрица режимов NuGetRestoreTests (offline, 2026-11-30)
+| режим (флаг) | итог |
+|---|---|
+| default (без флага) | 7 PASS, затем LSP 1.1.0→1.0.0 FAIL — KNOWN-UPSTREAM (Program.cs:788, 2/2) |
+| --manual-intellisense | PASS |
+| --module-intellisense | FAIL: AssemblyLoadContext ещё удерживается компилятором |
+| --module-packages | FAIL: нет предупреждения при совместимой версии |
+| --package-directives | PASS |
+| --source-defaults | PASS |
+| --restore-progress | PASS |
+| --restore-concurrency | PASS |
+| --framework-assemblies | PASS |
+| --controller | FAIL: LSP completion не видит член пакета (вероятно тот же upstream-дефект) |

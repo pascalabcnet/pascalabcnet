@@ -16,3 +16,10 @@ Dual-target проекты (`CodeCompletion`, `PascalABCLanguageInfo`, `PascalAB
 `PascalABCNet.LanguageServices.csproj`; версия уже есть в global cache.
 `packages.lock.json` тестов перегенерирован `dotnet restore --force-evaluate`,
 дифф — одна строка транзитивной зависимости.
+
+## 2026-11-30 — Падение LSP-теста версий — upstream-дефект
+Тест `Program.cs:788` (переключение 1.1.0 → 1.0.0) воспроизводится 2/2 после
+сборки `bin-net10`. Гипотеза: кэш IntelliSense-моделей в LanguageServer не
+возвращает DLL исходной версии. К restore/search/pack отношения не имеет;
+вне скоупа Проекта №1. При необходимости — issue в pascalabcnet/pascalabcnet
+с воспроизведением.
