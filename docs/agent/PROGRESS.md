@@ -43,4 +43,8 @@
 - 2026-11-30: задача 5 — `push` в CLI (`PackageUpdateResource.Push`, NuGet.Protocol 7.9.0).
   Проверено: pack → push → `versions`/`search` → restore из BaGet; 409 (дубликат), 401 (неверный ключ),
   нет файла/источника/ключа — сообщение и exit 1.
+- 2026-11-30: демо этапа 1 — `NuGetTools/Demo`: CaesarCipher + мини-тесты, pack нашим
+  Packager, push CLI (409 = уже опубликован), поиск/версии, `demo.pas` на чистом `.cache`.
+  Репетиция 0–7: `Тулезх, плу!`, кеш `caesarcipher\1.0.0` — на месте.
+- Демо этапа 1 подготовлено: NuGetTools/Demo/DEMO.md, репетиция пройдена.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

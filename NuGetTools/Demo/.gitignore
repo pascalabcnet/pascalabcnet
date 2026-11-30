@@ -1,0 +1,7 @@
+bin/
+obj/
+.cache/
+*.nupkg
+demo.exe
+demo.deps.json
+demo.runtimeconfig.json
