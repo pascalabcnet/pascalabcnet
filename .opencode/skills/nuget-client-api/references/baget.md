@@ -111,11 +111,12 @@ dotnet nuget push MyLibrary.1.0.0.nupkg `
 # поиск
 Invoke-RestMethod "http://localhost:5000/v3/search?q=MyLibrary"
 
-# версии пакета (flat container)
-Invoke-RestMethod "http://localhost:5000/v3-flatcontainer/mylibrary/index.json"
+# версии пакета (flat container; URL берётся из ресурса PackageBaseAddress
+# сервис-индекса, у BaGet это /v3/package, а не /v3-flatcontainer)
+Invoke-RestMethod "http://localhost:5000/v3/package/mylibrary/index.json"
 
 # скачивание
-Invoke-WebRequest "http://localhost:5000/v3-flatcontainer/mylibrary/1.0.0/mylibrary.1.0.0.nupkg" `
+Invoke-WebRequest "http://localhost:5000/v3/package/mylibrary/1.0.0/mylibrary.1.0.0.nupkg" `
   -OutFile MyLibrary.1.0.0.downloaded.nupkg
 ```
 
@@ -129,9 +130,15 @@ URL символов: `http://localhost:5000/api/download/symbols` (Docker — �
 
 ## Замечания
 
-- Release-архив BaGet старый; для .NET 10 SDK он запускается как есть, отдельных шагов нет.
+- Репозиторий upstream застрял на `netcoreapp3.1` (EOL, последний коммит 2023).
+  SDK 10 его собирает; запуск — self-contained publish, чтобы не ставить runtime 3.1:
+  `dotnet publish src/BaGet/BaGet.csproj -c Release -r win-x64 --self-contained true -p:NoWarn=NU1605`.
+  `NU1605` — конфликт неиспользуемого Azure-провайдера.
+- Flat container у BaGet — `/v3/package/{id}/...` (ресурс `PackageBaseAddress`
+  в сервис-индексе); `/v3-flatcontainer` не обслуживается.
 - Состояние (пакеты + SQLite) лежит в `Storage.Path` и `Database.ConnectionString` —
-  при Docker это том `baget-data`.
+  при Docker это том `baget-data`. `Storage.Path` — корень: BaGet сам добавляет
+  подпапку `packages`.
 - `ApiKey` — общий секрет, не пользователь и не токен; заголовок `X-NuGet-ApiKey`.
 - Проверка «пакет появился» должна идти через API (`/v3/search`, flat-container),
   а не только по коду ответа push.

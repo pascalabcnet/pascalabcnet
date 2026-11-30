@@ -3,7 +3,7 @@
 ## Задачи
 - [x] 1. Документ-схема инфраструктуры → docs/agent/nuget-infrastructure.md
 - [x] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
-- [ ] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
+- [x] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
 - [ ] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
 - [ ] 5. Публикация из программы + поиск опубликованного пакета
 
@@ -34,4 +34,7 @@
 - 2026-11-30: задача 2 — `NuGetTools/PabcNuGet.Cli` (search/versions/info, NuGet.Protocol 7.9.0,
   `--source` для будущего BaGet). Проверено на nuget.org: Bogus, Newtonsoft.Json 13.0.3,
   Microsoft.Data.Sqlite 10.0.13, несуществующий пакет. Тест парсера — `PabcNuGet.Cli.Tests`.
+- 2026-11-30: задача 3 — BaGet без Docker (`NuGetTools/baget-local`): start/stop-скрипт,
+  self-contained publish, данные в `..\BaGetData` (вне репо), SampleLib → nupkg.
+  Проверено: push, restore во временную папку, `versions`/`search` CLI, `/v3/package` и `/v3/search`.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.
