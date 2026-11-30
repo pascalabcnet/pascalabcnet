@@ -1,7 +1,7 @@
 # Прогресс этапа 1 — Проект №1 (DLL → .nupkg → publish → search)
 
 ## Задачи
-- [ ] 1. Документ-схема инфраструктуры → docs/agent/nuget-infrastructure.md
+- [x] 1. Документ-схема инфраструктуры → docs/agent/nuget-infrastructure.md
 - [ ] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
 - [ ] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
 - [ ] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
