@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="PabcNuGet.Cli/PabcNuGet.Cli.csproj" />
+  <Project Path="PabcNuGet.Cli.Tests/PabcNuGet.Cli.Tests.csproj" />
+</Solution>

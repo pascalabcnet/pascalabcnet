@@ -2,7 +2,7 @@
 
 ## Задачи
 - [x] 1. Документ-схема инфраструктуры → docs/agent/nuget-infrastructure.md
-- [ ] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
+- [x] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
 - [ ] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
 - [ ] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
 - [ ] 5. Публикация из программы + поиск опубликованного пакета
@@ -31,4 +31,7 @@
 - 2026-11-30: падения тестов классифицированы — docs/agent/KNOWN-ISSUES.md.
 - 2026-11-30: smoke: `pabcnetcclear smoke.pas` с `{$package Newtonsoft.Json 13.0.3}` → OK;
   `dotnet smoke.exe` → `{"answer":42}` (пакет из global cache).
+- 2026-11-30: задача 2 — `NuGetTools/PabcNuGet.Cli` (search/versions/info, NuGet.Protocol 7.9.0,
+  `--source` для будущего BaGet). Проверено на nuget.org: Bogus, Newtonsoft.Json 13.0.3,
+  Microsoft.Data.Sqlite 10.0.13, несуществующий пакет. Тест парсера — `PabcNuGet.Cli.Tests`.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

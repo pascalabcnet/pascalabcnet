@@ -23,3 +23,10 @@ Dual-target проекты (`CodeCompletion`, `PascalABCLanguageInfo`, `PascalAB
 возвращает DLL исходной версии. К restore/search/pack отношения не имеет;
 вне скоупа Проекта №1. При необходимости — issue в pascalabcnet/pascalabcnet
 с воспроизведением.
+
+## 2026-11-30 — NuGetTools изолирован от корневого Directory.Build.props
+Корневой props задаёт `PABCNET_LEGACY_ONLY`/`PABCNET_MODERN` и уводит вывод
+dual-target проектов в корневой `bin-net10`. Консольным прототипам это не нужно.
+`NuGetTools/Directory.Build.props` пустой: MSBuild останавливает поиск props
+на ближайшем файле, наследование корневого не происходит. Все проекты
+NuGetTools — чистый net10.0 и собираются без флага `PABCNET_LEGACY_ONLY=false`.
