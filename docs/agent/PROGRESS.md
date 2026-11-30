@@ -17,7 +17,7 @@
 ## Матрица режимов NuGetRestoreTests (offline, 2026-11-30)
 | режим (флаг) | итог |
 |---|---|
-| default (без флага) | 7 PASS, затем LSP 1.1.0→1.0.0 FAIL — KNOWN-UPSTREAM (Program.cs:788, 2/2) |
+| default (без флага) | 7 PASS, затем LSP 1.1.0→1.0.0 FAIL — KNOWN-UPSTREAM (Program.cs:789, 2/2) |
 | --manual-intellisense | PASS |
 | --module-intellisense | FAIL: AssemblyLoadContext ещё удерживается компилятором |
 | --module-packages | FAIL: нет предупреждения при совместимой версии |
@@ -27,3 +27,8 @@
 | --restore-concurrency | PASS |
 | --framework-assemblies | PASS |
 | --controller | FAIL: LSP completion не видит член пакета (вероятно тот же upstream-дефект) |
+
+- 2026-11-30: падения тестов классифицированы — docs/agent/KNOWN-ISSUES.md.
+- 2026-11-30: smoke: `pabcnetcclear smoke.pas` с `{$package Newtonsoft.Json 13.0.3}` → OK;
+  `dotnet smoke.exe` → `{"answer":42}` (пакет из global cache).
+- Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.
