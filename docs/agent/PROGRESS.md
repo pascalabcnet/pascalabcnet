@@ -4,7 +4,7 @@
 - [x] 1. Документ-схема инфраструктуры → docs/agent/nuget-infrastructure.md
 - [x] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
 - [x] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
-- [ ] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
+- [x] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
 - [ ] 5. Публикация из программы + поиск опубликованного пакета
 
 ## Журнал
@@ -37,4 +37,7 @@
 - 2026-11-30: задача 3 — BaGet без Docker (`NuGetTools/baget-local`): start/stop-скрипт,
   self-contained publish, данные в `..\BaGetData` (вне репо), SampleLib → nupkg.
   Проверено: push, restore во временную папку, `versions`/`search` CLI, `/v3/package` и `/v3/search`.
+- 2026-11-30: задача 4 — `NuGetTools/PabcNuGet.Packager` (DLL → nupkg, NuGet.Packaging 7.9.0).
+  Проверено: `SampleLib.dll` → `SampleLib.1.0.0.nupkg` → push в BaGet → `versions`/`search` →
+  restore во временную папку, `lib/net10.0/SampleLib.dll` на месте.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

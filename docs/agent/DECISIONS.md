@@ -30,3 +30,11 @@ dual-target проектов в корневой `bin-net10`. Консольны
 `NuGetTools/Directory.Build.props` пустой: MSBuild останавливает поиск props
 на ближайшем файле, наследование корневого не происходит. Все проекты
 NuGetTools — чистый net10.0 и собираются без флага `PABCNET_LEGACY_ONLY=false`.
+
+## 2026-11-30 — Package Builder: сигнатура и выходной файл
+`PabcNuGet.Packager <dll> <packageId> <version> <author> <description> [targetFramework]`,
+targetFramework по умолчанию `net10.0`. Аргументы позиционные, без флагов — минимум
+ветвящейся логики. DLL кладётся в `lib/<tfm>/<имя>.dll` (`PhysicalPackageFile`),
+выходной файл — `<Id>.<normalized Version>.nupkg` в текущем каталоге (путь печатается).
+Ошибки (нет DLL, невалидные version/PackageId, пустые author/description, число
+аргументов) — короткое сообщение и exit 1, без стектрейса.
