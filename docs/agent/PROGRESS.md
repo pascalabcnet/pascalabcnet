@@ -5,7 +5,7 @@
 - [x] 2. Поиск пакетов nuget.org (ID, Version, Description, Authors, зависимости, список версий)
 - [x] 3. Локальный репозиторий BaGet (push / download / версии / поиск)
 - [x] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
-- [ ] 5. Публикация из программы + поиск опубликованного пакета
+- [x] 5. Публикация из программы + поиск опубликованного пакета
 
 ## Журнал
 - 2026-12-01: настройка OpenCode; созданы скиллы pabc-nuget-map, nuget-client-api и команда /docs-bootstrap.
@@ -40,4 +40,7 @@
 - 2026-11-30: задача 4 — `NuGetTools/PabcNuGet.Packager` (DLL → nupkg, NuGet.Packaging 7.9.0).
   Проверено: `SampleLib.dll` → `SampleLib.1.0.0.nupkg` → push в BaGet → `versions`/`search` →
   restore во временную папку, `lib/net10.0/SampleLib.dll` на месте.
+- 2026-11-30: задача 5 — `push` в CLI (`PackageUpdateResource.Push`, NuGet.Protocol 7.9.0).
+  Проверено: pack → push → `versions`/`search` → restore из BaGet; 409 (дубликат), 401 (неверный ключ),
+  нет файла/источника/ключа — сообщение и exit 1.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

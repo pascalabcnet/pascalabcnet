@@ -38,3 +38,10 @@ targetFramework по умолчанию `net10.0`. Аргументы позиц
 выходной файл — `<Id>.<normalized Version>.nupkg` в текущем каталоге (путь печатается).
 Ошибки (нет DLL, невалидные version/PackageId, пустые author/description, число
 аргументов) — короткое сообщение и exit 1, без стектрейса.
+## 2026-11-30 — Программная публикация: сигнатура push и ApiKey
+`PabcNuGet.Cli push <nupkg> --source <url> --api-key <key>`; источник и ключ обязательны,
+без них — ошибка и exit 1. Используется `PackageUpdateResource.Push` (NuGet.Protocol 7.9.0)
+с `skipDuplicate: false`: 409 → «пакет уже существует», 401/403 → сообщение о ключе/доступе.
+`allowInsecureConnections` включается только для http-loopback (127.0.0.1/localhost) — BaGet.
+ApiKey нигде не хранится: передаётся только аргументом командной строки; ключ тестового
+BaGet задаётся в `baget.ps1` через env `ApiKey`.

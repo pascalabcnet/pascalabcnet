@@ -1,3 +1,4 @@
+using System.Net;
 using NuGet.Common;
 using NuGet.Packaging;
 using NuGet.Packaging.Core;
@@ -40,6 +41,7 @@ static async Task<int> RunAsync(string[] args)
     {
         "search" => await SearchAsync(command.Argument, command.Source),
         "versions" => await VersionsAsync(command.Argument, command.Source),
+        "push" => await PushAsync(command.Argument, command.Source, command.ApiKey!),
         _ => await InfoAsync(command.Argument, command.Version, command.Source),
     };
 }
@@ -52,6 +54,7 @@ static void PrintUsage()
           search <term> [--source <url>]    топ-10 пакетов
           versions <id> [--source <url>]    все версии, новые сверху
           info <id> [--version <v>]         сведения о пакете
+          push <nupkg> --source <url> --api-key <key>   публикация пакета
 
         Источник по умолчанию: https://api.nuget.org/v3/index.json
         """);
@@ -178,6 +181,71 @@ static async Task<int> InfoAsync(string id, string? versionText, string source)
     Console.WriteLine($"Dependencies: {FormatDependencies(package.DependencySets)}");
 
     return 0;
+}
+
+static async Task<int> PushAsync(string packagePath, string source, string apiKey)
+{
+    var fullPath = Path.GetFullPath(packagePath);
+    if (!File.Exists(fullPath))
+    {
+        Console.Error.WriteLine($"Файл не найден: {fullPath}");
+        return 1;
+    }
+
+    var repository = Repository.Factory.GetCoreV3(source);
+    var update = await repository.GetResourceAsync<PackageUpdateResource>();
+    if (update is null)
+    {
+        Console.Error.WriteLine($"Источник не поддерживает публикацию: {source}");
+        return 1;
+    }
+
+    var allowInsecure = Uri.TryCreate(source, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttp
+        && uri.IsLoopback;
+
+    try
+    {
+        await update.Push(
+            packagePaths: new[] { fullPath },
+            symbolSource: null,
+            timeoutInSecond: 300,
+            disableBuffering: false,
+            getApiKey: _ => apiKey,
+            getSymbolApiKey: _ => null!,
+            noServiceEndpoint: false,
+            skipDuplicate: false,
+            symbolPackageUpdateResource: null,
+            allowInsecureConnections: allowInsecure,
+            log: NullLogger.Instance);
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Не удалось опубликовать: {DescribePushError(ex)}");
+        return 1;
+    }
+
+    Console.WriteLine($"Опубликовано: {Path.GetFileName(fullPath)} → {source}");
+    return 0;
+}
+
+static string DescribePushError(Exception ex)
+{
+    for (Exception? current = ex; current is not null; current = current.InnerException)
+    {
+        if (current is HttpRequestException { StatusCode: { } status })
+        {
+            return status switch
+            {
+                HttpStatusCode.Unauthorized => "неверный или отсутствующий ApiKey (401).",
+                HttpStatusCode.Forbidden => "доступ запрещён (403).",
+                HttpStatusCode.Conflict => "пакет уже существует (409).",
+                _ => $"HTTP {(int)status} ({status}).",
+            };
+        }
+    }
+
+    return ex.Message;
 }
 
 static string FormatDependencies(IEnumerable<PackageDependencyGroup> groups)
