@@ -101,6 +101,17 @@ internal static partial class Program
                 await CheckNativeConflicts(work);
                 return 0;
             }
+            if (args.Contains("--lsp-package-reload"))
+            {
+                string feed = Path.Combine(work, "feed");
+                Directory.CreateDirectory(feed);
+                CreatePackage(feed, DependencyId, "1.0.0", "TestDependency", false, false);
+                CreatePackage(feed, RootId, "1.0.0", "TestRoot", true, true);
+                CreatePackage(feed, RootId, "1.1.0", "TestRoot", true, true);
+                await CheckLanguageServerProtocol(work, fresh: true);
+                await CheckLanguageServerProtocol(work);
+                return 0;
+            }
             await CheckRestore(work);
             if (args.Contains("--native-assets"))
             {
@@ -640,9 +651,9 @@ internal static partial class Program
         Console.WriteLine("PASS: NuGet IntelliSense, transitive assets and DLL version switching across open documents and services.");
     }
 
-    private static async Task CheckLanguageServerProtocol(string work)
+    private static async Task CheckLanguageServerProtocol(string work, bool fresh = false)
     {
-        string directory = Path.Combine(work, "lsp");
+        string directory = Path.Combine(work, fresh ? "lsp-fresh" : "lsp");
         Directory.CreateDirectory(directory);
         WriteConfiguration(Path.Combine(directory, "NuGet.Config"),
             Path.Combine(work, "feed"), Path.Combine(work, "lsp-packages"));
@@ -679,6 +690,7 @@ internal static partial class Program
         };
         server.StartInfo.ArgumentList.Add(serverAssembly);
         server.StartInfo.ArgumentList.Add("--stdio");
+        server.StartInfo.Environment.Remove("NUGET_PACKAGES");
         Check(server.Start(), "The language server did not start.");
         Task<string> stderr = server.StandardError.ReadToEndAsync();
         try
@@ -697,43 +709,50 @@ internal static partial class Program
             using (await ReadLspResponseAsync(output, 1, timeout.Token)) { }
             await WriteLspAsync(input, new { jsonrpc = "2.0", method = "initialized", @params = new { } }, timeout.Token);
 
-            string directFile = Path.Combine(directory, "DirectReferenceLsp.pas");
-            string directAssembly = Path.Combine(directory, "TestRoot.dll");
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "lib", "TestRoot.dll"),
-                directAssembly);
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "lib", "TestDependency.dll"),
-                Path.Combine(directory, "TestDependency.dll"));
-            string directSource = "{$reference 'TestRoot.dll'}\n" +
-                "begin\n  Println(NuGetRestoreFixture.Root.Value);\nend.\n";
-            File.WriteAllText(directFile, directSource);
-            string directUri = new Uri(directFile).AbsoluteUri;
-            int directDot = directSource.IndexOf("Root.Value", StringComparison.Ordinal) +
-                "Root.".Length;
-            await WriteLspAsync(input, new
-            {
-                jsonrpc = "2.0", method = "textDocument/didOpen",
-                @params = new { textDocument = new
-                    { uri = directUri, languageId = "pascal", version = 1, text = directSource } }
-            }, timeout.Token);
-            using (var originalDirect = await RequestLspPositionAsync(input, output, 10,
-                       "textDocument/completion", directUri, directSource, directDot, timeout.Token))
-                Check(!originalDirect.RootElement.GetProperty("result").GetProperty("items")
-                    .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "OnlyInV2"),
-                    "LSP started with the wrong direct-reference DLL version.");
+            if (!fresh)
+                await CheckDirectReference();
 
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "v2", "lib", "TestRoot.dll"),
-                directAssembly, overwrite: true);
-            File.SetLastWriteTimeUtc(directAssembly, DateTime.UtcNow.AddSeconds(3));
-            using (var updatedDirect = await RequestLspPositionAsync(input, output, 11,
-                       "textDocument/completion", directUri, directSource, directDot, timeout.Token))
-                Check(updatedDirect.RootElement.GetProperty("result").GetProperty("items")
-                    .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "OnlyInV2"),
-                    "LSP retained the old direct-reference DLL without a Pascal edit.");
-            await WriteLspAsync(input, new
+            async Task CheckDirectReference()
             {
-                jsonrpc = "2.0", method = "textDocument/didClose",
-                @params = new { textDocument = new { uri = directUri } }
-            }, timeout.Token);
+                string directFile = Path.Combine(directory, "DirectReferenceLsp.pas");
+                string directAssembly = Path.Combine(directory, "TestRoot.dll");
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "lib", "TestRoot.dll"),
+                    directAssembly);
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "lib", "TestDependency.dll"),
+                    Path.Combine(directory, "TestDependency.dll"));
+                string directSource = "{$reference 'TestRoot.dll'}\n" +
+                    "begin\n  Println(NuGetRestoreFixture.Root.Value);\nend.\n";
+                File.WriteAllText(directFile, directSource);
+                string directUri = new Uri(directFile).AbsoluteUri;
+                int directDot = directSource.IndexOf("Root.Value", StringComparison.Ordinal) +
+                    "Root.".Length;
+                await WriteLspAsync(input, new
+                {
+                    jsonrpc = "2.0", method = "textDocument/didOpen",
+                    @params = new { textDocument = new
+                        { uri = directUri, languageId = "pascal", version = 1, text = directSource } }
+                }, timeout.Token);
+                using (var originalDirect = await RequestLspPositionAsync(input, output, 10,
+                           "textDocument/completion", directUri, directSource, directDot, timeout.Token))
+                    Check(!originalDirect.RootElement.GetProperty("result").GetProperty("items")
+                        .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "OnlyInV2"),
+                        "LSP started with the wrong direct-reference DLL version.");
+
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "v2", "lib", "TestRoot.dll"),
+                    directAssembly, overwrite: true);
+                File.SetLastWriteTimeUtc(directAssembly, DateTime.UtcNow.AddSeconds(3));
+                using (var updatedDirect = await RequestLspPositionAsync(input, output, 11,
+                           "textDocument/completion", directUri, directSource, directDot, timeout.Token))
+                    Check(updatedDirect.RootElement.GetProperty("result").GetProperty("items")
+                        .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "OnlyInV2"),
+                        "LSP retained the old direct-reference DLL without a Pascal edit.");
+                await WriteLspAsync(input, new
+                {
+                    jsonrpc = "2.0", method = "textDocument/didClose",
+                    @params = new { textDocument = new { uri = directUri } }
+                }, timeout.Token);
+
+            }
 
             await WriteLspAsync(input, new
             {
@@ -744,9 +763,11 @@ internal static partial class Program
             int dotOffset = source.IndexOf("Root.Value", StringComparison.Ordinal) + "Root.".Length;
             using var completion = await RequestLspPositionAsync(input, output, 2,
                 "textDocument/completion", uri, source, dotOffset, timeout.Token);
-            Check(completion.RootElement.GetProperty("result").GetProperty("items")
-                .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "Value"),
-                "LSP completion did not expose the NuGet package member.");
+            var initialItems = completion.RootElement.GetProperty("result").GetProperty("items")
+                .EnumerateArray().Select(item => item.GetProperty("label").GetString()).ToArray();
+            Check(initialItems.Contains("Value") && !initialItems.Contains("OnlyInV2"),
+                "Unexpected initial LSP completion for package 1.0.0. Actual items: [" +
+                string.Join(", ", initialItems) + "].");
 
             using var hover = await RequestLspPositionAsync(input, output, 3,
                 "textDocument/hover", uri, source, dotOffset + 1, timeout.Token);
@@ -786,8 +807,11 @@ internal static partial class Program
             var revertedItems = revertedCompletion.RootElement.GetProperty("result").GetProperty("items")
                 .EnumerateArray().Select(item => item.GetProperty("label").GetString()).ToArray();
             Check(revertedItems.Contains("Value") && !revertedItems.Contains("OnlyInV2"),
-                "LSP did not restore the original package DLL after switching back to 1.0.0.");
-            Console.WriteLine("PASS: NuGet completion, hover, signature help and DLL version switching over LSP stdio.");
+                "Unexpected LSP completion after switching back to 1.0.0. " +
+                "Expected Value and no OnlyInV2. Actual items: [" +
+                string.Join(", ", revertedItems) + "].");
+            Console.WriteLine("PASS: NuGet completion, hover, signature help and DLL version switching over LSP stdio (" +
+                (fresh ? "fresh server" : "after replacing a direct reference") + ").");
         }
         finally
         {

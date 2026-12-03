@@ -324,6 +324,8 @@ namespace PascalABCCompiler.TreeConverter
             SystemLibrary.SystemLibInitializer.read_procedure = null;
             SystemLibrary.SystemLibInitializer.write_procedure = null;
             SystemLibrary.SystemLibInitializer.writeln_procedure = null;
+            SystemLibrary.SystemLibInitializer.print_procedure = null;
+            SystemLibrary.SystemLibInitializer.println_procedure = null;
             SystemLibrary.SystemLibInitializer.readln_procedure = null;
             SystemLibrary.SystemLibInitializer.TextFileType = null;
             SystemLibrary.SystemLibInitializer.TextFileInitProcedure = null;

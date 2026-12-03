@@ -348,6 +348,9 @@ namespace CodeCompletion
             finally
             {
                 semanticCompiler.ClearAll();
+                // The language's semantic visitor outlives this temporary compiler.
+                // Drop its PABCSystem/PCU graph before a later request unloads DLLs.
+                semanticCompiler.SyntaxTreeToSemanticTreeConverter.Reset();
             }
 #else
                 compiler = new Compiler();
