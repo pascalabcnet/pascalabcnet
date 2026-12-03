@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using PascalABCCompiler;
 using System.Linq;
+using System.Windows.Forms;
 
 namespace VisualPascalABCPlugins
 {
@@ -51,8 +52,12 @@ namespace VisualPascalABCPlugins
             this.workbench = workbench;
         }
 
-        bool AddMenuSeparator = false;
-        bool AddToolBarSeparator = false;
+        private const int CodeTemplatesOrder = 0;
+        private const int PT4Order = 1;
+        private readonly List<(int Order, List<ToolStripMenuItem> Items)> menuGroups =
+            new List<(int Order, List<ToolStripMenuItem> Items)>();
+        private readonly List<(int Order, List<ToolStripButton> Items)> toolbarGroups =
+            new List<(int Order, List<ToolStripButton> Items)>();
         delegate void AddInGuiDelegate(IVisualPascalABCPlugin Plugin);
         private void AddInGUI(IVisualPascalABCPlugin Plugin)
         {
@@ -76,18 +81,11 @@ namespace VisualPascalABCPlugins
             if (ToolStripMenuItem == null) return;
             List<IPluginGUIItem> MenuItems=new List<IPluginGUIItem>(),ToolBarItems=new List<IPluginGUIItem>();
             Plugin.GetGUI(MenuItems, ToolBarItems);
-            if (MenuItems.Count > 1 && (ToolStripMenuItem.DropDownItems.Count > 0 && (ToolStripMenuItem.DropDownItems[ToolStripMenuItem.DropDownItems.Count - 1].Tag is IPluginGUIItem)))
-            {
-                ToolStripMenuItem.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
-                AddMenuSeparator = false;
-            }
+            int order = GetPluginOrder(Plugin);
             if (MenuItems.Count > 0)
             {
-                if (AddMenuSeparator)
-                {
-                    AddMenuSeparator = false;
-                    ToolStripMenuItem.DropDownItems.Add(new System.Windows.Forms.ToolStripSeparator());
-                }
+                int nextGroup = menuGroups.FindIndex(group => group.Order > order);
+                var items = new List<ToolStripMenuItem>();
                 foreach (IPluginGUIItem Item in MenuItems)
                 {
                     System.Windows.Forms.ToolStripMenuItem menuItem = new System.Windows.Forms.ToolStripMenuItem();
@@ -101,24 +99,19 @@ namespace VisualPascalABCPlugins
                     if (Item.ShortcutKeyDisplayString != null)
                         menuItem.ShortcutKeyDisplayString = Item.ShortcutKeyDisplayString;
                     menuItem.Click += new EventHandler(item_Click);
-                    ToolStripMenuItem.DropDownItems.Add(menuItem);
+                    if (nextGroup < 0)
+                        ToolStripMenuItem.DropDownItems.Add(menuItem);
+                    else
+                        ToolStripMenuItem.DropDownItems.Insert(ToolStripMenuItem.DropDownItems.IndexOf(menuGroups[nextGroup].Items[0]), menuItem);
+                    items.Add(menuItem);
                     PascalABCCompiler.StringResources.SetTextForObject(menuItem, "");
                 }
-            }
-            if (MenuItems.Count > 1)
-                AddMenuSeparator = true;
-            if (ToolStrip.Items.Count > 0 && !(ToolStrip.Items[ToolStrip.Items.Count - 1] is System.Windows.Forms.ToolStripSeparator) && ToolBarItems.Count > 1 && ((ToolStrip.Items[ToolStrip.Items.Count - 1].Tag is IPluginGUIItem)))
-            {
-                ToolStrip.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-                AddToolBarSeparator = false;
+                menuGroups.Insert(nextGroup < 0 ? menuGroups.Count : nextGroup, (order, items));
             }
             if (ToolBarItems.Count > 0)
             {
-                if (AddToolBarSeparator)
-                {
-                    AddToolBarSeparator = false;
-                    ToolStrip.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-                }
+                int nextGroup = toolbarGroups.FindIndex(group => group.Order > order);
+                var buttons = new List<ToolStripButton>();
                 foreach (IPluginGUIItem Item in ToolBarItems)
                 {
                     System.Windows.Forms.ToolStripButton button = null;
@@ -130,17 +123,65 @@ namespace VisualPascalABCPlugins
                     button.Click += new EventHandler(button_Click);
                     button.Tag = Item;
                     Item.toolStripButton = button;
-                    ToolStrip.Items.Add(button);
+                    if (nextGroup < 0)
+                        ToolStrip.Items.Add(button);
+                    else
+                        ToolStrip.Items.Insert(ToolStrip.Items.IndexOf(toolbarGroups[nextGroup].Items[0]), button);
+                    buttons.Add(button);
                     PascalABCCompiler.StringResources.SetTextForObject(button, "");
                 }
+                toolbarGroups.Insert(nextGroup < 0 ? toolbarGroups.Count : nextGroup, (order, buttons));
             }
-            if (ToolBarItems.Count > 1)
-                AddToolBarSeparator = true;
             //ToolStrip.Refresh();
             if (ToolStripMenuItem.Visible == false) 
                 ToolStripMenuItem.Visible = true;
             if (Plugin is IExtendedVisualPascalABCPlugin iex)
                 iex.AfterAddInGUI();
+        }
+
+        private static int GetPluginOrder(IVisualPascalABCPlugin plugin)
+        {
+            switch (plugin.GetType().Name)
+            {
+                case "CodeTemplates_VisualPascalABCPlugin": return CodeTemplatesOrder;
+                case "PT4Provider_VisualPascalABCPlugin": return PT4Order;
+                case "CompilerController_VisualPascalABCPlugin": return 2;
+                default: return 3;
+            }
+        }
+
+        private void AddPluginSeparators()
+        {
+            if (ToolStripMenuItem != null)
+                AddPluginSeparators(ToolStripMenuItem.DropDownItems, menuGroups, false);
+            if (ToolStrip != null)
+                AddPluginSeparators(ToolStrip.Items, toolbarGroups, true);
+        }
+
+        private static void AddPluginSeparators<T>(ToolStripItemCollection items,
+            List<(int Order, List<T> Items)> groups, bool toolbar) where T : ToolStripItem
+        {
+            int previousOrder = -1;
+            int previousCount = 0;
+            foreach (var group in groups)
+            {
+                var available = group.Items.Where(item => item.Available).ToList();
+                if (available.Count == 0)
+                    continue;
+                bool sameToolbarGroup = toolbar && previousOrder == CodeTemplatesOrder && group.Order == PT4Order;
+                bool followsCodeOrPT4 = previousOrder == CodeTemplatesOrder || (toolbar && previousOrder == PT4Order);
+                if (!sameToolbarGroup && previousCount != 0 && (followsCodeOrPT4 || previousCount > 1 || available.Count > 1))
+                {
+                    int index = items.IndexOf(available[0]);
+                    int previous = index - 1;
+                    while (previous >= 0 && !items[previous].Available)
+                        previous--;
+                    if (previous >= 0 && !(items[previous] is ToolStripSeparator))
+                        items.Insert(index, new ToolStripSeparator());
+                }
+                previousOrder = group.Order;
+                previousCount = available.Count;
+            }
         }
         void button_Click(object sender, EventArgs e)
         {
@@ -201,7 +242,7 @@ namespace VisualPascalABCPlugins
                     //если dll не нетовская
                 }
             }
-            
+            VisualEnvironmentCompiler.BeginInvoke(new Action(AddPluginSeparators));
         }
     }
 }
