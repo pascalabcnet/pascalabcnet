@@ -266,6 +266,8 @@ internal static partial class Program
             CodeCompletion.CodeCompletionBootstrap.Initialize("en");
             PascalABCCompiler.StringResources.ResDirectoryName = Path.Combine(compilerDirectory, "Lng", "Eng");
             var instance = new PascalABCCompiler.Compiler();
+            var compilerMessages = new List<string>();
+            instance.OnCompilerMessage += compilerMessages.Add;
             int restores = 0;
             instance.OnChangeCompilerState += (_, state, _) => {
                 if (state == PascalABCCompiler.CompilerState.NuGetRestoreStarting) restores++;
@@ -309,11 +311,17 @@ internal static partial class Program
             await CompilePersistent("", "1.0.0", true, "43");
             Console.WriteLine("PASS: one compiler returns to an earlier package version after a failed restore");
             File.WriteAllText(persistentUnit, Unit(Package(compatible) + Package(newer)));
+            compilerMessages.Clear();
             Check(instance.Compile() != null && instance.ErrorsList.Count == 0,
                 "Compatible batch failed: " + string.Join("; ", instance.ErrorsList));
-            Check(instance.Warnings.Any(w => w.Message.Contains("NuGet: dependency '") &&
-                    w.Message.Contains("1.1.0")),
-                "Compatible version resolution must produce a warning: " + string.Join("; ", instance.Warnings.Select(w => w.Message)));
+            Check(compilerMessages.Count(message => message.Contains("NuGet: dependency '") &&
+                    message.Contains(RootId) && message.Contains("1.1.0") &&
+                    message.Contains(compatible) && message.Contains(newer)) == 1,
+                "Compatible version resolution must produce one informational compiler message: " +
+                    string.Join("; ", compilerMessages));
+            Check(!instance.Warnings.Any(w => w.Message.Contains("NuGet: dependency '")),
+                "Compatible version resolution must not become a warning.");
+            Console.WriteLine("PASS: compatible dependency resolution reports one compiler message, not a warning");
             File.WriteAllText(persistentMain, "begin Println(7); end.");
             restores = 0;
             string? withoutPackage = instance.Compile();
