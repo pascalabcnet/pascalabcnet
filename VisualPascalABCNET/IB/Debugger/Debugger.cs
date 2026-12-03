@@ -660,7 +660,11 @@ namespace VisualPascalABC
             workbench.WidgetController.SetDebugTabsVisible(false);
             WorkbenchServiceFactory.OperationsService.ClearTabStack();
             workbench.WidgetController.EnableCodeCompletionToolTips(true);
+            // ProcessExited comes before NDebugger resets the native bindings.
+            if (dbg.Processes.Count == 0)
+                dbg.ResetBreakpoints();
             RemoveGotoBreakpoints();
+            currentBreakpoint = null;
             AssemblyHelper.Unload();
             CloseOldToolTip();
             workbench.ServiceContainer.EditorService.SetEditorDisabled(false);
