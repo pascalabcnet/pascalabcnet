@@ -651,6 +651,12 @@
     <EmbeddedResource Include="Resources\IntelliSense128\*.png">
       <LogicalName>VisualPascalABC.Resources.IntelliSense128.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Resources\CommandIcons\32\*.png">
+      <LogicalName>VisualPascalABC.Resources.CommandIcons.32.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\CommandIcons\128\*.png">
+      <LogicalName>VisualPascalABC.Resources.CommandIcons.128.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.Break.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.Continue.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.StepInto.png" />

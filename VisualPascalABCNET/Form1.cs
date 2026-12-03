@@ -6,6 +6,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Text;
 using System.Windows.Forms;
 using System.IO;
@@ -40,6 +42,8 @@ namespace VisualPascalABC
         }
 
         private const string MainFormTitle = "PascalABC.NET";
+        private readonly int commandIconSize;
+        private readonly Dictionary<string, Bitmap> commandIcons = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
         private static bool DesignerUseable = true;
 		private static bool ProjectsUseable = true;
 #if (DEBUG)
@@ -246,13 +250,19 @@ namespace VisualPascalABC
 
             //toolStripPanel.Size = new Size(toolStripPanel.Size.Width, toolStrip1.Height);
             toolStripPanel.AutoSize = true;
-            var gr = Graphics.FromHwnd(Handle);
-            if (gr.DpiX >= 96*2)
+            float dpiX;
+            using (var graphics = Graphics.FromHwnd(Handle))
+                dpiX = graphics.DpiX;
+            commandIconSize = GetCommandIconSize(dpiX);
+            if (commandIconSize != 0)
             {
-                toolStrip1.ImageScalingSize = new Size(32, 32);
-                menuStrip1.ImageScalingSize = new Size(32, 32);
-                //toolStripPanel.Size = new Size(toolStripPanel.Size.Width, 38);
-            } 
+                var iconSize = new Size(commandIconSize, commandIconSize);
+                toolStrip1.ImageScalingSize = iconSize;
+                menuStrip1.ImageScalingSize = iconSize;
+                cmEditor.ImageScalingSize = iconSize;
+                cm_Designer.ImageScalingSize = iconSize;
+                MainDockPanel.BottomTabIconSize = commandIconSize;
+            }
             serviceContainer = new WorkbenchServiceContainer();
 
             if (DebuggerVisible)
@@ -263,6 +273,9 @@ namespace VisualPascalABC
                 SetDebugButtonsEnabled(false);
                 SetRunButtonsEnabled(false);
             }
+
+            if (commandIconSize != 0)
+                ApplyCommandIcons();
             
             AddOwnedForm(CompilerForm1 = new CompilerForm());
             AddOwnedForm(AboutBox1 = new AboutBox());
@@ -302,6 +315,15 @@ namespace VisualPascalABC
             WorkbenchStorage.StandartDirectories.Add(Constants.SystemDirectoryIdent, System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().ManifestModule.FullyQualifiedName));
 
             RestoreDesktop();
+            if (commandIconSize != 0)
+            {
+                ApplyBottomWindowCommandIcon("OutputWindow", tsShowOutputWindow, OutputWindow);
+                ApplyBottomWindowCommandIcon("ErrorList", tsShowErrorsListWindow, ErrorsListWindow);
+                ApplyBottomWindowCommandIcon("CompilerMessages", tsShowCompilerConsoleWindow, CompilerConsoleWindow);
+                ApplyBottomWindowCommandIcon("FindSymbolResults", tsShowFindSymbolsResultWindow, FindSymbolsResultWindow);
+                ApplyBottomWindowCommandIcon("LocalVariables", tsShowDebugVariablesListWindow, DebugVariablesListWindow);
+                ApplyBottomWindowCommandIcon("WatchExpressions", tsShowDebugWatchListWindow, DebugWatchListWindow);
+            }
 
             LoadOptions();
 
@@ -838,6 +860,157 @@ namespace VisualPascalABC
         private void tsat_Click(object sender, EventArgs e)
         {
             SelectAppType((PascalABCCompiler.CompilerOptions.OutputType)((sender as ToolStripMenuItem).Tag));
+        }
+
+        private static int GetCommandIconSize(float dpi)
+        {
+            const int baseDpi = 96;
+            if (dpi < baseDpi * 1.5f)
+                return 0;
+            if (dpi < baseDpi * 2)
+                return 24;
+            if (dpi < baseDpi * 2.5f)
+                return 32;
+            return (int)Math.Round(16 * dpi / baseDpi, MidpointRounding.AwayFromZero);
+        }
+
+        private void ApplyCommandIcons()
+        {
+            Disposed += (sender, args) =>
+            {
+                foreach (var image in commandIcons.Values)
+                    image?.Dispose();
+                commandIcons.Clear();
+            };
+
+            ApplyCommandIcon("NewFile", tbNew, miNew, mADDFILEToolStripMenuItem);
+            ApplyCommandIcon("NewProject", miNewProject);
+            ApplyCommandIcon("OpenFile", tbOpen, miOpen, mADDEXISTFILEToolStripMenuItem);
+            ApplyCommandIcon("SaveFile", tbSave, miSave, cmSave);
+            ApplyCommandIcon("SaveAll", tbSaveAll, miSaveAll);
+            ApplyCommandIcon("Print", miPrint);
+            ApplyCommandIcon("Exit", miExit);
+            ApplyCommandIcon("Cut", tsCut, miCut, cmCut, cmiCut);
+            ApplyCommandIcon("Copy", tsCopy, miCopy, cmCopy, cmiCopy);
+            ApplyCommandIcon("Paste", tsPaste, miPaste, cmPaste, cmiPaste);
+            ApplyCommandIcon("Find", miFind);
+            ApplyCommandIcon("FindNext", miFindNext);
+            ApplyCommandIcon("Replace", miReplace);
+            ApplyCommandIcon("ToggleBookmark", toolStripMenuItem8);
+            ApplyCommandIcon("NextBookmark", mGOTONEXTBOOKMARKToolStripMenuItem);
+            ApplyCommandIcon("PreviousBookmark", mGOTOPREVBOOKMARKToolStripMenuItem);
+            ApplyCommandIcon("ClearBookmarks", mCLEARBOOKMARKSToolStripMenuItem);
+            ApplyCommandIcon("Undo", tsUndo, miUndo);
+            ApplyCommandIcon("Redo", tsRedo, miRedo);
+            ApplyCommandIcon("NavigateBack", tsNavigBack, miNavigBack);
+            ApplyCommandIcon("NavigateForward", tsNavigForw, miNavigForw);
+            ApplyCommandIcon("Run", StartButton, miRun, cmRun);
+            ApplyCommandIcon("RunWithoutShell", StartNoDebugButton, miRunNoDebug);
+            ApplyCommandIcon("Stop", stopButton, miStop, mDEBUGENDToolStripMenuItem);
+            ApplyCommandIcon("Compile", CompileButton, miBuild);
+            ApplyCommandIcon("RecompileAll", ReCompileButton, miRebuild);
+            ApplyCommandIcon("ToggleOutputPanel", tsOutputWindow, miOutputWindow);
+            ApplyCommandIcon("AutoComplete", tsAutoInsertCode, mAUTOINSERTToolStripMenuItem);
+            ApplyCommandIcon("Options", mOPTIONSToolStripMenuItem);
+            ApplyCommandIcon("GoToDefinition", tsGotoDefinition, cmGotoDefinition);
+            ApplyCommandIcon("GoToImplementation", tsGotoRealization, cmGotoRealization);
+            ApplyCommandIcon("GenerateImplementation", miGenerateRealization, cmGenerateRealization);
+            ApplyCommandIcon("FormatCode", tsFormat, mFORMATToolStripMenuItem, cmFormat);
+            ApplyCommandIcon("StepOver", StepOverButton, mSTEPOVERToolStripMenuItem);
+            ApplyCommandIcon("StepInto", StepIntoButton, mSTEPINToolStripMenuItem);
+            ApplyCommandIcon("StepOut", StepOutButton, mSTEPToolStripMenuItem);
+            ApplyCommandIcon("ABCPlus", toolStripButton1);
+
+            // Plugins add their items after the main form has been initialized.
+            toolStrip1.ItemAdded += (sender, args) => ApplyPluginCommandIcon(args.Item);
+            miPlugins.DropDown.ItemAdded += (sender, args) => ApplyPluginCommandIcon(args.Item);
+            foreach (ToolStripItem item in toolStrip1.Items)
+                ApplyPluginCommandIcon(item);
+            foreach (ToolStripItem item in miPlugins.DropDownItems)
+                ApplyPluginCommandIcon(item);
+        }
+
+        private void ApplyPluginCommandIcon(ToolStripItem item)
+        {
+            switch ((item.Tag as IPluginGUIItem)?.Text)
+            {
+                case "VPP_CODE_TEMPLATES_PLUGIN_NAME":
+                    ApplyCommandIcon("CodeTemplates", item);
+                    break;
+                case "VPP_PT4PROVIDER_D_NAME":
+                    ApplyCommandIcon("PTViewTasks", item);
+                    break;
+                case "VPP_PT4PROVIDER_L_NAME":
+                    ApplyCommandIcon("PTSelectTask", item);
+                    break;
+            }
+        }
+
+        private void ApplyCommandIcon(string command, params ToolStripItem[] items)
+        {
+            var image = GetCommandIcon(command);
+            if (image == null)
+                return;
+
+            foreach (var item in items)
+                if (item != null)
+                    SetCommandIcon(item, image);
+        }
+
+        private static void SetCommandIcon(ToolStripItem item, Bitmap image)
+        {
+            item.ImageTransparentColor = Color.Empty;
+            item.Image = image;
+        }
+
+        private void ApplyBottomWindowCommandIcon(string command, ToolStripMenuItem menuItem, Form window)
+        {
+            var image = GetCommandIcon(command);
+            if (image == null)
+                return;
+
+            SetCommandIcon(menuItem, image);
+            var icon = ICSharpCode.Core.WinForms.WinFormsResourceService.BitmapToIcon(image);
+            window.Icon = icon;
+            window.Disposed += (sender, args) => icon.Dispose();
+        }
+
+        private Bitmap GetCommandIcon(string command)
+        {
+            if (!commandIcons.TryGetValue(command, out var image))
+            {
+                image = LoadCommandIcon(command, commandIconSize) ?? LoadCommandIcon(command, 128);
+                commandIcons.Add(command, image);
+            }
+            return image;
+        }
+
+        private Bitmap LoadCommandIcon(string command, int sourceSize)
+        {
+            using (var stream = typeof(Form1).Assembly.GetManifestResourceStream(
+                $"VisualPascalABC.Resources.CommandIcons.{sourceSize}.{command}.png"))
+            {
+                if (stream == null)
+                    return null;
+
+                using (var image = Image.FromStream(stream))
+                {
+                    if (sourceSize == commandIconSize)
+                        return new Bitmap(image);
+
+                    var scaled = new Bitmap(commandIconSize, commandIconSize, PixelFormat.Format32bppPArgb);
+                    using (var graphics = Graphics.FromImage(scaled))
+                    using (var attributes = new ImageAttributes())
+                    {
+                        graphics.CompositingMode = CompositingMode.SourceCopy;
+                        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        attributes.SetWrapMode(WrapMode.TileFlipXY);
+                        graphics.DrawImage(image, new Rectangle(0, 0, scaled.Width, scaled.Height),
+                            0, 0, image.Width, image.Height, GraphicsUnit.Pixel, attributes);
+                    }
+                    return scaled;
+                }
+            }
         }
 
         public void SelectAppType(PascalABCCompiler.CompilerOptions.OutputType outputType)
