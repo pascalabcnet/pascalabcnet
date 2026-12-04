@@ -291,6 +291,18 @@ namespace VisualPascalABC
 
             LocalizeControls();
 
+            int extraMenuPadding = dpiX <= 96 * 1.25f ? 1 : 2;
+            // Keep the item frames taller even when the default strip height already has spare space.
+            menuStrip1.MinimumSize = new Size(menuStrip1.MinimumSize.Width,
+                menuStrip1.Height + 2 * extraMenuPadding);
+            foreach (ToolStripItem menuItem in menuStrip1.Items)
+            {
+                var itemPadding = menuItem.Padding;
+                itemPadding.Top += extraMenuPadding;
+                itemPadding.Bottom += extraMenuPadding;
+                menuItem.Padding = itemPadding;
+            }
+
             tsatConsoleApplication.Tag = PascalABCCompiler.CompilerOptions.OutputType.ConsoleApplicaton;
             tsatWindowsApplication.Tag = PascalABCCompiler.CompilerOptions.OutputType.WindowsApplication;
             tsatDll.Tag = PascalABCCompiler.CompilerOptions.OutputType.ClassLibrary;
