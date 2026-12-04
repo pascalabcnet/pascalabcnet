@@ -332,7 +332,6 @@ namespace VisualPascalABC
             // mSTEPToolStripMenuItem
             // 
             this.mSTEPToolStripMenuItem.Name = "mSTEPToolStripMenuItem";
-            this.mSTEPToolStripMenuItem.ShortcutKeys = System.Windows.Forms.Keys.F10;
             this.mSTEPToolStripMenuItem.Size = new System.Drawing.Size(200, 22);
             this.mSTEPToolStripMenuItem.Text = "M_STEPOUT";
             this.mSTEPToolStripMenuItem.Click += new System.EventHandler(this.mSTEPToolStripMenuItem_Click);
