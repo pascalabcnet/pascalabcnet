@@ -1,5 +1,6 @@
+﻿//!Нет метода для переопределения
 type TClass = class
-procedure Test; abstract;static;
+procedure Test; abstract; override;
 end;
 
 var t : TClass;
