@@ -492,6 +492,7 @@ INVALID_EXPRESSION_TYPE_IN_DIAPASON=Invalid expression type in subrange
 NO_SUITABLE_METHOD=No suitable method for such arguments
 
 %PREFIX%=DEBUG_VIEW_
+MORE_ELEMENTS=Show more…
 RAW_VIEW=Raw view
 BASE=Base
 MODULE=Globals

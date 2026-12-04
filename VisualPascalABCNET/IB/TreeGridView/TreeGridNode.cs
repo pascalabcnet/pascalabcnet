@@ -46,7 +46,6 @@ namespace AdvancedDataGridView
         TreeGridNodeCollection childrenNodes;
 		IListItem content;
 		private int _index;
-		private int _level;
 		private bool childCellsCreated = false;
 		private string text;
 		private string type;
@@ -74,7 +73,6 @@ namespace AdvancedDataGridView
         public TreeGridNode()
         {            
 			_index = -1;
-			_level = -1;
 			this.MinimumHeight = 20;
 			//this.Frozen = true;
             IsExpanded = false;
@@ -89,7 +87,6 @@ namespace AdvancedDataGridView
 		{
 			TreeGridNode r = (TreeGridNode)base.Clone();
 			r.UniqueValue = -1;
-			r._level = this._level;
 			r._grid = this._grid;
 			r._parent = this.Parent;
 
@@ -105,8 +102,10 @@ namespace AdvancedDataGridView
 		
 		public override int GetPreferredHeight(int rowIndex, DataGridViewAutoSizeRowMode autoSizeRowMode, bool fixedWidth)
 		{
-			int h =  base.GetPreferredHeight(rowIndex, autoSizeRowMode, fixedWidth);
-			return h;
+            int height = base.GetPreferredHeight(rowIndex, autoSizeRowMode, fixedWidth);
+            if (_grid != null && _grid.TreeScale > 1f)
+                height = Math.Max(height, _grid.ScaleTreePixels(16) + 3);
+            return height;
 		}
 		
 		internal protected virtual void UnSited()
@@ -460,6 +459,11 @@ namespace AdvancedDataGridView
 				this._image = content.Image;
 				if (this._image == null)
             	this._image = CodeCompletionProvider.ImagesProvider.ImageList.Images[CodeCompletionProvider.ImagesProvider.IconNumberField];
+                if (content is CollectionPageItem)
+                {
+                    this.Cells[1].Value = null;
+                    this.Cells[2].Value = null;
+                }
 				string o = content.Text;
 				if (o != "")
 				{
@@ -604,24 +608,16 @@ namespace AdvancedDataGridView
 
 		[Browsable(false),
 		 DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-		public int Level
-		{
-			get {
-				if (this._level == -1)
-				{
-					// calculate level
-					int walk = 0;
-					TreeGridNode walkRow = this.Parent;
-					while (walkRow != null)
-					{
-						walk++;
-						walkRow = walkRow.Parent;
-					}
-					
-					this._level = walk+1;
-				}
-				return this._level; }
-		}
+        public int Level
+        {
+            get
+            {
+                int level = 1;
+                for (var parent = Parent; parent != null && !parent.IsRoot; parent = parent.Parent)
+                    level++;
+                return level;
+            }
+        }
 
 		[Browsable(false),
 		 DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -722,10 +718,41 @@ namespace AdvancedDataGridView
             }
         }
 		
+        private void LoadCollectionPage(CollectionPageItem page)
+        {
+            var grid = _grid;
+            var parent = Parent;
+            if (grid == null || parent == null || !parent.IsExpanded || !ReferenceEquals(Content, page))
+                return;
+
+            var items = page.SubItems;
+            bool wasCurrent = grid.CurrentCell?.OwningRow == this;
+            int index = parent.Nodes.IndexOf(this);
+            if (index < 0)
+                return;
+            parent.Nodes.RemoveAt(index);
+            TreeGridNode first = null;
+            foreach (var item in items)
+            {
+                var node = new TreeGridNode(grid, item) { UserRow = false };
+                node.Update();
+                parent.Nodes.Insert(index++, node);
+                if (first == null)
+                    first = node;
+            }
+            if (wasCurrent && first != null && first.IsSited)
+                grid.CurrentCell = first.Cells[0];
+        }
+
 		public virtual bool Expand()
 		{
 			if (this._grid != null)
 			{
+                if (Content is CollectionPageItem page)
+                {
+                    _grid.BeginInvoke((MethodInvoker)(() => LoadCollectionPage(page)));
+                    return true;
+                }
 				OnExpanding();
 				bool b = this._grid.ExpandNode(this);
 				return b;

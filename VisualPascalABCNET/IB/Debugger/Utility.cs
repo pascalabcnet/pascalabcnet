@@ -33,6 +33,8 @@ namespace VisualPascalABC
             ht["System.Collections.Generic.SortedList"] = ht;
             ht["System.Collections.Generic.SortedDictionary"] = ht;
             ht["System.Collections.Generic.LinkedList"] = ht;
+            ht["System.Collections.Generic.HashSet"] = ht;
+            ht["System.Collections.Generic.SortedSet"] = ht;
         }
 
         public static bool CheckForCollection(DebugType type)
@@ -158,6 +160,17 @@ namespace VisualPascalABC
             return type.FullName.StartsWith("System.Collections.Generic.SortedDictionary");
         }
 
+        internal static string FormatPreviewElement(Value element)
+        {
+            if (element.IsNull)
+                return "nil";
+            if (element.IsPrimitive && (element.Type.ManagedType == typeof(string) || element.Type.ManagedType == typeof(char)))
+                return "'" + element.AsString.Replace("'", "''") + "'";
+            if (IsEnum(element, out _))
+                return ValueItem.MakeEnumText(element);
+            return element.AsString;
+        }
+
         public static string WrapTypeName(DebugType type)
         {
             if (type.IsArray)
@@ -165,6 +178,12 @@ namespace VisualPascalABC
                     return WorkbenchServiceFactory.DebuggerManager.language.LanguageIntellisenseSupport.GetArrayDescription(WrapTypeName(type.GetElementType()), type.GetArrayRank());
                 else
                     return "array of " + WrapTypeName(type.GetElementType());
+            if (SetValueView.IsSet(type))
+            {
+                var arguments = type.GetGenericArguments();
+                if (arguments.Length == 1)
+                    return "set of " + WrapTypeName(arguments[0]);
+            }
             return internalWrapTypeName(type.FullName);
         }
         [HandleProcessCorruptedStateExceptionsAttribute]
@@ -216,6 +235,8 @@ namespace VisualPascalABC
 
         public static string WrapTypeName(Type t)
         {
+            if (t.IsGenericType && t.GetGenericTypeDefinition().FullName == "PABCSystem.NewSet`1")
+                return "set of " + WrapTypeName(t.GetGenericArguments()[0]);
             return internalWrapTypeName(t.FullName);
         }
 
@@ -276,8 +297,19 @@ namespace VisualPascalABC
 
         public static string MakeViewForCollection(Value v)
         {
-            object cnt = v.GetMember("Count").PrimitiveValue;
-            return "Count = " + cnt.ToString();
+            try
+            {
+                if (CollectionValueView.IsHashSet(v.Type))
+                {
+                    var set = SetValueView.ReadHashSet(v);
+                    return set == null ? SetValueView.Unavailable : "Count = " + set.Count;
+                }
+                return "Count = " + CollectionValueView.Count(v, v.Type);
+            }
+            catch (System.Exception)
+            {
+                return SetValueView.Unavailable;
+            }
         }
 
         public static Value MakeValue(object obj)

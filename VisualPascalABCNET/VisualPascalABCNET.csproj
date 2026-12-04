@@ -235,6 +235,8 @@
     <Compile Include="IB\Debugger\Immediate.cs" />
     <Compile Include="IB\Debugger\LocalVars.cs">
     </Compile>
+    <Compile Include="IB\Debugger\CollectionValueView.cs" />
+    <Compile Include="IB\Debugger\SetValueView.cs" />
     <Compile Include="IB\Debugger\Utility.cs" />
     <Compile Include="IB\FormExtensions.cs" />
     <Compile Include="DockContent\OutputWindowForm.cs">

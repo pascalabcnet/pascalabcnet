@@ -266,6 +266,8 @@ namespace VisualPascalABC
         {
            
             InitializeComponent();
+            using (var graphics = Graphics.FromHwnd(MainForm.Handle))
+                watchList.TreeScale = graphics.DpiX / 96f;
 //            this.WColumn4 = new System.Windows.Forms.DataGridViewTextBoxColumn();
 //            this.WColumn1 = new System.Windows.Forms.DataGridViewTextBoxColumn();
 //            this.WColumn2 = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -336,7 +338,7 @@ namespace VisualPascalABC
             this.WColumn1.HeaderText = "WT_EXPR";
             this.WColumn1.Name = "WColumn1";
             this.WColumn1.ReadOnly = false;
-            this.WColumn1.Width = 250;
+            this.WColumn1.Width = Math.Max(250, watchList.ScaleTreePixels(150));
             // 
             // Column2
             // 
@@ -346,7 +348,7 @@ namespace VisualPascalABC
             this.WColumn2.HeaderText = "WT_TYPE";
             this.WColumn2.Name = "WColumn2";
             this.WColumn2.ReadOnly = true;
-            this.WColumn2.Width = 200;
+            this.WColumn2.Width = watchList.ScaleTreePixels(200);
             // 
             // Column3
             // 
@@ -356,6 +358,8 @@ namespace VisualPascalABC
             this.WColumn3.HeaderText = "WT_VALUE";
             this.WColumn3.Name = "WColumn3";
             this.WColumn3.ReadOnly = true;
+            if (watchList.TreeScale > 1f)
+                this.WColumn3.Width = Math.Max(this.WColumn3.Width, watchList.ScaleTreePixels(160));
 
             // 
             // Column6Empty

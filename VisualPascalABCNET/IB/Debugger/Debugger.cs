@@ -739,27 +739,13 @@ namespace VisualPascalABC
                 by_ref = true;
                 val = val.Dereference;
             }
+            if (SetValueView.IsSet(val.Type))
+                return SetValueView.Describe(val);
             int v = 0;
             NamedValue nv = GetNullBasedArray(val);//mozhet eto massiv
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
-            if (nv != null)//staticheskij massiv
-            {
-                sb.Append('(');
-                NamedValueCollection nvc = nv.GetArrayElements();
-                for (int i = 0; i < nvc.Count; i++)
-                {
-                    if (i > 10)
-                    {
-                        sb.Append("...");
-                        break;
-                    }
-                    sb.Append(MakeValueView(nvc[i]));
-                    if (i < nvc.Count - 1) sb.Append(',');
-                }
-                sb.Append(')');
-                //sb.AppendLine();
-                //sb.Remove(
-            }
+            if (nv != null)
+                return ArrayValueView.Describe(nv, pascalWrapper: true);
             else if (val.IsPrimitive)
             {
                 if (val.Type.ManagedType == typeof(string) || val.Type.ManagedType == typeof(char))
@@ -786,23 +772,8 @@ namespace VisualPascalABC
                 }
                 sb.Append('}');
             }
-            else if (val.IsArray)//dinamicheskij massiv
-            {
-                NamedValueCollection nvc = val.GetArrayElements();
-                sb.Append('(');
-                for (int i = 0; i < nvc.Count; i++)
-                {
-                    if (i > 10)
-                    {
-                        sb.Append("...");
-                        break;
-                    }
-                    sb.Append(MakeValueView(nvc[i]));
-                    if (i < nvc.Count - 1) sb.Append(',');
-                }
-                sb.Append(')');
-                //sb.AppendLine();
-            }
+            else if (val.IsArray)
+                return ArrayValueView.Describe(val);
             else if (val.IsObject)
             {
                 if (val.Type.FullName == "PABCSystem.TypedSet")

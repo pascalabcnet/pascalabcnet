@@ -492,6 +492,7 @@ INVALID_EXPRESSION_TYPE_IN_DIAPASON=Недопустимый тип для ди�
 NO_SUITABLE_METHOD=Нет подходящего метода для таких аргументов
 
 %PREFIX%=DEBUG_VIEW_
+MORE_ELEMENTS=Показать ещё…
 RAW_VIEW=Неформатированный вид
 BASE=Базовый класс
 MODULE=Глобальные переменные

@@ -676,45 +676,17 @@ namespace VisualPascalABC
                             tmp_val = val;
                             val = val.Dereference;
                         }
+                        if (SetValueView.IsSet(val.Type))
+                            return SetValueView.Describe(val);
                         if (IsEnum())
                         {
                             return MakeEnumText(val);
                         }
-                        //else 
-                        //if (IsArrayWrap())
                         NamedValue nv = GetNullBasedArray();
                         if (nv != null)
-                        {
-                            if (nv.ArrayLenght > 40)
-                                return DebugUtils.WrapTypeName(val.Type);
-                            NamedValueCollection nvc = GetNullBasedArray().GetArrayElements();
-                            StringBuilder sb = new StringBuilder();
-                            sb.Append('(');
-                            for (int i = 0; i < nvc.Count; i++)
-                            {
-                                if (i > 10)
-                                {
-                                    sb.Append("...");
-                                    break;
-                                }
-                                sb.Append(WorkbenchServiceFactory.DebuggerManager.MakeValueView(nvc[i]));
-                                if (i < nvc.Count - 1) sb.Append(',');
-                            }
-                            sb.Append(')');
-                            return sb.ToString();
-                        }
-                        else if (val.IsArray)
-                        {
-                            uint[] dims = val.Dereference.ArrayDimensions;
-                            StringBuilder sb = new StringBuilder();
-                            for (int i = 0; i < dims.Length; i++)
-                            {
-                                sb.Append(dims[i].ToString());
-                                if (i < dims.Length - 1)
-                                    sb.Append(',');
-                            }
-                            return DebugUtils.WrapTypeName(val.Type.GetElementType()) + "[" + sb.ToString() + "]";
-                        }
+                            return ArrayValueView.Describe(nv, pascalWrapper: true);
+                        if (val.IsArray)
+                            return ArrayValueView.Describe(val);
                         else
                             if (val.IsNull)
                                 if (WorkbenchServiceFactory.DebuggerManager.language != null)
@@ -821,6 +793,8 @@ namespace VisualPascalABC
                 try
                 {
                     Value displayValue = DebugUtils.DereferenceIfNeeded(val);
+                    if (SetValueView.IsSet(displayValue.Type))
+                        return SetValueView.Read(displayValue)?.Count > 0;
                     int enumValue;
                     if (DebugUtils.IsEnum(displayValue, out enumValue) || displayValue.Type.ManagedType == typeof(string)) return false;
                     return displayValue.IsObject || displayValue.IsArray;
@@ -836,36 +810,18 @@ namespace VisualPascalABC
         {
             get
             {
-                List<IListItem> list = new List<IListItem>();
                 Value displayValue = DebugUtils.DereferenceIfNeeded(val);
+                if (SetValueView.IsSet(displayValue.Type))
+                    return SetValueView.Read(displayValue)?.ReadPage() ?? new List<IListItem>();
                 if (displayValue.IsArray)
-                {
-                    foreach (NamedValue element in displayValue.GetArrayElements())
-                    {
-                        list.Add(new ValueItem(element,null));
-                    }
-                }
+                    return ArrayValueView.Read(displayValue);
                 if (displayValue.IsObject)
                 {
-                    //if (IsArrayWrap())
-                    //{
-                    NamedValue nv = DebugUtils.GetNullBasedArray(displayValue);
-                    if (nv != null)
-                    {
-                        int i = 0;
-                        foreach (NamedValue element in nv.GetArrayElements())
-                        {
-                            list.Add(new ArrayValueItem(element, null, displayValue, nv, i++));
-
-                        }
-                    }
-                    //}
-                    else
-                    {
-                        return new BaseTypeItem(displayValue, displayValue.Type).SubItems;
-                    }
+                    var array = DebugUtils.GetNullBasedArray(displayValue);
+                    return array != null ? ArrayValueView.Read(array, displayValue)
+                        : new BaseTypeItem(displayValue, displayValue.Type).SubItems;
                 }
-                return list;
+                return new List<IListItem>();
             }
         }
 
@@ -1201,108 +1157,18 @@ namespace VisualPascalABC
         [HandleProcessCorruptedStateExceptionsAttribute]
         IList<IListItem> GetSubItemsForCollection()
         {
-        	List<IListItem> list = new List<IListItem>();
-        	if (val == null) return list;
-			try
-			{
-				int count = (int)val.GetMember("Count").PrimitiveValue;
-				if (DebugUtils.IsStack(type) || DebugUtils.IsQueue(type))
-				{
-					Value nv = val.GetMember("_array");
-					NamedValueCollection nvc = nv.GetArrayElements();
-					count = (count < 10)?count:10;
-					for (int i=0; i<count; i++)
-					{
-						list.Add(new ValueItem(nvc[i],nvc[i].Type));
-					}
-				}
-				else if (DebugUtils.IsDictionary(type))
-				{
-					NamedValue nv = val.GetMember("entries");
-					NamedValueCollection nvc = nv.GetArrayElements();
-					count = (count < 10)?count:10;
-					for (int i=0; i<count; i++)
-					{
-						nv = nvc[i];
-						Value key = nv.GetMember("key");
-						Value _val = nv.GetMember("value");
-						
-						list.Add(new PairValueItem(key as NamedValue,_val as NamedValue,"["+i.ToString()+"]"));
-					}
-				}
-				else
-				if (DebugUtils.IsHashtable(type))
-				{
-					NamedValue nv = val.GetMember("buckets");
-					NamedValueCollection nvc = nv.GetArrayElements();
-					count = 0;
-					for (int i=0; i<nvc.Count; i++)
-					{
-						nv = nvc[i];
-						Value key = nv.GetMember("key");
-						Value _val = nv.GetMember("val");
-						if (!key.IsNull)
-						{
-							list.Add(new PairValueItem(key as NamedValue,_val as NamedValue,"["+count.ToString()+"]"));
-							if (count > 10) break;
-							count++;
-						}
-					}
-				}
-				else if (DebugUtils.IsSortedList(type))
-				{
-					NamedValue nv_keys = val.GetMember("keys");
-					NamedValue nv_values = val.GetMember("values");
-					count = (int)val.GetMember("Count").PrimitiveValue;
-					NamedValueCollection nvc_keys = nv_keys.GetArrayElements();
-					NamedValueCollection nvc_values = nv_values.GetArrayElements();
-					for (int i=0; i<count; i++)
-					{
-						list.Add(new PairValueItem(nvc_keys[i],nvc_values[i],"["+i.ToString()+"]"));
-						if (i > 10) break;
-					}
-				}
-				else if (DebugUtils.IsSortedDictionary(type))
-				{
-					NamedValue nv = val.GetMember("_set").GetMember("root");
-					int i = 0;
-					while (i<=10 && !nv.IsNull)
-					{
-						NamedValue tmp = nv.GetMember("item");
-						list.Add(new PairValueItem(tmp.GetMember("key"),tmp.GetMember("value"),"["+i.ToString()+"]"));
-						nv = nv.GetMember("right");
-						i++;
-					}
-				}
-				else if (DebugUtils.IsLinkedList(type))
-				{
-					NamedValue nv = val.GetMember("First");
-					int i = 0;
-					while (i<=10 && !nv.IsNull)
-					{
-						list.Add(new ValueItem(nv.GetMember("Value"),"["+i.ToString()+"]",nv.Type,true));
-						nv = nv.GetMember("Next");
-						i++;
-					}
-				}
-				else
-				{
-					MethodInfo mi = type.GetMember("get_Item",BindingFlags.All)[0] as MethodInfo;
-					count = (count < 100)?count:100;
-					for (int i=0; i<count; i++)
-					{
-						Value v = mi.Invoke(val,new Value[1]{DebugUtils.MakeValue(i)});
-						list.Add(new ValueItem(v,"["+i.ToString()+"]",v.Type));
-					}
-				}
-				IList<IListItem> raw_items = GetSubItems(true);
-				list.Add(new FixedItem(-1,PascalABCCompiler.StringResources.Get("DEBUG_VIEW_RAW_VIEW"),string.Empty,string.Empty,true,raw_items));
-			}
-			catch (System.Exception e)
-			{
-				return null;
-			}
-			return list;
+            if (val == null)
+                return new List<IListItem>();
+            try
+            {
+                var items = CollectionValueView.Read(val, type);
+                items?.Insert(0, new RawCollectionItem(() => GetSubItems(true)));
+                return items;
+            }
+            catch (System.Exception)
+            {
+                return null;
+            }
         }
         [HandleProcessCorruptedStateExceptionsAttribute]
         IList<IListItem> GetSubItems(bool is_raw)
