@@ -912,6 +912,12 @@ namespace VisualPascalABC
             ApplyCommandIcon("ToggleOutputPanel", tsOutputWindow, miOutputWindow);
             ApplyCommandIcon("AutoComplete", tsAutoInsertCode, mAUTOINSERTToolStripMenuItem);
             ApplyCommandIcon("Options", mOPTIONSToolStripMenuItem);
+            ApplyCommandIcon("Help", tsHelp);
+            ApplyCommandIcon("MainFeatures", mMAINFEATURESToolStripMenuItem);
+            ApplyCommandIcon("Examples", toolStripMenuItem1);
+            ApplyCommandIcon("LearnPascalABCNet", toolStripMenuItem5);
+            ApplyCommandIcon("CheckUpdates", miCheckUpdates);
+            ApplyCommandIcon("About", miAbout);
             ApplyCommandIcon("GoToDefinition", tsGotoDefinition, cmGotoDefinition);
             ApplyCommandIcon("GoToImplementation", tsGotoRealization, cmGotoRealization);
             ApplyCommandIcon("GenerateImplementation", miGenerateRealization, cmGenerateRealization);
