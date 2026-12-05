@@ -169,8 +169,7 @@ namespace VisualPascalABCPlugins
 #endif
             programMenu.DropDownOpening += (sender, e) =>
             {
-                bool available = !compiling && !restoringLanguagePackages && runner == null &&
-                    !workbench.ServiceContainer.RunService.IsRun() && !workbench.DebuggerManager.IsRunning;
+                bool available = CanSwitchPlatform();
 #if PABC_LINUX_PLUGIN
                 platformItem.Enabled = available && linuxRuntimeAvailable;
 #else
@@ -256,15 +255,26 @@ namespace VisualPascalABCPlugins
             catch (UnauthorizedAccessException) { }
 #if !PABC_LINUX_PLUGIN
             platformSelection.SetAvailable(true, modernRuntimeAvailable);
-            if (!modernRuntimeAvailable) SelectPlatform(false);
+            if (modernRuntimeAvailable)
+                status.EnablePlatformPicker(anchor =>
+                {
+                    platformSelection.SetAvailable(CanSwitchPlatform(), modernRuntimeAvailable);
+                    platformSelection.ShowFromStatus(anchor);
+                });
+            else
+                SelectPlatform(false);
 #endif
         }
+
+        private bool CanSwitchPlatform() => !compiling && !restoringLanguagePackages && runner == null &&
+            !workbench.ServiceContainer.RunService.IsRun() && !workbench.DebuggerManager.IsRunning;
 
 #if !PABC_LINUX_PLUGIN
         private void RequestPlatform(bool modern)
         {
-            if (compiling || restoringLanguagePackages || runner != null ||
-                workbench.ServiceContainer.RunService.IsRun() || workbench.DebuggerManager.IsRunning)
+            if (modern == platformItem.Checked)
+                return;
+            if (!CanSwitchPlatform())
             {
                 WriteMessage("Остановите программу перед переключением платформы.");
                 return;

@@ -144,6 +144,17 @@ namespace VisualPascalABCPlugins
         }
 
 #if !PABC_LINUX_PLUGIN
+        internal void EnablePlatformPicker(Action<ToolStripItem> showMenu)
+        {
+            if (platform == null)
+                return;
+
+            platform.IsLink = true;
+            platform.LinkColor = platform.ForeColor;
+            platform.LinkBehavior = LinkBehavior.HoverUnderline;
+            platform.Click += (sender, e) => showMenu(platform);
+        }
+
         private void PlatformFontChanged(object sender, EventArgs e) => SetPlatformWidth();
         private void SetPlatformWidth()
         {
