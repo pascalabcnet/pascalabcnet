@@ -136,9 +136,6 @@ SectionEnd
   LangString DESC_Samples_Desc ${LANG_ENGLISH} "Samples"
   LangString DESC_RusLoc_Desc ${LANG_RUSSIAN} "Поддержка русcкого языка"
   LangString DESC_RusLoc_Desc ${LANG_ENGLISH} " "
-  !ifdef LANG_UKR
-    LangString DESC_RusLoc_Desc ${LANG_UKR} "Поддержка украинского языка"
-  !endif
   LangString DESC_EngLoc_Desc ${LANG_RUSSIAN} "Поддержка английского языка"
   LangString DESC_EngLoc_Desc ${LANG_ENGLISH} " "
   LangString DESC_Framework_Desc ${LANG_RUSSIAN} "Платформа необходима для работы компилятора и программ, работающих на этой платформе"
