@@ -1,5 +1,6 @@
+﻿//!Абстрактный метод не может быть статическим
 type TClass = class
-procedure Test; static;abstract;
+static procedure Test; abstract;
 end;
 
 var t : TClass;
