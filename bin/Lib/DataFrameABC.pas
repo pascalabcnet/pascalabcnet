@@ -186,6 +186,8 @@ type
     /// Если seed = -1, используется случайная инициализация генератора.
     /// 
     /// Возвращает кортеж (trainDataFrame, testDataFrame).
+    /// При shuffle = True и одинаковом seed использует те же строки и порядок,
+    /// что и Validation.TrainTestSplit для матрицы тех же объектов.
     function TrainTestSplit(testRatio: real := 0.2; shuffle: boolean := true; seed: integer := -1): (DataFrame, DataFrame);
     
     /// Разбивает таблицу на обучающую и тестовую выборки с сохранением
@@ -3019,24 +3021,12 @@ begin
   var testIdx := new integer[testSize];
   var trainIdx := new integer[trainSize];
 
-  if shuffle then
-  begin
-    // как раньше
-    for var i := 0 to testSize - 1 do
-      testIdx[i] := idx[i];
+  // Тот же порядок частей, что и у Validation.TrainTestSplit для матрицы.
+  for var i := 0 to trainSize - 1 do
+    trainIdx[i] := idx[i];
 
-    for var i := 0 to trainSize - 1 do
-      trainIdx[i] := idx[testSize + i];
-  end
-  else
-  begin
-    // сохраняем порядок
-    for var i := 0 to trainSize - 1 do
-      trainIdx[i] := idx[i];
-
-    for var i := 0 to testSize - 1 do
-      testIdx[i] := idx[trainSize + i];
-  end;
+  for var i := 0 to testSize - 1 do
+    testIdx[i] := idx[trainSize + i];
 
   var trainDf := TakeRows(trainIdx);
   var testDf := TakeRows(testIdx);
