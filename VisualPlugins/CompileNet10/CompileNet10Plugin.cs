@@ -471,8 +471,15 @@ namespace VisualPascalABCPlugins
                 var externalRun = workbench.ServiceContainer.RunService as IExternalRunService;
                 if (externalRun == null)
                     throw new InvalidOperationException("Для событий Run10 пересоберите IDE и PluginsSupport.dll.");
+                var ideDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                var runtimeSettings = Net10RuntimeSettings.Load(ideDirectory);
+                var librarySourceDirectories = new[]
+                {
+                    Path.Combine(ideDirectory, "LibSource"),
+                    Path.Combine(runtimeSettings.RuntimeDirectory, "LibSource")
+                };
                 preparation = externalRun.PrepareExternalCompile(document.FileName);
-                var sources = Net10SourceSnapshot.Capture(Net10EditorDocument.Read(document), OpenEditorSources());
+                var sources = Net10SourceSnapshot.Capture(Net10EditorDocument.Read(document), OpenEditorSources(), librarySourceDirectories);
                 string fileName = sources[0].fileName;
                 string outputRoot = workbench.UserOptions.UseOutputDirectory
                     ? Path.GetFullPath(workbench.UserOptions.OutputDirectory) : null;
@@ -513,7 +520,7 @@ namespace VisualPascalABCPlugins
                     {
                         document = target;
                         workbench.ServiceContainer.DocumentService.CurrentCodeFileDocument = document;
-                        sources = Net10SourceSnapshot.Capture(Net10EditorDocument.Read(document), OpenEditorSources());
+                        sources = Net10SourceSnapshot.Capture(Net10EditorDocument.Read(document), OpenEditorSources(), librarySourceDirectories);
                         fileName = sources[0].fileName;
                         outputDirectory = Net10OutputCleanup.GetDirectory(fileName, outputRoot);
                         arguments = runService.HasRunArgument(fileName) ? runService.GetRunArgument(fileName) : "";

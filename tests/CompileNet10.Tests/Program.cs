@@ -848,6 +848,8 @@ internal static partial class Program
         File.WriteAllText(main, savedMain, new UTF8Encoding(false));
         File.WriteAllText(edited, savedUnit, new UTF8Encoding(false));
         File.WriteAllText(disk, diskUnit, new UTF8Encoding(false));
+        string sharedLibrarySources = Path.Combine(root, "LibSource");
+        string modernLibrarySources = Path.Combine(root, "Net10", "LibSource");
         var sources = Net10SourceSnapshot.Capture(new Net10EditorSource { FileName = main,
             Text = "uses EditedUnit, VirtualUnit, DiskUnit; begin Write(Value1 + Value2 + Value3); end." },
             new[] {
@@ -856,11 +858,14 @@ internal static partial class Program
                 new Net10EditorSource { FileName = virtualUnit,
                     Text = "unit VirtualUnit; interface const Value2 = 20; implementation end." },
                 new Net10EditorSource { FileName = disk, Text = diskUnit },
+                new Net10EditorSource { FileName = Path.Combine(sharedLibrarySources, "EditedUnit.pas"), Changed = true,
+                    Text = "unit EditedUnit; interface const Value1 = -1; implementation end." },
+                new Net10EditorSource { FileName = Path.Combine(modernLibrarySources, "PABCSystem.pas"), Changed = true },
                 new Net10EditorSource { FileName = Path.Combine(root, "metadata.pas"), Changed = true, FromMetadata = true },
                 new Net10EditorSource { FileName = Path.Combine(root, "other.txt"), Changed = true }
-            });
+            }, sharedLibrarySources, modernLibrarySources);
         Check(sources.Count == 3 && sources[0].fileName == main && !sources.Exists(s => s.fileName == disk),
-            "snapshot selection: main, edited unit, new unit; omit unchanged disk/metadata/non-Pascal");
+            "snapshot selection: main, edited unit, new unit; omit navigation-only library sources, unchanged disk, metadata and non-Pascal files");
         var response = await compiler.CompileAsync(main, root, "__RedirectIOMode", sources);
         Check(response.success, "compile mixed snapshot and disk units: " + response.message);
         Check(await RunOutput(response.outputFile, root) == "60", "unsaved main and units override disk");
