@@ -2647,9 +2647,13 @@ namespace PascalABCCompiler
             return currentPath;
         }
 
-        private bool HasLocalSystemUnits() =>
-            LanguageProvider.Languages.Any(language =>
-                language.SystemUnitNames.Any(name => HasLocalSystemUnit(name, language)));
+        private bool HasLocalSystemUnits(ILanguage language)
+        {
+            var mainLanguage = firstCompilationUnit?.Language;
+            return language?.SystemUnitNames.Any(name => HasLocalSystemUnit(name, language)) == true ||
+                (mainLanguage != null && mainLanguage != language &&
+                    mainLanguage.SystemUnitNames.Any(name => HasLocalSystemUnit(name, mainLanguage)));
+        }
 
         private string GetCompilationUnitKey(string fileName) => CompilerOptions.GetCompilationUnitKey(fileName);
 
@@ -2675,7 +2679,7 @@ namespace PascalABCCompiler
                 string path = Path.GetFullPath(Path.Combine(dirs[i], fileName));
                 if (layout.IsOtherTargetSource(path)) continue;
                 string logicalPath = layout.GetCompiledPath(path);
-                if (isPcu && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits() &&
+                if (isPcu && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits(currentUnitLanguage) &&
                     FindSourceFileName(Path.ChangeExtension(logicalPath, null), null, out _, currentUnitLanguage) != null)
                     continue;
 
@@ -4675,7 +4679,7 @@ namespace PascalABCCompiler
                             {
                                 var destination = layout.GetCompiledPath(pcu);
                                 // Shared PCUs must never depend on a program's private system units.
-                                if (layout.ContainsCompiledUnit(destination) && HasLocalSystemUnits())
+                                if (layout.ContainsCompiledUnit(destination) && HasLocalSystemUnits(Unit.Language))
                                     return;
                                 if (destination != pcu)
                                 {
