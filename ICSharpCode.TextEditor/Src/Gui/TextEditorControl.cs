@@ -275,14 +275,7 @@ namespace ICSharpCode.TextEditor
 		{
 			curLineNr = 0;
 			printingStringFormat = (StringFormat)System.Drawing.StringFormat.GenericTypographic.Clone();
-			
-			// 100 should be enough for everyone ...err ?
-			float[] tabStops = new float[100];
-			for (int i = 0; i < tabStops.Length; ++i) {
-				tabStops[i] = TabIndent * primaryTextArea.TextArea.TextView.WideSpaceWidth;
-			}
-			
-			printingStringFormat.SetTabStops(0, tabStops);
+			printingStringFormat.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
 		}
 		
 		void Advance(ref float x, ref float y, float maxWidth, float size, float fontHeight)
@@ -296,7 +289,7 @@ namespace ICSharpCode.TextEditor
 		}
 		
 		// btw. I hate source code duplication ... but this time I don't care !!!!
-		float MeasurePrintingHeight(Graphics g, LineSegment line, float maxWidth)
+		float MeasurePrintingHeight(Graphics g, LineSegment line, float maxWidth, float spaceWidth)
 		{
 			float xPos = 0;
 			float yPos = 0;
@@ -307,13 +300,13 @@ namespace ICSharpCode.TextEditor
 			foreach (TextWord word in line.Words) {
 				switch (word.Type) {
 					case TextWordType.Space:
-						Advance(ref xPos, ref yPos, maxWidth, primaryTextArea.TextArea.TextView.SpaceWidth, fontHeight);
+						Advance(ref xPos, ref yPos, maxWidth, spaceWidth, fontHeight);
 //						if (!gotNonWhitespace) {
 //							curTabIndent = xPos;
 //						}
 						break;
 					case TextWordType.Tab:
-						Advance(ref xPos, ref yPos, maxWidth, TabIndent * primaryTextArea.TextArea.TextView.WideSpaceWidth, fontHeight);
+						Advance(ref xPos, ref yPos, maxWidth, TabIndent * spaceWidth, fontHeight);
 //						if (!gotNonWhitespace) {
 //							curTabIndent = xPos;
 //						}
@@ -331,7 +324,7 @@ namespace ICSharpCode.TextEditor
 			return yPos + fontHeight;
 		}
 		
-		void DrawLine(Graphics g, LineSegment line, float yPos, RectangleF margin)
+		void DrawLine(Graphics g, LineSegment line, float yPos, RectangleF margin, float spaceWidth)
 		{
 			float xPos = 0;
 			float fontHeight = Font.GetHeight(g);
@@ -342,13 +335,13 @@ namespace ICSharpCode.TextEditor
 			foreach (TextWord word in line.Words) {
 				switch (word.Type) {
 					case TextWordType.Space:
-						Advance(ref xPos, ref yPos, margin.Width, primaryTextArea.TextArea.TextView.SpaceWidth, fontHeight);
+						Advance(ref xPos, ref yPos, margin.Width, spaceWidth, fontHeight);
 						if (!gotNonWhitespace) {
 							curTabIndent = xPos;
 						}
 						break;
 					case TextWordType.Tab:
-						Advance(ref xPos, ref yPos, margin.Width, TabIndent * primaryTextArea.TextArea.TextView.WideSpaceWidth, fontHeight);
+						Advance(ref xPos, ref yPos, margin.Width, TabIndent * spaceWidth, fontHeight);
 						if (!gotNonWhitespace) {
 							curTabIndent = xPos;
 						}
@@ -358,7 +351,8 @@ namespace ICSharpCode.TextEditor
 							gotNonWhitespace = true;
 //							curTabIndent    += TabIndent * primaryTextArea.TextArea.TextView.GetWidth(' ');
 						}
-						g.DrawString(word.Word, word.GetFont(fontContainer), BrushRegistry.GetBrush(word.Color), xPos + margin.X, yPos);
+						g.DrawString(word.Word, word.GetFont(fontContainer), BrushRegistry.GetBrush(word.Color),
+							new PointF(xPos + margin.X, yPos), printingStringFormat);
 						SizeF drawingSize = g.MeasureString(word.Word, word.GetFont(fontContainer), new SizeF(margin.Width, fontHeight * 100), printingStringFormat);
 						Advance(ref xPos, ref yPos, margin.Width, drawingSize.Width, fontHeight);
 						break;
@@ -369,17 +363,19 @@ namespace ICSharpCode.TextEditor
 		void PrintPage(object sender, PrintPageEventArgs ev)
 		{
 			Graphics g = ev.Graphics;
+			// Screen text metrics are in pixels, not in the page units of the printer.
+			float spaceWidth = g.MeasureString(" ", Font, PointF.Empty, printingStringFormat).Width;
 			float yPos = ev.MarginBounds.Top;
 			
 			while (curLineNr < Document.TotalNumberOfLines) {
 				LineSegment curLine  = Document.GetLineSegment(curLineNr);
 				if (curLine.Words != null) {
-					float drawingHeight = MeasurePrintingHeight(g, curLine, ev.MarginBounds.Width);
+					float drawingHeight = MeasurePrintingHeight(g, curLine, ev.MarginBounds.Width, spaceWidth);
 					if (drawingHeight + yPos > ev.MarginBounds.Bottom) {
 						break;
 					}
 					
-					DrawLine(g, curLine, yPos, ev.MarginBounds);
+					DrawLine(g, curLine, yPos, ev.MarginBounds, spaceWidth);
 					yPos += drawingHeight;
 				}
 				++curLineNr;
