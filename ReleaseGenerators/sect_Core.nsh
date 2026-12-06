@@ -364,100 +364,100 @@
     !include "${PABC_NET10_PAYLOAD_DIR}\shared-library-payload.nsh"
 !else
     SetOutPath "$INSTDIR\LibSource"
-    File ..\bin\Lib\__RedirectIOMode.pas
-    File ..\bin\Lib\__RunMode.pas
-    File ..\bin\Lib\ABCButtons.pas
-    File ..\bin\Lib\ABCHouse.pas
-    File ..\bin\Lib\ABCObjects.pas
-    File ..\bin\Lib\ABCSprites.pas
-    File ..\bin\Lib\ABCDatabases.pas
-    File ..\bin\Lib\PT4Databases.pas
-    File ..\bin\Lib\Arrays.pas
-    ;File ..\bin\Lib\Colors.pas
-    File ..\bin\Lib\CRT.pas
-    File ..\bin\Lib\DMCollect.pas
-    File ..\bin\Lib\DMTaskMaker.pas
-;    File ..\bin\Lib\DMZadan.pas
-    File ..\bin\Lib\Drawman.pas
-    File ..\bin\Lib\DrawManField.pas
-    File ..\bin\Lib\Events.pas
-    File ..\bin\Lib\FilesOperations.pas
-    File ..\bin\Lib\FormsABC.pas
-    File ..\bin\Lib\GraphABC.pas
-    File ..\bin\Lib\NumLibABC.pas
-    File ..\bin\Lib\GraphWPFBase.pas
-    File ..\bin\Lib\GraphWPF.pas
-    File ..\bin\Lib\WPFObjects.pas
-    File ..\bin\Lib\Controls.pas
-    File ..\bin\Lib\Countries.pas
-    File ..\bin\Lib\Graph3D.pas
-    File ..\bin\Lib\GraphABCHelper.pas
-    File ..\bin\Lib\BBCMicroBit.pas
-    File ..\bin\Lib\IniFile.pas
-    File ..\bin\Lib\PABCSystem.pas
-    File ..\bin\Lib\PABCExtensions.pas
-    File ..\bin\Lib\PointerTools.pas
-    File ..\bin\Lib\PointRect.pas
-    File ..\bin\Lib\PT4.pas
-    File ..\bin\Lib\PT4_32.pas
-    File ..\bin\Lib\PT4Exam.pas
-    File ..\bin\Lib\PT4MakerNetX.pas
-    File ..\bin\Lib\xPT4MakerNetX.pas
-    File ..\bin\Lib\PT4TaskMakerNET.pas
-    File ..\bin\Lib\xPT4TaskMakerNET.pas
-    File ..\bin\Lib\Robot.pas
-    File ..\bin\Lib\RobotField.pas
-    File ..\bin\Lib\RobotTaskMaker.pas
-;    File ..\bin\Lib\RobotZadan.pas
-    File ..\bin\Lib\Sockets.pas
-    File ..\bin\Lib\Timers.pas
-    File ..\bin\Lib\Utils.pas
-    File ..\bin\Lib\RBDMUtils.pas
-    File ..\bin\Lib\Collections.pas
-    File ..\bin\Lib\MPI.pas
-    File ..\bin\Lib\ClientServer.pas
-    File ..\bin\Lib\OpenGL.pas
-    File ..\bin\Lib\Speech.pas
-    File ..\bin\Lib\Sounds.pas
-    File ..\bin\Lib\BlockFileOfT.pas
-    File ..\bin\Lib\OpenCL.pas
-    File ..\bin\Lib\OpenCLABC.pas
-    File ..\bin\Lib\OpenGL.pas
-    File ..\bin\Lib\OpenGLABC.pas
-    File ..\bin\Lib\School.pas
-    File ..\bin\Lib\SF.pas
-    File ..\bin\Lib\Turtle.pas
-    File ..\bin\Lib\TurtleABC.pas
-    File ..\bin\Lib\Coords.pas
-    File ..\bin\Lib\TurtleWPF.pas
-    File ..\bin\Lib\LightPT.pas
-    File ..\bin\Lib\Tasks.pas
-    File ..\bin\Lib\TwoPanelsWindow.pas
-    File ..\bin\Lib\NUnitABC.pas
-    File ..\bin\Lib\PlotWPF.pas
-    File ..\bin\Lib\XLSX.pas
-    File ..\bin\Lib\Мозаика.pas
-    File ..\bin\Lib\WPF.pas
-    File ..\bin\Lib\DataFrameABC.pas
-    File ..\bin\Lib\DataFrameABCCore.pas
-    File ..\bin\Lib\LinearAlgebraML.pas
-    File ..\bin\Lib\PreprocessorABC.pas
-    File ..\bin\Lib\MetricsABC.pas
-    File ..\bin\Lib\MLABC.pas
-    File ..\bin\Lib\MLCoreABC.pas
-    File ..\bin\Lib\MLModelsABC.pas
-    File ..\bin\Lib\ValidationML.pas
-    File ..\bin\Lib\MLExceptions.pas
-    File ..\bin\Lib\InspectionML.pas
-    File ..\bin\Lib\MLPipelineABC.pas
-    File ..\bin\Lib\PlotML.pas
-    File ..\bin\Lib\MLDatasets.pas
-    File ..\bin\Lib\DataAdapters.pas
-    File ..\bin\Lib\MLUtilsABC.pas
+    File ..\LibSource\__RedirectIOMode.pas
+    File ..\LibSource\__RunMode.pas
+    File ..\LibSource\ABCButtons.pas
+    File ..\LibSource\ABCHouse.pas
+    File ..\LibSource\ABCObjects.pas
+    File ..\LibSource\ABCSprites.pas
+    File ..\LibSource\ABCDatabases.pas
+    File ..\LibSource\PT4Databases.pas
+    File ..\LibSource\Arrays.pas
+    ;File ..\LibSource\Colors.pas
+    File ..\LibSource\CRT.pas
+    File ..\LibSource\DMCollect.pas
+    File ..\LibSource\DMTaskMaker.pas
+;    File ..\LibSource\DMZadan.pas
+    File ..\LibSource\Drawman.pas
+    File ..\LibSource\DrawManField.pas
+    File ..\LibSource\Events.pas
+    File ..\LibSource\FilesOperations.pas
+    File ..\LibSource\FormsABC.pas
+    File ..\LibSource\GraphABC.pas
+    File ..\LibSource\NumLibABC.pas
+    File ..\LibSource\GraphWPFBase.pas
+    File ..\LibSource\GraphWPF.pas
+    File ..\LibSource\WPFObjects.pas
+    File ..\LibSource\Controls.pas
+    File ..\LibSource\Countries.pas
+    File ..\LibSource\Graph3D.pas
+    File ..\LibSource\GraphABCHelper.pas
+    File ..\LibSource\BBCMicrobit.pas
+    File ..\LibSource\IniFile.pas
+    File ..\LibSource\PABCSystem.pas
+    File ..\LibSource\PABCExtensions.pas
+    File ..\LibSource\PointerTools.pas
+    File ..\LibSource\PointRect.pas
+    File ..\LibSource\PT4.pas
+    File ..\LibSource\PT4_32.pas
+    File ..\LibSource\PT4Exam.pas
+    File ..\LibSource\PT4MakerNetX.pas
+    File ..\LibSource\xPT4MakerNetX.pas
+    File ..\LibSource\PT4TaskMakerNET.pas
+    File ..\LibSource\xPT4TaskMakerNET.pas
+    File ..\LibSource\Robot.pas
+    File ..\LibSource\RobotField.pas
+    File ..\LibSource\RobotTaskMaker.pas
+;    File ..\LibSource\RobotZadan.pas
+    File ..\LibSource\Sockets.pas
+    File ..\LibSource\Timers.pas
+    File ..\LibSource\Utils.pas
+    File ..\LibSource\RBDMUtils.pas
+    File ..\LibSource\Collections.pas
+    File ..\LibSource\MPI.pas
+    File ..\LibSource\ClientServer.pas
+    File ..\LibSource\OpenGL.pas
+    File ..\LibSource\Speech.pas
+    File ..\LibSource\Sounds.pas
+    File ..\LibSource\BlockFileOfT.pas
+    File ..\LibSource\OpenCL.pas
+    File ..\LibSource\OpenCLABC.pas
+    File ..\LibSource\OpenGL.pas
+    File ..\LibSource\OpenGLABC.pas
+    File ..\LibSource\School.pas
+    File ..\LibSource\SF.pas
+    File ..\LibSource\Turtle.pas
+    File ..\LibSource\TurtleABC.pas
+    File ..\LibSource\Coords.pas
+    File ..\LibSource\TurtleWPF.pas
+    File ..\LibSource\LightPT.pas
+    File ..\LibSource\Tasks.pas
+    File ..\LibSource\TwoPanelsWindow.pas
+    File ..\LibSource\NUnitABC.pas
+    File ..\LibSource\PlotWPF.pas
+    File ..\LibSource\XLSX.pas
+    File ..\LibSource\Мозаика.pas
+    File ..\LibSource\WPF.pas
+    File ..\LibSource\DataFrameABC.pas
+    File ..\LibSource\DataFrameABCCore.pas
+    File ..\LibSource\LinearAlgebraML.pas
+    File ..\LibSource\PreprocessorABC.pas
+    File ..\LibSource\MetricsABC.pas
+    File ..\LibSource\MLABC.pas
+    File ..\LibSource\MLCoreABC.pas
+    File ..\LibSource\MLModelsABC.pas
+    File ..\LibSource\ValidationML.pas
+    File ..\LibSource\MLExceptions.pas
+    File ..\LibSource\InspectionML.pas
+    File ..\LibSource\MLPipelineABC.pas
+    File ..\LibSource\PlotML.pas
+    File ..\LibSource\MLDatasets.pas
+    File ..\LibSource\DataAdapters.pas
+    File ..\LibSource\MLUtilsABC.pas
 
 
-    File ..\bin\Lib\__RedirectIOMode.vb
-    File ..\bin\Lib\VBSystem.vb
+    File ..\LibSource\__RedirectIOMode.vb
+    File ..\LibSource\VBSystem.vb
     
     ;dobavljaem fajly v uninst.log
     ${AddFile} "__RedirectIOMode.pas"
@@ -473,7 +473,7 @@
     ${AddFile} "CRT.pas"
     ${AddFile} "DMCollect.pas"
     ${AddFile} "DMTaskMaker.pas"
-;    File ..\bin\Lib\DMZadan.pas
+;    File ..\LibSource\DMZadan.pas
     ${AddFile} "Drawman.pas"
     ${AddFile} "DrawManField.pas"
     ${AddFile} "Events.pas"
@@ -504,7 +504,7 @@
     ${AddFile} "Robot.pas"
     ${AddFile} "RobotField.pas"
     ${AddFile} "RobotTaskMaker.pas"
-;    File ..\bin\Lib\RobotZadan.pas
+;    File ..\LibSource\RobotZadan.pas
     ${AddFile} "Sockets.pas"
     ${AddFile} "Timers.pas"
     ${AddFile} "Utils.pas"
@@ -558,14 +558,14 @@
     ;SPython
     SetOutPath "$INSTDIR\LibSource\SPython"
 
-    File ..\bin\Lib\SPython\SPythonHidden.pas
-    File ..\bin\Lib\SPython\SPythonSystem.pas
-    File ..\bin\Lib\SPython\time1.pas
+    File ..\LibSource\SPython\SPythonHidden.pas
+    File ..\LibSource\SPython\SPythonSystem.pas
+    File ..\LibSource\SPython\time1.pas
 
-    File ..\bin\Lib\SPython\SPythonSystemPys.pys
-    File ..\bin\Lib\SPython\random1.pys
-    File ..\bin\Lib\SPython\itertools.pys
-    File ..\bin\Lib\SPython\math.pys
+    File ..\LibSource\SPython\SPythonSystemPys.pys
+    File ..\LibSource\SPython\random1.pys
+    File ..\LibSource\SPython\itertools.pys
+    File ..\LibSource\SPython\math.pys
 
     ${AddFile} "SPythonHidden.pas"
     ${AddFile} "SPythonSystem.pas"
