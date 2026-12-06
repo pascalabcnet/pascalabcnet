@@ -360,6 +360,9 @@
     Call NGEN
     
     
+!ifdef PABC_WITH_NET10
+    !include "${PABC_NET10_PAYLOAD_DIR}\shared-library-payload.nsh"
+!else
     SetOutPath "$INSTDIR\LibSource"
     File ..\bin\Lib\__RedirectIOMode.pas
     File ..\bin\Lib\__RunMode.pas
@@ -572,6 +575,7 @@
     ${AddFile} "random1.pys"
     ${AddFile} "itertools.pys"
     ${AddFile} "math.pys"
+!endif
 
     CreateDirectory "$COMMONSTARTMENU\PascalABC.NET"
     CreateDirectory "$SMPROGRAMS\PascalABC.NET"

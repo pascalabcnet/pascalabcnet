@@ -29,7 +29,9 @@ New-Item -ItemType Directory -Path (Split-Path -Parent $ordinaryPt4Note) -Force 
 [IO.File]::WriteAllText($ordinaryPt4Note, 'Keep the ordinary PT4 installation.')
 Run-TestExecutable $output
 $log = Get-Content -LiteralPath (Join-Path $installed 'uninstall.log')
-$files = @(Get-ChildItem -LiteralPath (Join-Path $PayloadDirectory 'Net10') -Recurse -File)
+$files = @(Get-Item -LiteralPath (Join-Path $PayloadDirectory 'LibraryPaths.ini')) +
+    @(Get-ChildItem -LiteralPath (Join-Path $PayloadDirectory 'LibSource') -Recurse -File) +
+    @(Get-ChildItem -LiteralPath (Join-Path $PayloadDirectory 'Net10') -Recurse -File)
 if ($log -notcontains (Join-Path $installed 'CompileNet10Plugin.dll') -or
     (Get-FileHash -LiteralPath (Join-Path $installed 'CompileNet10Plugin.dll')).Hash -ne
     (Get-FileHash -LiteralPath (Join-Path $PayloadDirectory 'CompileNet10Plugin.dll')).Hash) {
@@ -58,8 +60,17 @@ $modernPt4Note = Join-Path $installed 'Net10\PT4\user-note.txt'
 # Simulate the tracked source path left by the previous installer layout.
 $oldLibrarySource = Join-Path $installed 'Net10\Lib\PABCSystem.pas'
 [IO.File]::WriteAllText($oldLibrarySource, 'old installer source')
+$oldNavigationDirectory = Join-Path $installed 'Net10\LibSource'
+New-Item -ItemType Directory -Path $oldNavigationDirectory -Force | Out-Null
+$oldNavigationSource = Join-Path $oldNavigationDirectory 'PABCSystem.pas'
+$oldNavigationUserFile = Join-Path $oldNavigationDirectory 'user-note.txt'
+[IO.File]::WriteAllText($oldNavigationSource, 'old navigation source')
+[IO.File]::WriteAllText($oldNavigationUserFile, 'Preserve user data beside the old source.')
 Run-TestExecutable $output
-if (Test-Path -LiteralPath $oldLibrarySource) { throw 'Upgrade left an old library source searchable in Lib.' }
+if ((Test-Path -LiteralPath $oldLibrarySource) -or (Test-Path -LiteralPath $oldNavigationSource)) {
+    throw 'Upgrade left an old installer-owned source.'
+}
+if (-not (Test-Path -LiteralPath $oldNavigationUserFile)) { throw 'Upgrade removed unrelated content from the old source folder.' }
 if ([IO.File]::ReadAllText($ini) -ne 'RuntimeDirectory=Custom') { throw 'Reinstallation overwrote plugin settings.' }
 Run-TestExecutable (Join-Path $installed 'payload-uninstall.exe')
 if (Test-Path -LiteralPath (Join-Path $installed 'CompileNet10Plugin.dll')) { throw 'Uninstall left an active IDE plugin behind.' }
@@ -68,7 +79,8 @@ foreach ($file in $files) {
         throw "Installer-owned file remains: $($file.Name)"
     }
 }
-if (-not (Test-Path -LiteralPath (Join-Path $installed 'user-note.txt'))) { throw 'Uninstaller removed an unlisted user file.' }
+if (-not (Test-Path -LiteralPath (Join-Path $installed 'user-note.txt')) -or
+    -not (Test-Path -LiteralPath $oldNavigationUserFile)) { throw 'Uninstaller removed an unlisted user file.' }
 if ([IO.File]::ReadAllText($ini) -ne 'RuntimeDirectory=Custom') { throw 'Uninstaller removed user plugin settings.' }
 if ([IO.File]::ReadAllText($ordinaryPt4Note) -ne 'Keep the ordinary PT4 installation.' -or
     [IO.File]::ReadAllText($modernPt4Note) -ne 'Preserve unlisted PT4 user data.') {

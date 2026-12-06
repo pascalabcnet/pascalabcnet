@@ -1910,6 +1910,8 @@ namespace PascalABCCompiler
 
                 string mainFile = Path.GetFullPath(CompilerOptions.SourceFileName);
                 var libraryLayout = CompilerOptions.LibraryLayout;
+                if (libraryLayout?.NavigationSourcesOnly == true && libraryLayout.ContainsSource(mainFile))
+                    throw new CommonCompilerError("Installed library sources are available for navigation. Copy the file to a working directory to compile it.", mainFile, 1, 1);
                 if (libraryLayout?.IsOtherTargetSource(mainFile) == true)
                     throw new CommonCompilerError("This library source belongs to a different target.", mainFile, 1, 1);
                 if (libraryLayout?.ContainsSource(mainFile) == true)
@@ -2493,6 +2495,12 @@ namespace PascalABCCompiler
 
         public string FindSourceFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage)
         {
+            return FindSourceFileName(fileName, currentPath, out folderPriority, currentUnitLanguage, false);
+        }
+
+        private string FindSourceFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage,
+            bool includeNavigationSources)
+        {
             currentPath = GetUnitSearchDirectory(fileName, currentPath);
             var cacheKey = Tuple.Create(fileName.ToLower(), currentPath?.ToLower());
 
@@ -2508,6 +2516,10 @@ namespace PascalABCCompiler
 
                 SourceFileNamesDictionary[cacheKey] = fileNameWithPriority;
             }
+
+            var layout = CompilerOptions.LibraryLayout;
+            if (!includeNavigationSources && layout?.NavigationSourcesOnly == true && layout.ContainsSource(fileNameWithPriority?.Item1))
+                fileNameWithPriority = null;
 
             folderPriority = fileNameWithPriority?.Item2 ?? 0;
             return fileNameWithPriority?.Item1;
@@ -2602,7 +2614,8 @@ namespace PascalABCCompiler
         {
             var layout = CompilerOptions.LibraryLayout;
             return layout != null &&
-                layout.ContainsSource(FindSourceFileName(Path.ChangeExtension(unitName, null), currentPath, out _, language));
+                layout.ContainsSource(FindSourceFileName(Path.ChangeExtension(unitName, null), currentPath, out _, language,
+                    includeNavigationSources: true));
         }
 
         private bool HasLocalSystemUnit(string unitName, ILanguage language)

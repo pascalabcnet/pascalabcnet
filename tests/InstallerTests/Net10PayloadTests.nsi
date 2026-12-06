@@ -28,6 +28,7 @@ FunctionEnd
 Section -start
   CreateDirectory "$INSTDIR"
   FileOpen $UninstLog "$INSTDIR\${UninstLog}" w
+  !include "${PABC_NET10_PAYLOAD_DIR}\shared-library-payload.nsh"
 SectionEnd
 
 !include sect_Net10.nsh

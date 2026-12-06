@@ -70,8 +70,9 @@ Copy-Item -LiteralPath (Join-Path $repositoryRoot 'ReleaseGenerators\Samples\Get
 Check ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $fixture 'ReleaseGenerators\Samples\Pas\sample.pas'))) 'historical GetSamples receives executable-relative paths'
 $runtime = Join-Path $fixture 'bin-net10'
 $files = @()
-$paths = @('Compiler.dll', 'TreeConverter.dll', 'NETGenerator.dll', 'CodeCompletion.dll',
-    'PascalABCNet.LanguageServices.dll', 'Lib\PABCSystem.pas', 'Lib\PABCExtensions.pas', 'Lib\__RedirectIOMode.pas')
+$paths = @('Compiler.dll', 'TreeConverter.dll', 'NETGenerator.dll', 'CodeCompletion.dll', 'PascalABCNet.LanguageServer.PluginApi.dll',
+    'PascalABCNet.LanguageServices.dll', 'Lib\PABCSystem.pas', 'Lib\PABCExtensions.pas', 'Lib\__RedirectIOMode.pas',
+    'Lib\SPython\itertools.pys')
 $paths += @($taskModules | ForEach-Object { "Lib\$_.pas" })
 foreach ($entry in @('pabcnetc', 'pabcnetcclear', 'PABCCompilerController', 'PABCCompilerWorker', 'PascalABCNet.LanguageServer')) {
     foreach ($suffix in @('.dll', '.deps.json', '.runtimeconfig.json')) { $paths += $entry + $suffix }
@@ -147,6 +148,12 @@ Write-Fixture (Join-Path $fixture 'bin\CompileNet10Plugin.dll') 'IDE plugin fixt
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\xpt4pabc2.dll') 'PT4 native fixture'
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\PT4Load.exe') 'PT4 tool fixture'
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\Lib\Graph\описание.txt') 'PT4 nested fixture'
+foreach ($path in $paths) {
+    if ($path.StartsWith('Lib\')) {
+        Write-Fixture (Join-Path $fixture ('LibSource\' + $path.Substring(4))) "fixture $path"
+    }
+}
+Write-Fixture (Join-Path $runtime 'Lib\SPython\itertools.pcu') 'modern SPython PCU fixture'
 $payloadOutput = (& (Join-Path $fixtureScripts 'build-net10-ide-installer.ps1') -StageOnly 6>&1 |
     ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
 $payloadPath = [regex]::Match($payloadOutput, '(?m)^NET10_INSTALLER_PAYLOAD=(.+)$').Groups[1].Value.Trim()
@@ -156,17 +163,23 @@ foreach ($relative in @('xpt4pabc2.dll', 'PT4Load.exe', 'Lib\Graph\описан�
         (Hash (Join-Path $fixture "ReleaseGenerators\PT4\$relative"))) "IDE payload duplicates full PT4 tree: $relative"
 }
 Check (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\Lib\__RedirectIOMode.pcu')) 'IDE payload includes the precompiled IDE I/O module'
-Check (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\LibSource\PABCSystem.pas')) 'IDE payload separates library sources for navigation'
+Check (Test-Path -LiteralPath (Join-Path $payloadPath 'LibSource\PABCSystem.pas')) 'IDE payload has a shared navigation source'
+Check (Test-Path -LiteralPath (Join-Path $payloadPath 'LibSource\SPython\itertools.pys')) 'IDE payload preserves source subdirectories'
+Check (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\Lib\SPython\itertools.pcu')) 'IDE payload preserves compiled SPython subdirectories'
+Check (-not (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\LibSource'))) 'modern kit has no second LibSource'
+Check (([IO.File]::ReadAllText((Join-Path $payloadPath 'LibraryPaths.ini'))).Contains('NavigationSourcesOnly=true')) 'installation keeps shared sources read-only for compilation'
 foreach ($module in $taskModules) {
     Check ((Test-Path -LiteralPath (Join-Path $payloadPath "Net10\Lib\$module.pcu")) -and
-           (Test-Path -LiteralPath (Join-Path $payloadPath "Net10\LibSource\$module.pas"))) "IDE payload includes $module PCU and navigation source"
+           (Test-Path -LiteralPath (Join-Path $payloadPath "LibSource\$module.pas"))) "IDE payload includes $module PCU and navigation source"
 }
 Check (@(Get-ChildItem -LiteralPath (Join-Path $payloadPath 'Net10\Lib') -Recurse -File -Filter '*.pas').Count -eq 0) 'IDE Lib contains no Pascal sources to recompile'
-& $assert -RuntimeDirectory (Join-Path $payloadPath 'Net10') -RequireCompiledUnits
+& $assert -RuntimeDirectory (Join-Path $payloadPath 'Net10') -RequireCompiledUnits -SharedSourceDirectory (Join-Path $payloadPath 'LibSource')
 Check (-not (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\leftover-test.dll'))) 'IDE payload excludes test leftovers'
 Check (-not (Test-Path -LiteralPath (Join-Path $payloadPath 'Net10\CompileNet10Plugin.dll'))) 'IDE plugin is not duplicated in the modern compiler kit'
 $includeText = [IO.File]::ReadAllText((Join-Path $payloadPath 'net10-payload.nsh'))
-Check ($includeText.Contains('Delete "$INSTDIR\Net10\Lib\PABCSystem.pas"')) 'upgrade removes the exact old-layout library source'
+$sharedIncludeText = [IO.File]::ReadAllText((Join-Path $payloadPath 'shared-library-payload.nsh'))
+Check ($sharedIncludeText.Contains('Delete "$INSTDIR\Net10\Lib\PABCSystem.pas"') -and
+    $sharedIncludeText.Contains('Delete "$INSTDIR\Net10\LibSource\PABCSystem.pas"')) 'upgrade removes both former installer-owned source paths'
 $installedFiles = @(Get-ChildItem -LiteralPath (Join-Path $payloadPath 'Net10') -Recurse -File)
 Check ([regex]::Matches($includeText, '(?m)^File "').Count -eq $installedFiles.Count -and
     [regex]::Matches($includeText, '(?m)^\$\{AddFile\} "').Count -eq $installedFiles.Count) 'every modern installer file has an uninstall-log entry'

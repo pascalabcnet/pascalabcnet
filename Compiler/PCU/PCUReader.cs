@@ -310,6 +310,14 @@ namespace PascalABCCompiler.PCU
                     if (!File.Exists(SourceFileName))
                         SourceFileName = Path.Combine(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(FileName)),"LibSource"), pcu_file.SourceFileName);
                 }
+                var layout = comp.CompilerOptions.LibraryLayout;
+                if (layout?.NavigationSourcesOnly == true && layout.ContainsCompiledUnit(FileName))
+                    foreach (string candidate in layout.GetSourceCandidates(Path.ChangeExtension(FileName, Path.GetExtension(pcu_file.SourceFileName))))
+                        if (File.Exists(candidate))
+                        {
+                            SourceFileName = candidate;
+                            break;
+                        }
                 cur_doc_name = SourceFileName;
 
                 AddNamespaces();

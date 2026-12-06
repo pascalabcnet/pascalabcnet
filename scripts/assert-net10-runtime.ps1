@@ -3,7 +3,8 @@ param(
     [string]$RuntimeDirectory = '',
     [ValidateSet('Debug', 'Release')][string]$Configuration,
     [switch]$RequireCompiledUnits,
-    [switch]$DeveloperLayout
+    [switch]$DeveloperLayout,
+    [string]$SharedSourceDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -56,9 +57,10 @@ if ($RequireCompiledUnits) {
         $name = $module.Trim()
         if ($name -notmatch '^\w+$') { throw "Invalid standard module: $name" }
         $hasSource = $listed.ContainsKey("Lib\$name.pas") -or $listed.ContainsKey("LibSource\$name.pas")
-        if ($sharedSources) {
-            $hasSource = (Test-Path -LiteralPath (Join-Path $repositoryRoot "LibSource\Targets\net10\$name.pas") -PathType Leaf) -or
-                (Test-Path -LiteralPath (Join-Path $repositoryRoot "LibSource\$name.pas") -PathType Leaf)
+        $sourceDirectory = if ($sharedSources) { Join-Path $repositoryRoot 'LibSource' } else { $SharedSourceDirectory }
+        if ($sourceDirectory) {
+            $hasSource = (Test-Path -LiteralPath (Join-Path $sourceDirectory "Targets\net10\$name.pas") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $sourceDirectory "$name.pas") -PathType Leaf)
         }
         if (-not $hasSource) {
             throw "Invalid or unlisted standard module: $name"

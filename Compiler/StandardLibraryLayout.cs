@@ -13,12 +13,14 @@ namespace PascalABCCompiler
 
         internal string SourceDirectory { get; }
         internal string TargetSourceDirectory { get; }
+        internal bool NavigationSourcesOnly { get; }
         private readonly string targetDirectories;
         private readonly string compiledDirectory;
 
-        private StandardLibraryLayout(string sourceDirectory, string systemDirectory)
+        private StandardLibraryLayout(string sourceDirectory, string systemDirectory, bool navigationSourcesOnly)
         {
             SourceDirectory = sourceDirectory;
+            NavigationSourcesOnly = navigationSourcesOnly;
             compiledDirectory = Path.Combine(systemDirectory, "Lib");
             targetDirectories = Path.Combine(sourceDirectory, "Targets");
 #if PABCNET_MODERN
@@ -37,24 +39,28 @@ namespace PascalABCCompiler
             // The console compiler also supports the ordinary developer checkout.
             if (!File.Exists(configuration) && Path.GetFileName(systemDirectory).Equals("bin-net10", PathComparison))
                 configuration = Path.Combine(Path.GetDirectoryName(systemDirectory), "bin", ConfigurationFileName);
+            else if (!File.Exists(configuration) && Path.GetFileName(systemDirectory).Equals("Net10", PathComparison))
+                configuration = Path.Combine(Path.GetDirectoryName(systemDirectory), ConfigurationFileName);
 #endif
             if (!File.Exists(configuration))
                 return null;
 
+            string sourceDirectory = null;
+            bool navigationSourcesOnly = false;
             foreach (string line in File.ReadLines(configuration))
             {
                 int separator = line.IndexOf('=');
-                if (separator <= 0 ||
-                    !line.Substring(0, separator).Trim().Equals("SourceDirectory", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
+                if (separator <= 0) continue;
+                string key = line.Substring(0, separator).Trim();
                 string value = line.Substring(separator + 1).Trim();
-                if (value.Length != 0)
-                    return new StandardLibraryLayout(
-                        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configuration)), value)),
-                        systemDirectory);
+                if (key.Equals("SourceDirectory", StringComparison.OrdinalIgnoreCase) && value.Length != 0)
+                    sourceDirectory = value;
+                else if (key.Equals("NavigationSourcesOnly", StringComparison.OrdinalIgnoreCase))
+                    bool.TryParse(value, out navigationSourcesOnly);
             }
-            return null;
+            return sourceDirectory == null ? null : new StandardLibraryLayout(
+                Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(configuration)), sourceDirectory)),
+                systemDirectory, navigationSourcesOnly);
         }
 
         internal IEnumerable<string> GetSourceCandidates(string path)

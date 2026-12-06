@@ -102,8 +102,10 @@ Var PABCWorkNETPath
 SectionEnd
 
 Section
+!ifndef PABC_WITH_NET10
 	${AddDirectory} "$INSTDIR\LibSource"
   ${AddDirectory} "$INSTDIR\LibSource\SPython"
+!endif
 	${AddDirectory} "$INSTDIR\Lib"
   ${AddDirectory} "$INSTDIR\Lib\SPython"
 	${AddDirectory} "$INSTDIR\Highlighting"

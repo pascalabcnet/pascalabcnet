@@ -8,8 +8,11 @@ $stage = Join-Path $repositoryRoot ('.codex-build\installer-readonly-tests\' + [
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 $runtime = Join-Path $stage 'Net10'
 Copy-Item -LiteralPath $RuntimeDirectory -Destination $runtime -Recurse
+$payloadRoot = Split-Path -Parent ([IO.Path]::GetFullPath($RuntimeDirectory))
+Copy-Item -LiteralPath (Join-Path $payloadRoot 'LibraryPaths.ini') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $payloadRoot 'LibSource') -Destination $stage -Recurse
 $lib = Join-Path $runtime 'Lib'
-$libSource = Join-Path $runtime 'LibSource'
+$libSource = Join-Path $stage 'LibSource'
 if (@(Get-ChildItem -LiteralPath $lib -Recurse -File -Filter '*.pas').Count -ne 0) {
     throw 'Installed Lib must not contain Pascal sources.'
 }
@@ -65,7 +68,7 @@ try {
     }
     if (Test-Path -LiteralPath $unitOutput) { throw 'PCU-only compilation created net10-output.' }
     Write-Host 'PASS standalone PCU stays beside source without creating net10-output.'
-    $request = @{ id = 1; command = 'compile'; fileName = $source; outputDirectory = $output;
+    $request = @{ id = 1; command = 'compile'; fileName = $source; outputDirectory = $output; rebuild = $true;
         runtimeModule = '__RedirectIOMode'; sourceFiles = @(@{ fileName = $source;
             text = 'begin Print(1); var a := 1; var c: System.Span<integer>; end.' }) }
     $process.StandardInput.WriteLine(($request | ConvertTo-Json -Depth 5 -Compress))
@@ -78,7 +81,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Compiled program failed to run.' }
     $process.StandardInput.WriteLine('{"id":2,"command":"shutdown"}')
     if (-not $process.WaitForExit(10000)) { throw 'Controller shutdown timed out.' }
-    Write-Host "PASS unsaved IDE program compiles and runs with writes denied to Lib and LibSource. Fixtures: $stage"
+    Write-Host "PASS Rebuild compiles and runs an unsaved program with writes denied to Lib and shared LibSource. Fixtures: $stage"
 }
 finally {
     if ($processStarted -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
