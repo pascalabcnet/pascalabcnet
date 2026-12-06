@@ -35,9 +35,14 @@ public sealed class PascalLanguageService : IPascalLanguageService
         ArgumentException.ThrowIfNullOrWhiteSpace(standardLibraryDirectory);
         _documentationLanguageIso = documentationLanguageIso;
 
-        var fullStandardLibraryDirectory = Path.GetFullPath(standardLibraryDirectory);
+        var fullStandardLibraryDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(standardLibraryDirectory));
         _standardLibraryDirectory = fullStandardLibraryDirectory;
-        if (!File.Exists(Path.Combine(fullStandardLibraryDirectory, "PABCSystem.pas")))
+        var configuredDirectory = new PascalABCCompiler.CompilerOptions().StandardLibrarySourceDirectory;
+        bool configuredLayout = configuredDirectory != null &&
+            string.Equals(Path.TrimEndingDirectorySeparator(configuredDirectory), fullStandardLibraryDirectory,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        if (!(configuredLayout && Directory.Exists(fullStandardLibraryDirectory)) &&
+            !File.Exists(Path.Combine(fullStandardLibraryDirectory, "PABCSystem.pas")))
         {
             throw new DirectoryNotFoundException(
                 $"PascalABC.NET standard library was not found in '{fullStandardLibraryDirectory}'.");
@@ -1007,6 +1012,10 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
     private static string FindStandardLibraryDirectory()
     {
+        var configuredDirectory = new PascalABCCompiler.CompilerOptions().StandardLibrarySourceDirectory;
+        if (configuredDirectory != null)
+            return configuredDirectory;
+
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
              directory is not null;
              directory = directory.Parent)

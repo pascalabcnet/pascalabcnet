@@ -361,6 +361,8 @@ namespace PascalABCCompiler.PCU
         //проходимся по подключ. модулям и проверяем, нужно ли их перекомпилировать
         //так рекурсивно, пока не пройдем все модули. Если хотя бы один из них изменился
         //то модуль нужно перекомпилировать
+        internal string RecordedSourceFileName => pcu_file.SourceFileName;
+
         public bool NeedRecompiled()
         {
             /*if (pcu_file.UseRtlDll != comp.CompilerOptions.UseDllForSystemUnits)

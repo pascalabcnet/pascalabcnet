@@ -191,7 +191,8 @@ namespace VisualPascalABCPlugins
                 {
                     var settings = Net10RuntimeSettings.Load(AppDomain.CurrentDomain.BaseDirectory);
                     return new Net10LanguageClient(settings.RuntimeDirectory, settings.DotnetPath,
-                        PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO, manualNuGetRestore: true);
+                        PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO, manualNuGetRestore: true,
+                        configureStartInfo: settings.ConfigureCompilerProcess);
                 }, ShowLanguageStatus);
                 languageDocuments.RestoreProgressChanged += value =>
                 {
@@ -496,7 +497,7 @@ namespace VisualPascalABCPlugins
                 string arguments = run && runService.HasRunArgument(fileName)
                     ? runService.GetRunArgument(fileName) : "";
                 if (!standalone) workbench.CompilerConsoleWindow.ClearConsole();
-                if (client == null) client = CreateClient();
+                if (client == null) client = CreateClient(runtimeSettings);
                 compiling = true;
                 preparationCancellation = new CancellationTokenSource();
                 status.SetCompilationActive(true);
@@ -730,11 +731,10 @@ namespace VisualPascalABCPlugins
             foreach (Control child in root.Controls) FindDocuments(child, documents);
         }
 
-        private Net10ControllerClient CreateClient()
+        private Net10ControllerClient CreateClient(Net10RuntimeSettings settings)
         {
-            var settings = Net10RuntimeSettings.Load(AppDomain.CurrentDomain.BaseDirectory);
             dotnetPath = settings.DotnetPath;
-            var result = new Net10ControllerClient(settings.RuntimeDirectory, dotnetPath);
+            var result = new Net10ControllerClient(settings.RuntimeDirectory, dotnetPath, settings.ConfigureCompilerProcess);
             result.WorkerRestarted += message =>
             {
                 var form = workbench.MainForm;

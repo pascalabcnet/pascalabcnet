@@ -19,7 +19,8 @@ namespace VisualPascalABCPlugins
                 () => {
                     var settings = Net10RuntimeSettings.Load(AppDomain.CurrentDomain.BaseDirectory);
                     return new Net10LanguageClient(settings.RuntimeDirectory, settings.DotnetPath,
-                        PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO, manualNuGetRestore: true);
+                        PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO, manualNuGetRestore: true,
+                        configureStartInfo: settings.ConfigureCompilerProcess);
                 },
                 (workbench.ServiceContainer as IWorkbenchIntelliSenseUI)?.CreateIntelliSenseSession(),
                 () => workbench.UserOptions.CodeCompletionDot,

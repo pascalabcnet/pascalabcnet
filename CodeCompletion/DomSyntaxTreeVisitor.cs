@@ -3006,7 +3006,11 @@ namespace CodeCompletion
         
         private void AddStandardUnit(string unitName, Languages.Facade.ILanguage currentUnitLanguage)
         {
-            string unitPath = CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage);
+            string unitPath = CodeCompletionController.comp?.CompilerOptions.StandardLibrarySourceDirectory != null &&
+                !string.IsNullOrEmpty(doc_name)
+                ? CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage,
+                    Path.GetDirectoryName(Path.GetFullPath(doc_name)))
+                : CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage);
             if (unitPath != null)
             {
                 DomConverter dc = CodeCompletionController.comp_modules[unitPath] as DomConverter;

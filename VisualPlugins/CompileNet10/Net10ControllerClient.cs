@@ -57,6 +57,7 @@ namespace VisualPascalABCPlugins
         public event Action<string> WorkerRestarted;
         private readonly string runtimeDirectory;
         private readonly string dotnetPath;
+        private readonly Action<ProcessStartInfo> configureStartInfo;
         private readonly SemaphoreSlim requests = new SemaphoreSlim(1, 1);
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
         private readonly StringBuilder log = new StringBuilder();
@@ -66,10 +67,11 @@ namespace VisualPascalABCPlugins
         private int nextId;
         private bool disposed;
 
-        public Net10ControllerClient(string runtimeDirectory, string dotnetPath)
+        public Net10ControllerClient(string runtimeDirectory, string dotnetPath, Action<ProcessStartInfo> configureStartInfo = null)
         {
             this.runtimeDirectory = Path.GetFullPath(runtimeDirectory);
             this.dotnetPath = dotnetPath;
+            this.configureStartInfo = configureStartInfo;
         }
 
         public async Task<Net10CompileResponse> CompileAsync(string fileName, string outputDirectory,
@@ -114,6 +116,7 @@ namespace VisualPascalABCPlugins
                             if (log.Length > 8192) log.Remove(0, log.Length - 8192);
                         }
                     };
+                    configureStartInfo?.Invoke(controller.StartInfo);
                     controller.Start();
                     input = new StreamWriter(controller.StandardInput.BaseStream, new UTF8Encoding(false));
                     controller.BeginErrorReadLine();

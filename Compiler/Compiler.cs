@@ -346,7 +346,11 @@ namespace PascalABCCompiler
                     case OutputType.ConsoleApplicaton:
                     case OutputType.WindowsApplication: FileName = FileName + ".exe"; break;
                     case OutputType.ClassLibrary: FileName = FileName + ".dll"; break;
-                    case OutputType.PascalCompiledUnit: FileName = FileName + CompiledUnitExtension; break;
+                    case OutputType.PascalCompiledUnit:
+                        FileName += CompiledUnitExtension;
+                        if (LibraryLayout != null && LibraryLayout.ContainsSource(SourceFileName))
+                            return LibraryLayout.GetCompiledPath(Path.ChangeExtension(SourceFileName, CompiledUnitExtension));
+                        break;
                 }
                 if (Path.GetDirectoryName(FileName) == "") FileName = Path.Combine(OutputDirectory, FileName);
                 return FileName;
@@ -471,10 +475,20 @@ namespace PascalABCCompiler
         //для поиска pcu в третью очередь исп. путь к pas файлу
 
         public Dictionary<string, string> StandardDirectories;
+        internal StandardLibraryLayout LibraryLayout { get; private set; }
+        public string StandardLibrarySourceDirectory => LibraryLayout?.SourceDirectory;
+        public string TargetLibrarySourceDirectory => LibraryLayout?.TargetSourceDirectory;
+
+        public string GetCompilationUnitKey(string fileName)
+        {
+            string stem = Path.ChangeExtension(fileName, null);
+            return LibraryLayout?.GetCompiledPath(stem) ?? stem;
+        }
 
         private void SetDirectories()
         {
             SystemDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().ManifestModule.FullyQualifiedName);
+            LibraryLayout = StandardLibraryLayout.Load(SystemDirectory);
 
             StandardDirectories = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase)
             {
@@ -1894,11 +1908,19 @@ namespace PascalABCCompiler
 
                 #region CONSTRUCTING SYNTAX AND SEMANTIC TREES
 
+                string mainFile = Path.GetFullPath(CompilerOptions.SourceFileName);
+                var libraryLayout = CompilerOptions.LibraryLayout;
+                if (libraryLayout?.IsOtherTargetSource(mainFile) == true)
+                    throw new CommonCompilerError("This library source belongs to a different target.", mainFile, 1, 1);
+                if (libraryLayout?.ContainsSource(mainFile) == true)
+                    mainFile = libraryLayout.GetSourceCandidates(libraryLayout.GetCompiledPath(mainFile))
+                        .FirstOrDefault(SourceFileExists) ?? mainFile;
+
                 // компиляция всех юнитов произойдет рекурсивно (кроме отложенных)
                 CompileUnit(
                     new unit_node_list(),
                     new Dictionary<unit_node, CompilationUnit>(),
-                    new SyntaxTree.uses_unit_in(null, new SyntaxTree.string_const(Path.GetFullPath(CompilerOptions.SourceFileName))),
+                    new SyntaxTree.uses_unit_in(null, new SyntaxTree.string_const(mainFile)),
                     null);
 
                 // компиляция юнитов из списка отложенной компиляции, если он не пуст
@@ -2425,6 +2447,7 @@ namespace PascalABCCompiler
 
         public string FindPCUFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage)
         {
+            currentPath = GetUnitSearchDirectory(fileName, currentPath);
             if (string.IsNullOrEmpty(Path.GetExtension(fileName)))
                 fileName += CompilerOptions.CompiledUnitExtension;
 
@@ -2437,7 +2460,9 @@ namespace PascalABCCompiler
 
                 else if (FindFileWithExtensionInDirs(fileName, out _, currentUnitLanguage, currentPath) is string resultFileName1)
                     fileNameWithPriority = Tuple.Create(resultFileName1, 1);
-                else if (CompilerOptions.OutputDirectory != CompilerOptions.SourceFileDirectory && FindFileWithExtensionInDirs(Path.GetFileName(fileName), out _, currentUnitLanguage, CompilerOptions.OutputDirectory) is string resultFileName2)
+                else if (CompilerOptions.OutputDirectory != CompilerOptions.SourceFileDirectory &&
+                    FindFileWithExtensionInDirs(Path.GetFileName(fileName), out _, currentUnitLanguage, CompilerOptions.OutputDirectory) is string resultFileName2 &&
+                    !HasLibrarySource(fileName, currentPath, currentUnitLanguage))
                     fileNameWithPriority = Tuple.Create(resultFileName2, 2);
                 else if (FindFileWithExtensionInDirs(
                             fileName, out var dirIndex, currentUnitLanguage, GetCurrentSearchDirectories(currentUnitLanguage)) is string resultFileName3)
@@ -2459,13 +2484,14 @@ namespace PascalABCCompiler
                                         .Concat(LanguageProvider.Languages.Where(lang => lang != currentUnitLanguage))
                                         .Select(lang => Path.Combine(CompilerOptions.SystemDirectory, "Lib",
                                                 lang.Name.Replace(StringConstants.pascalLanguageName, ""))) // для PascalABC.NET прямо в Lib, остальные во внутренних папках
-                                        .Where(dir => Directory.Exists(dir));
+                                        .Where(dir => Directory.Exists(dir) || CompilerOptions.LibraryLayout?.HasSourceDirectory(dir) == true);
 
             return CompilerOptions.SearchDirectories.Concat(libDirs).ToArray();
         }
 
         public string FindSourceFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage)
         {
+            currentPath = GetUnitSearchDirectory(fileName, currentPath);
             var cacheKey = Tuple.Create(fileName.ToLower(), currentPath?.ToLower());
 
             if (!SourceFileNamesDictionary.TryGetValue(cacheKey, out var fileNameWithPriority))
@@ -2570,7 +2596,93 @@ namespace PascalABCCompiler
             throw new InvalidOperationException($"Could not find path to \"{u2.UnitFileName}\" relative to \"{u1.UnitFileName}\"");
         }
 
+        private bool HasLibrarySource(string unitName, string currentPath, ILanguage language)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            return layout != null &&
+                layout.ContainsSource(FindSourceFileName(Path.ChangeExtension(unitName, null), currentPath, out _, language));
+        }
+
+        private bool HasLocalSystemUnit(string unitName, ILanguage language)
+        {
+            string directory = CompilerOptions.SourceFileDirectory;
+            if (string.IsNullOrEmpty(directory) || CompilerOptions.LibraryLayout.ContainsSource(
+                Path.Combine(directory, unitName)) || CompilerOptions.LibraryLayout.ContainsCompiledUnit(
+                Path.Combine(directory, unitName)))
+                return false;
+
+            var unitPath = Path.Combine(directory, unitName);
+            if (File.Exists(unitPath + CompilerOptions.CompiledUnitExtension))
+                return true;
+
+            return language.FilesExtensions.Any(extension => SourceFileExists(unitPath + extension));
+        }
+
+        private string GetUnitSearchDirectory(string fileName, string currentPath)
+        {
+            if (CompilerOptions.LibraryLayout == null || fileName != Path.GetFileName(fileName))
+                return currentPath;
+
+            string unitName = Path.GetFileNameWithoutExtension(fileName);
+            foreach (var language in LanguageProvider.Languages)
+                if (language.SystemUnitNames.Any(name => name.Equals(unitName, StringComparison.OrdinalIgnoreCase)) &&
+                    HasLocalSystemUnit(unitName, language))
+                    return CompilerOptions.SourceFileDirectory;
+
+            return currentPath;
+        }
+
+        private bool HasLocalSystemUnits() =>
+            LanguageProvider.Languages.Any(language =>
+                language.SystemUnitNames.Any(name => HasLocalSystemUnit(name, language)));
+
+        private string GetCompilationUnitKey(string fileName) => CompilerOptions.GetCompilationUnitKey(fileName);
+
+        private bool IsLibraryPair(string source, string pcu)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            return layout?.ContainsSource(source) == true &&
+                StandardLibraryLayout.SamePath(layout.GetCompiledPath(Path.ChangeExtension(source, CompilerOptions.CompiledUnitExtension)), pcu);
+        }
+
         private string FindFileWithExtensionInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            if (layout == null)
+                return FindPhysicalFileInDirs(fileName, out foundDirIndex, currentUnitLanguage, dirs);
+
+            if (Path.IsPathRooted(fileName))
+                dirs = new[] { string.Empty };
+            bool isPcu = Path.GetExtension(fileName) == CompilerOptions.CompiledUnitExtension;
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                if (dirs[i] == null) continue;
+                string path = Path.GetFullPath(Path.Combine(dirs[i], fileName));
+                if (layout.IsOtherTargetSource(path)) continue;
+                string logicalPath = layout.GetCompiledPath(path);
+                if (isPcu && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits() &&
+                    FindSourceFileName(Path.ChangeExtension(logicalPath, null), null, out _, currentUnitLanguage) != null)
+                    continue;
+
+                var candidates = isPcu ? new[] { logicalPath } : layout.GetSourceCandidates(logicalPath);
+                foreach (string candidate in candidates)
+                {
+                    if (currentUnitLanguage.CaseSensitive && !Directory.Exists(Path.GetDirectoryName(candidate)))
+                        continue;
+                    string found = FindPhysicalFileInDirs(candidate, out _, currentUnitLanguage);
+                    if (found != null)
+                    {
+                        foundDirIndex = i;
+                        return found;
+                    }
+                }
+            }
+
+            foundDirIndex = 0;
+            return null;
+        }
+
+        private string FindPhysicalFileInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
         {
             if (Path.IsPathRooted(fileName))
             {
@@ -2721,7 +2833,9 @@ namespace PascalABCCompiler
                 if (sourceFilePriority < pcuFilePriority)
                     pcuFileExists = false;
                 // проверка на правильность установки приоритета - для удобства
-                else if (sourceFilePriority == pcuFilePriority && Path.GetDirectoryName(sourceFileName) != Path.GetDirectoryName(pcuFileName))
+                else if (sourceFilePriority == pcuFilePriority &&
+                    Path.GetDirectoryName(sourceFileName) != Path.GetDirectoryName(pcuFileName) &&
+                    !IsLibraryPair(sourceFileName, pcuFileName))
                     throw new InvalidOperationException("Не верно задан приоритет папок!");
                 // также если время модификации pcu раньше, чем исходника, то нужна перекомпиляция (при этом они должны быть в одной папке)
                 else if (sourceFilePriority == pcuFilePriority && File.GetLastWriteTime(pcuFileName) < File.GetLastWriteTime(sourceFileName))
@@ -3682,7 +3796,7 @@ namespace PascalABCCompiler
         public CompilationUnit CompileUnit(unit_node_list unitsFromUsesSection, Dictionary<unit_node, CompilationUnit> directUnitsFromUsesSection, SyntaxTree.unit_or_namespace currentUnitNode, string previousPath, ILanguage previousUnitLanguage = null)
         {
             string unitFileName = GetUnitFileName(currentUnitNode, previousPath, previousUnitLanguage);
-            string unitId = Path.ChangeExtension(unitFileName, null);
+            string unitId = GetCompilationUnitKey(unitFileName);
             // Имя папки, в которой лежит текущий модуль
             // Используется для подключения модулей, $include и т.п. из модуля, подключённого с uses-in
             var currentDirectory = Path.GetDirectoryName(unitFileName);
@@ -3715,6 +3829,8 @@ namespace PascalABCCompiler
                     return currentUnit;
 
                 // нет pcu и модуль не откомпилирован => новый модуль   EVA
+                if (CompilerOptions.LibraryLayout != null)
+                    currentDirectory = Path.GetDirectoryName(unitFileName);
                 InitializeNewUnit(unitFileName, unitId, ref currentUnit, out docs);
             }
 
@@ -3975,7 +4091,7 @@ namespace PascalABCCompiler
                 {
                     if (!IsPossibleNetNamespaceOrStandardPasFile(implementationUsesList[i], true, currentPath, currentUnit.Language))
                     {
-                        CompilationUnit unitFromUsesSection = UnitTable[Path.ChangeExtension(GetUnitFileName(implementationUsesList[i], currentPath, currentUnit.Language), null)];
+                        CompilationUnit unitFromUsesSection = UnitTable[GetCompilationUnitKey(GetUnitFileName(implementationUsesList[i], currentPath, currentUnit.Language))];
 
                         // защита от попадания в бесконечный цикл (когда мы вернемся в тот юнит, в котором уже были (еще не скомпилированный), а затем спустимся по дереву зависимостей сюда же и т.д.)
                         // первая часть условия - если мы встречаем юнит не первый раз, вторая часть - если интерфейс еще не скомпилирован
@@ -4100,7 +4216,7 @@ namespace PascalABCCompiler
         private void SemanticCheckNoLoopDependenciesOfInterfaces(CompilationUnit currentUnit, string unitFileName, SyntaxTree.unit_or_namespace usedUnitNode, string currentPath)
         {
             var usedUnitFileName = GetUnitFileName(usedUnitNode, currentPath, currentUnit.Language);
-            var usedUnitId = Path.ChangeExtension(usedUnitFileName, null);
+            var usedUnitId = GetCompilationUnitKey(usedUnitFileName);
 
             // когда образуется цикл здесь сохранится смежная вершина графа (используемый юнит), которая тоже принадлежит циклу
             currentUnit.currentUsedUnitId = usedUnitId;
@@ -4426,7 +4542,7 @@ namespace PascalABCCompiler
                             AddCurrentUnitAndItsReferencesToUsesLists(unitsFromUsesSection, directUnitsFromUsesSection, 
                                                                       currentUnitNode, currentUnit, GetReferences(currentUnit));
 
-                            UnitTable[Path.ChangeExtension(UnitFileName, null)] = currentUnit;
+                            UnitTable[GetCompilationUnitKey(UnitFileName)] = currentUnit;
                             return true;
                         }
                     }
@@ -4529,14 +4645,28 @@ namespace PascalABCCompiler
                             Unit.SyntaxTree != null &&
                             Unit.State == UnitState.Compiled)
                         {
-                            writer = new PCUWriter(this, pr_ChangeState);
-
                             bool dbginfo = true;/*CompilerOptions.Debug*/
 #if DEBUG
                             dbginfo = InternalDebug.IncludeDebugInfoInPCU;
 #endif
 
-                            writer.SaveSemanticTree(Unit, Path.ChangeExtension(Unit.UnitFileName, CompilerOptions.CompiledUnitExtension), dbginfo);
+                            var pcu = Path.ChangeExtension(Unit.UnitFileName, CompilerOptions.CompiledUnitExtension);
+                            var layout = CompilerOptions.LibraryLayout;
+                            if (layout != null)
+                            {
+                                var destination = layout.GetCompiledPath(pcu);
+                                // Shared PCUs must never depend on a program's private system units.
+                                if (layout.ContainsCompiledUnit(destination) && HasLocalSystemUnits())
+                                    return;
+                                if (destination != pcu)
+                                {
+                                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                                    pcu = destination;
+                                    dbginfo = true; // Keep the source identity when the target implementation changes.
+                                }
+                            }
+                            writer = new PCUWriter(this, pr_ChangeState);
+                            writer.SaveSemanticTree(Unit, pcu, dbginfo);
 
                         }
             }
@@ -4547,7 +4677,7 @@ namespace PascalABCCompiler
 #if DEBUG
                 if (!InternalDebug.SkipPCUErrors)
                     throw new CompilerInternalError(string.Format("Compiler.Compile[{0}]", Path.GetFileName(this.currentCompilationUnit.SyntaxTree.file_name)), err);
-                writer.RemoveSelf();
+                writer?.RemoveSelf();
 #endif
             }
         }
@@ -4815,7 +4945,12 @@ namespace PascalABCCompiler
             string pas_name = FindSourceFileName(Path.ChangeExtension(pcu_name, null), null, out _, currentUnitLanguage);
             var dir = Path.GetDirectoryName(pcu_name);
 
-            if (UnitTable[Path.ChangeExtension(pas_name, null)] != null)
+            if (IsLibraryPair(pas_name, pcu_name) &&
+                (!Path.IsPathRooted(pr.RecordedSourceFileName) ||
+                 !StandardLibraryLayout.SamePath(pas_name, pr.RecordedSourceFileName)))
+                return true;
+
+            if (UnitTable[GetCompilationUnitKey(pas_name)] != null)
                 return true;
 
             bool need = false;
@@ -4828,7 +4963,7 @@ namespace PascalABCCompiler
 
                 if (!used_unit_is_pcu)
                 {
-                    if (UnitTable[Path.ChangeExtension(used_unit_fname, null)] != null) return true;
+                    if (UnitTable[GetCompilationUnitKey(used_unit_fname)] != null) return true;
                     need = true;
                     RecompileList.Add(pcu_name);
                 }

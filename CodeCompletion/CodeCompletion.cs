@@ -536,7 +536,7 @@ namespace CodeCompletion
             if (CodeCompletionController.comp != null)
                 Dirs.AddRange(CodeCompletionController.comp.GetCurrentSearchDirectories(currentUnitLanguage));
             // Надо как-то проверять, что мы не в инсталированной версии EVA
-            if (MainLibSourceDirectoryExists())
+            if (CodeCompletionController.comp?.CompilerOptions.StandardLibrarySourceDirectory == null && MainLibSourceDirectoryExists())
                 Dirs.AddRange(GetLibSourceDirectories(currentUnitLanguage));
             return CodeCompletionController.comp.FindSourceFileNameInDirs(unit_name, out found_dir_ind, currentUnitLanguage, Dirs.ToArray());
         }

@@ -9,6 +9,7 @@ using Languages.Integration;
 using PascalABCCompiler;
 using PascalABCCompiler.Errors;
 #if !NETFRAMEWORK
+using System.Linq;
 using PascalABCNet.PackageServices;
 #endif
 #if NETFRAMEWORK
@@ -148,16 +149,24 @@ internal static class Program
         private readonly Dictionary<string, string> sourceFiles = new(PathComparer);
         private readonly Dictionary<string, HashSet<string>> dependencies = new(PathComparer);
         private readonly HashSet<string> writtenPcus = new(PathComparer);
+        private readonly CompilerOptions options;
 
-        public SnapshotPcuFreshness(SourceFileSnapshot snapshot)
+        public SnapshotPcuFreshness(SourceFileSnapshot snapshot, CompilerOptions options)
         {
+            this.options = options;
             changedUnits = new HashSet<string>(PathComparer);
             foreach (var file in snapshot.GetChangedDiskFiles())
                 changedUnits.Add(UnitKey(file));
         }
 
-        private static string UnitKey(string fileName) =>
-            Path.ChangeExtension(Path.GetFullPath(fileName), null);
+        private string UnitKey(string fileName)
+        {
+#if NETFRAMEWORK
+            return Path.ChangeExtension(Path.GetFullPath(fileName), null);
+#else
+            return options.GetCompilationUnitKey(Path.GetFullPath(fileName));
+#endif
+        }
 
         public void Observe(ICompiler compiler, CompilerState state, string? fileName)
         {
@@ -305,7 +314,7 @@ internal static class Program
             }
 
             var requestCompiler = compiler;
-            var snapshotPcus = snapshot != null ? new SnapshotPcuFreshness(snapshot) : null;
+            var snapshotPcus = snapshot != null ? new SnapshotPcuFreshness(snapshot, options) : null;
 #if !NETFRAMEWORK
             var previousSourceFilesProvider = requestCompiler.SourceFilesProvider;
             ChangeCompilerStateEventDelegate? snapshotHandler = null;
@@ -441,6 +450,15 @@ internal static class Program
 
         foreach (var snapshotFileName in snapshot.FileNames)
         {
+#if !NETFRAMEWORK
+            var options = compiler.CompilerOptions;
+            string libraryRoot = options.StandardLibrarySourceDirectory;
+            if (libraryRoot != null &&
+                (IsUnderDirectory(snapshotFileName, libraryRoot) ||
+                 options.StandardModules.Values.Any(modules => modules.Any(module =>
+                    string.Equals(module.name, Path.GetFileNameWithoutExtension(snapshotFileName), StringComparison.OrdinalIgnoreCase)))))
+                continue; // Resolved paths still use the snapshot; bare names must follow the selected library layout.
+#endif
             var names = new List<string>
             {
                 Path.GetFileNameWithoutExtension(snapshotFileName),
@@ -468,6 +486,15 @@ internal static class Program
             }
         }
     }
+
+#if !NETFRAMEWORK
+    private static bool IsUnderDirectory(string fileName, string directory)
+    {
+        string prefix = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        return fileName.StartsWith(prefix, Path.DirectorySeparatorChar == '\\'
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+#endif
 
     private static string MakeRelativePath(string directory, string fileName)
     {

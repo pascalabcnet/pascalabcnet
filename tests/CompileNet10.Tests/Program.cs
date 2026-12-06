@@ -914,6 +914,11 @@ internal static partial class Program
                 string expected = Path.GetFullPath(Path.Combine(ide, "..", "bin-net10"));
                 Check(settings.RuntimeDirectory == expected && settings.DotnetPath == "dotnet",
                     layout + ": no INI uses host beside IDE, independent of working directory");
+                const string libraryPathsVariable = "PABC_LIBRARY_PATHS_FILE";
+                var startInfo = new System.Diagnostics.ProcessStartInfo();
+                settings.ConfigureCompilerProcess(startInfo);
+                Check(!startInfo.EnvironmentVariables.ContainsKey(libraryPathsVariable),
+                    layout + ": the default installation does not pass a shared library configuration");
                 string ini = Path.Combine(ide, "CompileNet10Plugin.ini");
                 File.WriteAllText(ini, "# bundled defaults\nRuntimeDirectory=..\\bin-net10\nDotnetPath=dotnet\n");
                 Check(Net10RuntimeSettings.Load(ide).RuntimeDirectory == expected,
@@ -922,6 +927,11 @@ internal static partial class Program
                 settings = Net10RuntimeSettings.Load(ide);
                 Check(settings.RuntimeDirectory == Path.Combine(ide, "custom host") &&
                     settings.DotnetPath == "C:\\custom dotnet\\dotnet.exe", "explicit relative runtime and dotnet overrides");
+                string libraryPaths = Path.Combine(ide, "LibraryPaths.ini");
+                File.WriteAllText(libraryPaths, "SourceDirectory=.." + Path.DirectorySeparatorChar + "LibSource");
+                Net10RuntimeSettings.Load(ide).ConfigureCompilerProcess(startInfo);
+                Check(startInfo.EnvironmentVariables[libraryPathsVariable] == libraryPaths,
+                    layout + ": the custom host receives the IDE's shared library configuration");
                 File.WriteAllText(ini, "RuntimeDirectory=" + expected + "\nDotnetPath=\n");
                 settings = Net10RuntimeSettings.Load(ide);
                 Check(settings.RuntimeDirectory == expected && settings.DotnetPath == "dotnet",

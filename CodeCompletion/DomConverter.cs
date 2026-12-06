@@ -72,12 +72,23 @@ namespace CodeCompletion
                 if (CodeCompletionController.comp == null)
                     return;
 
-                var dirName = "Lib";
-
-                if (CodeCompletionNameHelper.MainLibSourceDirectoryExists())
-                    dirName = "LibSource";
-
-                string[] files = Directory.GetFiles(Path.Combine(CodeCompletionController.comp.CompilerOptions.SystemDirectory, dirName), $"*{StringConstants.pascalSourceFileExtension}");
+                var options = CodeCompletionController.comp.CompilerOptions;
+                string pattern = $"*{StringConstants.pascalSourceFileExtension}";
+                string[] files;
+                if (options.StandardLibrarySourceDirectory != null)
+                {
+                    files = new[] { options.TargetLibrarySourceDirectory, options.StandardLibrarySourceDirectory }
+                        .Where(Directory.Exists)
+                        .SelectMany(directory => Directory.EnumerateFiles(directory, pattern))
+                        .GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
+                        .Select(group => group.First())
+                        .ToArray();
+                }
+                else
+                {
+                    string directory = CodeCompletionNameHelper.MainLibSourceDirectoryExists() ? "LibSource" : "Lib";
+                    files = Directory.GetFiles(Path.Combine(options.SystemDirectory, directory), pattern);
+                }
                 standard_units = new SymInfo[files.Length];
                 int i = 0;
                 foreach (string s in files)

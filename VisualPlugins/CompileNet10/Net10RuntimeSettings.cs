@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 
 namespace VisualPascalABCPlugins
@@ -12,6 +13,7 @@ namespace VisualPascalABCPlugins
 #endif
         public string RuntimeDirectory { get; private set; }
         public string DotnetPath { get; private set; }
+        private string LibraryPathsFile { get; set; }
 
         public static Net10RuntimeSettings Load(string ideDirectory)
         {
@@ -19,6 +21,7 @@ namespace VisualPascalABCPlugins
             string baseDirectory = Path.GetFullPath(ideDirectory);
             string runtimeDirectory = DefaultRuntimeDirectory;
             string dotnetPath = "dotnet";
+            string libraryPaths = Path.Combine(baseDirectory, "LibraryPaths.ini");
             string ini = Path.Combine(baseDirectory, "CompileNet10Plugin.ini");
             if (File.Exists(ini))
                 foreach (string line in File.ReadAllLines(ini))
@@ -35,8 +38,18 @@ namespace VisualPascalABCPlugins
             {
                 RuntimeDirectory = Path.GetFullPath(Path.IsPathRooted(runtimeDirectory)
                     ? runtimeDirectory : Path.Combine(baseDirectory, runtimeDirectory)),
-                DotnetPath = dotnetPath
+                DotnetPath = dotnetPath,
+                LibraryPathsFile = File.Exists(libraryPaths) ? libraryPaths : null
             };
+        }
+
+        internal void ConfigureCompilerProcess(ProcessStartInfo startInfo)
+        {
+            const string variable = "PABC_LIBRARY_PATHS_FILE";
+            if (LibraryPathsFile != null)
+                startInfo.EnvironmentVariables[variable] = LibraryPathsFile;
+            else
+                startInfo.EnvironmentVariables.Remove(variable);
         }
     }
 }

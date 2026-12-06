@@ -49,12 +49,16 @@ namespace VisualPascalABCPlugins
         public bool IsRestoringPackages => restore.IsActive;
         public int ProcessId => process?.Id ?? 0;
 
-        public Net10LanguageClient(string runtimeDirectory, string dotnetPath, string language, bool manualNuGetRestore = false)
+        private readonly Action<ProcessStartInfo> configureStartInfo;
+
+        public Net10LanguageClient(string runtimeDirectory, string dotnetPath, string language, bool manualNuGetRestore = false,
+            Action<ProcessStartInfo> configureStartInfo = null)
         {
             this.manualNuGetRestore = manualNuGetRestore;
             this.runtimeDirectory = Path.GetFullPath(runtimeDirectory);
             this.dotnetPath = dotnetPath;
             this.language = language == "ru" ? "ru" : "en";
+            this.configureStartInfo = configureStartInfo;
         }
 
         public async Task StartAsync()
@@ -77,6 +81,7 @@ namespace VisualPascalABCPlugins
                 {
                     if (e.Data != null) Trace.TraceWarning("LanguageServer: {0}", e.Data);
                 };
+                configureStartInfo?.Invoke(process.StartInfo);
                 if (!process.Start()) throw new IOException("Не удалось запустить LanguageServer");
                 process.BeginErrorReadLine();
             }
