@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([ValidateSet('Debug', 'Release')][string]$Configuration = 'Release')
+param(
+    [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
+    [switch]$DeveloperLayout
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -49,15 +52,42 @@ try {
     # Windows PowerShell 5.1 otherwise decodes Git's UTF-8 output using the
     # active OEM code page and corrupts tracked non-ASCII file names.
     [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
-    $assets = @(& git -c core.quotepath=false -C $repositoryRoot ls-files -- bin/Lib bin/Lng)
+    $assets = @(& git -c core.quotepath=false -C $repositoryRoot ls-files -- bin/Lib bin/Lng LibSource)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot list versioned runtime assets.' }
 }
 finally {
     [Console]::OutputEncoding = $savedConsoleOutputEncoding
 }
+$runtimeAssets = @{}
+$targetSourcePrefix = 'LibSource/Targets/net10/'
 foreach ($asset in $assets) {
-    if ([IO.Path]::GetExtension($asset) -in @('.pcu', '.dll', '.exe', '.pdb')) { continue }
-    $target = Join-Path $stage $asset.Substring(4)
+    $extension = [IO.Path]::GetExtension($asset)
+    if ($extension -in @('.pcu', '.dll', '.exe', '.pdb')) { continue }
+    if ($asset.StartsWith('LibSource/')) {
+        if ($DeveloperLayout -or $asset.StartsWith('LibSource/Targets/')) { continue }
+        $relativePath = 'Lib/' + $asset.Substring('LibSource/'.Length)
+    }
+    else {
+        $relativePath = $asset.Substring(4)
+        if ($relativePath.StartsWith('Lib/') -and $extension -in @('.pas', '.pys', '.vb')) {
+            if ($DeveloperLayout) { continue }
+            # Also accept the relocated file while the old path is still in the Git index.
+            $relocated = 'LibSource/' + $relativePath.Substring(4)
+            if (Test-Path -LiteralPath (Join-Path $repositoryRoot $relocated) -PathType Leaf) { $runtimeAssets[$relativePath] = $relocated; continue }
+        }
+    }
+    $runtimeAssets[$relativePath] = $asset
+}
+if (-not $DeveloperLayout) {
+    foreach ($asset in $assets) {
+        if ($asset.StartsWith($targetSourcePrefix) -and [IO.Path]::GetExtension($asset) -in @('.pas', '.pys', '.vb')) {
+            $runtimeAssets['Lib/' + $asset.Substring($targetSourcePrefix.Length)] = $asset
+        }
+    }
+}
+foreach ($relativePath in $runtimeAssets.Keys) {
+    $asset = $runtimeAssets[$relativePath]
+    $target = Join-Path $stage $relativePath
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $asset) -Destination $target -Force
 }
@@ -98,5 +128,6 @@ foreach ($file in $files) {
 # Do not delete unrelated developer files from bin-net10. The manifest defines
 # the authoritative kit and prevents those files entering exported packages.
 $manifest = [ordered]@{ configuration = $Configuration; files = $files }
+if ($DeveloperLayout) { $manifest.sharedLibrarySources = $true }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $destination 'net10-runtime.manifest.json') -Encoding UTF8
 Write-Host "Unified .NET 10 runtime: $destination"

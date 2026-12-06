@@ -3,7 +3,8 @@ param(
     [string]$IdeDirectory = '',
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
-    [switch]$SkipRuntimeBuild
+    [switch]$SkipRuntimeBuild,
+    [switch]$DeveloperLayout
 )
 
 Set-StrictMode -Version Latest
@@ -17,10 +18,10 @@ if ($IdeDirectory -eq $repositoryRoot -or $IdeDirectory -eq [System.IO.Path]::Ge
     throw "Refusing to deploy into a repository or drive root: $IdeDirectory"
 }
 if ($SkipRuntimeBuild) {
-    & (Join-Path $PSScriptRoot 'assert-net10-runtime.ps1') -Configuration $Configuration
+    & (Join-Path $PSScriptRoot 'assert-net10-runtime.ps1') -Configuration $Configuration -DeveloperLayout:$DeveloperLayout
 }
 else {
-    & (Join-Path $PSScriptRoot 'build-net10-runtime.ps1') -Configuration $Configuration
+    & (Join-Path $PSScriptRoot 'build-net10-runtime.ps1') -Configuration $Configuration -DeveloperLayout:$DeveloperLayout
 }
 
 $ideProject = Join-Path $repositoryRoot 'VisualPascalABCNET\VisualPascalABCNET.csproj'

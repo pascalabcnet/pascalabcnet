@@ -10,7 +10,7 @@ $targets = if ($Target -eq 'all') { @('net472', 'net10.0') } else { @($Target) }
 foreach ($framework in $targets) {
     $work = Join-Path $root $framework
     New-Item -ItemType Directory -Path $work -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'bin/Lib/__RedirectIOMode.pas') -Destination $work
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LibSource/__RedirectIOMode.pas') -Destination $work
     $modern = $framework -eq 'net10.0'
     $compiler = if ($modern) { Join-Path $repositoryRoot 'bin-net10/pabcnetcclear.dll' } else { Join-Path $repositoryRoot 'bin/pabcnetcclear.exe' }
     $names = @('console', 'winforms', 'unhandled')

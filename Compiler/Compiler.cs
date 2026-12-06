@@ -2286,6 +2286,8 @@ namespace PascalABCCompiler
                 {
                     TryThrowInvalidPath(cd.directive, cd.location);
                     var resourceFileName = Path.Combine(Path.GetDirectoryName(cd.source_file), cd.directive);
+                    if (!File.Exists(resourceFileName) && CompilerOptions.LibraryLayout is StandardLibraryLayout layout)
+                        resourceFileName = layout.GetCompiledPath(resourceFileName);
 
                     // Так же как с main_resource
                     if (File.Exists(resourceFileName))
@@ -2945,10 +2947,14 @@ namespace PascalABCCompiler
             if (reference is ImplicitSystemReference)
                 standardAssemblyLookup = GetImplicitSystemReferencePath;
 #endif
+            string sourceDirectory = Path.GetDirectoryName(reference.source_file);
+            string libraryDirectory = CompilerOptions.LibraryLayout?.GetCompiledPath(reference.source_file);
             var specification = new ReferenceSpec(reference.directive,
-                Path.GetDirectoryName(reference.source_file),
+                sourceDirectory,
                 currentCompilationUnit.SyntaxTree.file_name, sourceContext, libraryOutputDirectory,
-                standardAssemblyLookup, allowCopyLocal: !CompilerOptions.ForIntellisense);
+                standardAssemblyLookup, allowCopyLocal: !CompilerOptions.ForIntellisense,
+                standardLibraryDirectory: libraryDirectory != null && libraryDirectory != reference.source_file
+                    ? Path.GetDirectoryName(libraryDirectory) : null);
             // Historical {$reference} behaviour copies a directly referenced
             // local DLL to the output directory before it is loaded. The classic
             // provider performs that work after applying the old lookup rules.

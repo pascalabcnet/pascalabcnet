@@ -21,12 +21,16 @@ Get-ChildItem -LiteralPath (Join-Path $repo 'bin') -File | Where-Object {
 } | Copy-Item -Destination $runtime
 Copy-Item -LiteralPath (Join-Path $repo 'bin\Lng') -Destination $runtime -Recurse
 Copy-CompilerOverride $LegacyTreeConverterPath $runtime
-$sourceLib = Join-Path $repo 'bin\Lib'
-foreach ($file in Get-ChildItem -LiteralPath $sourceLib -Recurse -File) {
-    if ($file.Extension -eq '.pcu') { continue }
-    $destination = Join-Path "$runtime\Lib" $file.FullName.Substring($sourceLib.Length + 1)
-    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-    Copy-Item -LiteralPath $file.FullName -Destination $destination
+foreach ($directory in @('bin\Lib', 'LibSource')) {
+    $sourceLib = Join-Path $repo $directory
+    foreach ($file in Get-ChildItem -LiteralPath $sourceLib -Recurse -File) {
+        if ($file.Extension -eq '.pcu') { continue }
+        $relativePath = $file.FullName.Substring($sourceLib.Length + 1)
+        if ($relativePath.StartsWith('Targets\')) { continue }
+        $destination = Join-Path "$runtime\Lib" $relativePath
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $destination
+    }
 }
 foreach ($unitName in @('RobotField', 'PT4MakerNetX')) {
     $path = Join-Path $runtime "Lib\$unitName.pas"

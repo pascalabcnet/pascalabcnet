@@ -8,7 +8,7 @@ if /I not "%~1"=="Debug" if /I not "%~1"=="Release" if not "%~1"=="" (
     exit /b 2
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-compile-net10-plugin.ps1" -Configuration %CONFIGURATION%
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build-compile-net10-plugin.ps1" -Configuration %CONFIGURATION% -DeveloperLayout
 if errorlevel 1 (
     echo.
     echo ERROR: .NET 10 compiler or IDE plugin rebuild failed.

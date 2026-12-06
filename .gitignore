@@ -30,6 +30,7 @@
 *.csproj.user
 /bin/CompilerController.ini
 /bin/CompileNet10Plugin.ini
+!/bin/LibraryPaths.ini
 /bin/CompilerHost/
 
 

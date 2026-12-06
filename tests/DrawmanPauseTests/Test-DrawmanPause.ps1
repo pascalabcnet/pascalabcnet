@@ -7,7 +7,8 @@ $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $work = Join-Path $repositoryRoot ('.codex-build\drawman-pause-tests\' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $utf8 = New-Object Text.UTF8Encoding($true)
-$fieldSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot 'bin\Lib\DrawmanField.pas'))
+$sourceLib = Join-Path $repositoryRoot 'LibSource'
+$fieldSource = [IO.File]::ReadAllText((Join-Path $sourceLib 'DrawmanField.pas'))
 $gate = [regex]::Match($fieldSource, '(?s)// BEGIN MODERN DRAWMAN EXECUTION GATE[^\r\n]*\r?\n(.*?)// END MODERN DRAWMAN EXECUTION GATE\.')
 if (-not $gate.Success) { throw 'Production drawman execution gate not found.' }
 $checks = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'gate_checks.pas'))
@@ -17,13 +18,14 @@ foreach ($target in @('bin', 'bin-net10')) {
     $runtime = Join-Path $work $target
     New-Item -ItemType Directory -Path $runtime -Force | Out-Null
     Get-ChildItem -LiteralPath (Join-Path $repositoryRoot $target) -File |
-        Where-Object { $_.Extension -ne '.pdb' } | Copy-Item -Destination $runtime
+        Where-Object { $_.Extension -ne '.pdb' -and $_.Name -ne 'LibraryPaths.ini' } | Copy-Item -Destination $runtime
     foreach ($directory in @('Lib', 'Lng')) {
         Copy-Item -LiteralPath (Join-Path $repositoryRoot "$target\$directory") -Destination $runtime -Recurse
     }
+    Get-ChildItem -LiteralPath $sourceLib | Where-Object Name -ne 'Targets' |
+        Copy-Item -Destination (Join-Path $runtime 'Lib') -Recurse -Force
     # Compile the edited common sources, not a PCU from an earlier release.
     foreach ($name in @('Drawman', 'DrawManField')) {
-        Copy-Item -LiteralPath (Join-Path $repositoryRoot "bin\Lib\$name.pas") -Destination (Join-Path $runtime "Lib\$name.pas") -Force
         $pcu = Join-Path $runtime "Lib\$name.pcu"
         if (Test-Path -LiteralPath $pcu) { Remove-Item -LiteralPath $pcu }
     }

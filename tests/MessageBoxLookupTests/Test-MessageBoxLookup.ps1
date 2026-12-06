@@ -12,7 +12,7 @@ foreach ($target in @('net472', 'net10')) {
         $source = Join-Path $case "$name.pas"
         if ($name -match '^(original|mixed)_(robot|pt4)$') {
             $unitName = if ($Matches[2] -eq 'robot') { 'RobotField' } else { 'PT4MakerNetX' }
-            $original = [IO.File]::ReadAllText((Join-Path $repositoryRoot "bin\Lib\$unitName.pas"))
+            $original = [IO.File]::ReadAllText((Join-Path $repositoryRoot "LibSource\$unitName.pas"))
             $original = $original.Replace('System.Windows.Forms.MessageBox.Show', 'MessageBox.Show')
             [IO.File]::WriteAllText((Join-Path $case "$unitName.pas"), $original, (New-Object Text.UTF8Encoding($true)))
             $prefix = if ($name.StartsWith('mixed')) { 'FormsABC, GraphWPF, GraphWPFBase, ' } else { '' }

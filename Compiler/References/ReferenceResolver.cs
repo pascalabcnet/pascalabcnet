@@ -12,13 +12,15 @@ namespace PascalABCCompiler.References
     {
         public ReferenceSpec(string text, string sourceDirectory, string diagnosticFileName,
             SyntaxTree.SourceContext sourceContext, string libraryOutputDirectory = null,
-            Func<string, string> standardAssemblyLookup = null, bool allowCopyLocal = true)
+            Func<string, string> standardAssemblyLookup = null, bool allowCopyLocal = true,
+            string standardLibraryDirectory = null)
         {
             Text = text;
             SourceDirectory = sourceDirectory;
             DiagnosticFileName = diagnosticFileName;
             SourceContext = sourceContext;
             LibraryOutputDirectory = libraryOutputDirectory;
+            StandardLibraryDirectory = standardLibraryDirectory;
             StandardAssemblyLookup = standardAssemblyLookup;
             AllowCopyLocal = allowCopyLocal;
         }
@@ -28,6 +30,7 @@ namespace PascalABCCompiler.References
         public string DiagnosticFileName { get; }
         public SyntaxTree.SourceContext SourceContext { get; }
         public string LibraryOutputDirectory { get; }
+        public string StandardLibraryDirectory { get; }
         public Func<string, string> StandardAssemblyLookup { get; }
         public bool AllowCopyLocal { get; }
     }
@@ -81,6 +84,13 @@ namespace PascalABCCompiler.References
                 string sourceFileName = Path.Combine(reference.SourceDirectory, fileName);
                 if (File.Exists(sourceFileName))
                     return Resolved(reference, sourceFileName, true);
+
+                if (reference.StandardLibraryDirectory != null)
+                {
+                    string asset = Path.Combine(reference.StandardLibraryDirectory, fileName);
+                    if (File.Exists(asset))
+                        return Resolved(reference, asset, true);
+                }
 
                 // An IDE library may be placed in an explicitly selected stable
                 // output directory, while the executable uses net10-output.

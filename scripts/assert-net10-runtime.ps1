@@ -2,7 +2,8 @@
 param(
     [string]$RuntimeDirectory = '',
     [ValidateSet('Debug', 'Release')][string]$Configuration,
-    [switch]$RequireCompiledUnits
+    [switch]$RequireCompiledUnits,
+    [switch]$DeveloperLayout
 )
 
 Set-StrictMode -Version Latest
@@ -20,6 +21,10 @@ $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (-not $RuntimeDirectory) { $RuntimeDirectory = Join-Path $repositoryRoot 'bin-net10' }
 $RuntimeDirectory = [IO.Path]::GetFullPath($RuntimeDirectory)
 $manifest = Get-Content -LiteralPath (Join-Path $RuntimeDirectory 'net10-runtime.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$sharedSources = $null -ne $manifest.PSObject.Properties['sharedLibrarySources'] -and $manifest.sharedLibrarySources
+if ($sharedSources -and -not $DeveloperLayout) {
+    throw 'Build the .NET 10 runtime without -DeveloperLayout before exporting it.'
+}
 if ($Configuration -and $manifest.configuration -ne $Configuration) {
     throw "Expected $Configuration runtime, found $($manifest.configuration). Prepare it first."
 }
@@ -49,8 +54,13 @@ if ($RequireCompiledUnits) {
     if (-not $uses.Success) { throw 'Cannot read the modern standard-unit bootstrap.' }
     foreach ($module in $uses.Groups[1].Value.Split(',')) {
         $name = $module.Trim()
-        if ($name -notmatch '^\w+$' -or
-            (-not $listed.ContainsKey("Lib\$name.pas") -and -not $listed.ContainsKey("LibSource\$name.pas"))) {
+        if ($name -notmatch '^\w+$') { throw "Invalid standard module: $name" }
+        $hasSource = $listed.ContainsKey("Lib\$name.pas") -or $listed.ContainsKey("LibSource\$name.pas")
+        if ($sharedSources) {
+            $hasSource = (Test-Path -LiteralPath (Join-Path $repositoryRoot "LibSource\Targets\net10\$name.pas") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $repositoryRoot "LibSource\$name.pas") -PathType Leaf)
+        }
+        if (-not $hasSource) {
             throw "Invalid or unlisted standard module: $name"
         }
         $pcu = Join-Path $RuntimeDirectory "Lib\$name.pcu"

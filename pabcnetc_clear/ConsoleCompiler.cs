@@ -139,6 +139,7 @@ namespace PascalABCCompiler
             Console.WriteLine("/SearchDir:<path> add \"path\" to list of standart unit search directories. Last added paths would be searched first");
             Console.WriteLine("/Locale:<locale> set locale of main thread of compiled program executable");
             Console.WriteLine("/Version: outputs PascalABC.NET version");
+            Console.WriteLine("/rebuild recompiles units for which source code is available");
         }
 
         public static int Main(string[] args)
@@ -146,7 +147,9 @@ namespace PascalABCCompiler
             // A standalone switch may appear anywhere without displacing the
             // existing /name:value directives, source or output directory.
             bool pcuOnly = args.Any(arg => string.Equals(arg, "/pcuonly", StringComparison.OrdinalIgnoreCase));
-            args = args.Where(arg => !string.Equals(arg, "/pcuonly", StringComparison.OrdinalIgnoreCase)).ToArray();
+            bool rebuild = args.Any(arg => string.Equals(arg, "/rebuild", StringComparison.OrdinalIgnoreCase));
+            args = args.Where(arg => !string.Equals(arg, "/pcuonly", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(arg, "/rebuild", StringComparison.OrdinalIgnoreCase)).ToArray();
             // SSM 18.03.19 Делаю параметры командной строки. Формат: pabcnetc.exe /Dir1=value1 /Dir2=value2 ... fname dir
             // dir - это пережиток старого - так можно было задавать каталог раньше. Пока - увы - пусть останется
             // Пока сделаю только директивы /Help /H /? и /Debug=0(1)
@@ -241,7 +244,7 @@ namespace PascalABCCompiler
                 //co.OutputDirectory = ""
                 ;
             else co.OutputDirectory = args[n - 1];
-            co.Rebuild = false;
+            co.Rebuild = rebuild;
             co.Debug = false;
             co.UseDllForSystemUnits = false;
             co.GenerateCode = !pcuOnly;
