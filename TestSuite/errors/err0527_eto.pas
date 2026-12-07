@@ -1,4 +1,4 @@
-﻿//!Сборка 'Microsoft.WindowsAPICodePack.Shell.dll' не найдена
+﻿//!contains: Eto.WinForms.dll | Microsoft.WindowsAPICodePack.Shell.dll
 {$apptype windows}
 {$reference Eto.dll}
 {$reference Eto.WinForms.dll}

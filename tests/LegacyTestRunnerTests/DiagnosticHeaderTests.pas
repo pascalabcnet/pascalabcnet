@@ -15,5 +15,13 @@ begin
     assert(ExpectedDiagnosticMessage('begin end.', commentSymbol) = '');
     assert(ExpectedDiagnosticMessage(commentSymbol + ' normal comment', commentSymbol) = '');
   end;
+  var expectation := ExpectedDiagnosticMessage('//!contains: Eto.WinForms.dll | Microsoft.WindowsAPICodePack.Shell.dll' + #10, '//');
+  assert(MatchesExpectedErrorDiagnostic(expectation,
+    'Missing dependencies for C:\suite\Eto.WinForms.dll: Other.dll, Microsoft.WindowsAPICodePack.Shell.dll.'));
+  assert(not MatchesExpectedErrorDiagnostic(expectation, 'Missing Microsoft.WindowsAPICodePack.Shell.dll.'));
+  assert(not MatchesExpectedErrorDiagnostic(expectation, 'Could not load Eto.WinForms.dll.'));
+  assert(not MatchesExpectedErrorDiagnostic('contains: Eto.WinForms.dll | ', 'Eto.WinForms.dll'));
+  assert(MatchesExpectedErrorDiagnostic('Exact message', ' Exact message '));
+  assert(not MatchesExpectedErrorDiagnostic('Exact message', 'Exact message with an extra detail'));
   Println('PASS diagnostic headers: CRLF, LF, CR, mixed endings and EOF; Pascal and SPython markers');
 end.
