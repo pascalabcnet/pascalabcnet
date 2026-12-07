@@ -3036,7 +3036,20 @@ namespace PascalABCCompiler
 
         private Assembly PreloadReference(PreparedReference reference)
         {
+#if !PABCNET_MODERN
+            try
+            {
+                return assemblyResolveScope.PreloadAssembly(reference.FileName);
+            }
+            catch (Exception ex) when (ex is IOException || ex is BadImageFormatException ||
+                ex is TypeLoadException || ex is ReflectionTypeLoadException || ex is UnauthorizedAccessException)
+            {
+                throw FrameworkReferenceReadingError(reference.FileName,
+                    currentCompilationUnit.SyntaxTree.file_name, reference.ResolvedReference.Specification.SourceContext, ex);
+            }
+#else
             return assemblyResolveScope.PreloadAssembly(reference.FileName);
+#endif
         }
 
         private CompilationUnit CompileReference(unit_node_list dlls, PreparedReference reference
@@ -4922,12 +4935,18 @@ namespace PascalABCCompiler
                 return DLLCache[FileName];
             OnChangeCompilerState(this, CompilerState.ReadDLL, FileName);
             TreeRealization.using_namespace_list using_namespaces = new TreeRealization.using_namespace_list();
+#if !PABCNET_MODERN
+            Assembly assembly = null;
+#endif
             try
             {
+                var loadedAssembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName);
+#if !PABCNET_MODERN
+                assembly = loadedAssembly;
+#endif
                 TreeRealization.dot_net_unit_node un =
                     new TreeRealization.dot_net_unit_node(new NetHelper.NetScope(using_namespaces,
-                    /*System.Reflection.Assembly.LoadFrom(file_name)*/
-                    PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName), SyntaxTreeToSemanticTreeConverter.SymbolTable));
+                    loadedAssembly, SyntaxTreeToSemanticTreeConverter.SymbolTable));
                 CompilationUnit cu = new CompilationUnit();
                 cu.SemanticTree = un;
 
@@ -4939,6 +4958,10 @@ namespace PascalABCCompiler
             }
             catch (ReflectionTypeLoadException e)
             {
+#if !PABCNET_MODERN
+                if (sc != null)
+                    throw FrameworkReferenceReadingError(FileName, currentCompilationUnit.SyntaxTree.file_name, sc, e, assembly);
+#endif
                 foreach (var assm in assemblyResolveScope.missingAssemblies)
                     errorsList.Add(new AssemblyNotFound(currentCompilationUnit.UnitFileName, assm, sc));
                 /*Console.Error.WriteLine(e.Message);
@@ -4951,10 +4974,69 @@ namespace PascalABCCompiler
             }
             catch (Exception e)
             {
+#if !PABCNET_MODERN
+                if (sc != null)
+                    throw FrameworkReferenceReadingError(FileName, currentCompilationUnit.SyntaxTree.file_name, sc, e, assembly);
+#endif
                 Console.Error.WriteLine(e.Message);
                 return null;
             }
         }
+
+#if !PABCNET_MODERN
+        private static CommonCompilerError FrameworkReferenceReadingError(string file, string sourceFile,
+            SyntaxTree.SourceContext sc, Exception error, Assembly assembly = null)
+        {
+            var loaderErrors = (error as ReflectionTypeLoadException)?.LoaderExceptions
+                ?.Where(exception => exception != null).ToArray();
+            if (loaderErrors == null || loaderErrors.Length == 0)
+                loaderErrors = new[] { error };
+
+            AssemblyName standard = null;
+            if (assembly != null)
+            {
+                try
+                {
+                    standard = assembly.GetReferencedAssemblies().FirstOrDefault(IsNetStandard21Reference);
+                }
+                catch (Exception ex) when (ex is IOException || ex is BadImageFormatException || ex is NotSupportedException)
+                {
+                    // If metadata cannot be read, use the original loader error.
+                }
+            }
+            if (standard == null)
+            {
+                foreach (var loaderError in loaderErrors)
+                {
+                    var name = (loaderError as FileNotFoundException)?.FileName ??
+                               (loaderError as FileLoadException)?.FileName;
+                    if (name == null || !name.StartsWith("netstandard,", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    try
+                    {
+                        var dependency = new AssemblyName(name);
+                        if (IsNetStandard21Reference(dependency))
+                        {
+                            standard = dependency;
+                            break;
+                        }
+                    }
+                    catch (ArgumentException) { }
+                    catch (FileLoadException) { }
+                }
+            }
+
+            string message = standard != null
+                ? string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}"), file, standard.Version)
+                : string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_READING_WITH_REASON{0}{1}"), file,
+                    string.Join("; ", loaderErrors.Select(exception => exception.Message).Distinct().Take(3)));
+            return new CommonCompilerError(message, sourceFile, sc?.begin_position.line_num ?? 0, sc?.begin_position.column_num ?? 0);
+        }
+
+        private static bool IsNetStandard21Reference(AssemblyName dependency) =>
+            string.Equals(dependency.Name, "netstandard", StringComparison.OrdinalIgnoreCase) &&
+            dependency.Version?.Major == 2 && dependency.Version.Minor == 1;
+#endif
 
         /*public CompilationUnit RecompileUnit(string unit_name)
         {
