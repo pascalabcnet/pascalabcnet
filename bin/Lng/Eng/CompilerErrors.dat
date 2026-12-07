@@ -6,6 +6,7 @@ UNIT_MODULE_EXPECTED=Unit expected but program found
 READ_PCU{0}_ERROR=Error at reading PCU file '{0}'
 ASSEMBLY_{0}_NOT_FOUND=Assembly '{0}' not found
 ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}=Assembly '{0}' requires .NET Standard 2.1 (netstandard, Version={1}), which .NET Framework does not support. Use a compatible assembly or switch to .NET 10.
+REFERENCE_DEPENDENCIES_NOT_FOUND{0}{1}=Missing dependencies for assembly '{0}': {1}.
 ASSEMBLY_READING_WITH_REASON{0}{1}=Could not read assembly '{0}'. Loader error: {1}
 UNIT_{0}_NOT_FOUND=Unit '{0}' not found
 SOURCE_FILE_{0}_NOT_FOUND=File '{0}' not found

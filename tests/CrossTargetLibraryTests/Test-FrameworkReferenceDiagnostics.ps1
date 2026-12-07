@@ -1,9 +1,10 @@
 [CmdletBinding()]
-param()
+param([ValidateSet('net472', 'net10')][string]$Target = 'net472')
 
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-$compiler = Join-Path $repo 'bin\pabcnetcclear.exe'
+$bin = if ($Target -eq 'net10') { 'bin-net10' } else { 'bin' }
+$compiler = Join-Path (Join-Path $repo $bin) 'pabcnetcclear.exe'
 $ilasm = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\ilasm.exe'
 foreach ($tool in @($compiler, $ilasm)) {
     if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing $tool" }
@@ -28,14 +29,20 @@ $typeDeclaration
     }
 
     $standard = '.assembly extern netstandard { .publickeytoken = (CC 7B 13 FF CD 2D DD 51) .ver 2:1:0:0 }'
-    New-Fixture 'RequiresStandard21' $standard '.class public abstract Standard21Type extends [mscorlib]System.Object implements [netstandard]System.IAsyncDisposable'
+    $standardType = '.class public abstract Standard21Type extends [mscorlib]System.Object implements [netstandard]System.IAsyncDisposable'
     $missing = 'PabcMissingDiagnosticFixtureDependency'
-    New-Fixture 'RequiresMissingDependency' ".assembly extern $missing { .ver 1:0:0:0 }" ".class public MissingType extends [$missing]FixtureBase"
+    $missingReference = ".assembly extern $missing { .ver 1:0:0:0 }"
+    $missingType = ".class public MissingType extends [$missing]FixtureBase"
+    New-Fixture 'RequiresMissingDependency' $missingReference $missingType
+    $cases = @(@{ Name = 'RequiresMissingDependency'; Details = @("$missing.dll") })
+    if ($Target -eq 'net472') {
+        New-Fixture 'RequiresStandard21' $standard $standardType
+        New-Fixture 'RequiresBoth' "$standard`n$missingReference" "$standardType {}`n$missingType"
+        $cases += @{ Name = 'RequiresStandard21'; Details = @('.NET Standard 2.1') }
+        $cases += @{ Name = 'RequiresBoth'; Details = @("$missing.dll", '.NET Standard 2.1') }
+    }
 
-    foreach ($case in @(
-        @{ Name = 'RequiresStandard21'; Detail = '.NET Standard 2.1' },
-        @{ Name = 'RequiresMissingDependency'; Detail = $missing }
-    )) {
+    foreach ($case in $cases) {
         $name = $case.Name
         $source = @"
 program Probe;
@@ -47,10 +54,11 @@ begin end.
         $exitCode = $LASTEXITCODE
         $diagnostic = $result | Where-Object { $_ -match '^\[2,\d+\] Probe\.pas:' } | Select-Object -First 1
         if ($exitCode -eq 0 -or -not $diagnostic -or
-            -not $diagnostic.Contains("$name.dll") -or -not $diagnostic.Contains($case.Detail)) {
+            -not $diagnostic.Contains("$name.dll") -or
+            ($case.Details | Where-Object { -not $diagnostic.Contains($_) })) {
             throw "Expected a diagnostic for $name at the reference directive: $($result -join [Environment]::NewLine)"
         }
-        Write-Host "PASS: $name reports the loader problem on line 2"
+        Write-Host "PASS: $Target reports $name on the reference directive"
     }
 }
 finally {

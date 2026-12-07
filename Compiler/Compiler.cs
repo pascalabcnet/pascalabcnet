@@ -3036,7 +3036,7 @@ namespace PascalABCCompiler
 
         private Assembly PreloadReference(PreparedReference reference)
         {
-#if !PABCNET_MODERN
+            int resolverMissCount = assemblyResolveScope.missingAssemblies.Count;
             try
             {
                 return assemblyResolveScope.PreloadAssembly(reference.FileName);
@@ -3044,12 +3044,13 @@ namespace PascalABCCompiler
             catch (Exception ex) when (ex is IOException || ex is BadImageFormatException ||
                 ex is TypeLoadException || ex is ReflectionTypeLoadException || ex is UnauthorizedAccessException)
             {
-                throw FrameworkReferenceReadingError(reference.FileName,
-                    currentCompilationUnit.SyntaxTree.file_name, reference.ResolvedReference.Specification.SourceContext, ex);
+                var diagnostic = ReferenceReadingDiagnostic(reference.FileName,
+                    currentCompilationUnit.SyntaxTree.file_name, reference.ResolvedReference.Specification.SourceContext, ex,
+                    resolverMisses: assemblyResolveScope.missingAssemblies.Skip(resolverMissCount));
+                if (diagnostic != null)
+                    throw diagnostic;
+                throw;
             }
-#else
-            return assemblyResolveScope.PreloadAssembly(reference.FileName);
-#endif
         }
 
         private CompilationUnit CompileReference(unit_node_list dlls, PreparedReference reference
@@ -4935,18 +4936,15 @@ namespace PascalABCCompiler
                 return DLLCache[FileName];
             OnChangeCompilerState(this, CompilerState.ReadDLL, FileName);
             TreeRealization.using_namespace_list using_namespaces = new TreeRealization.using_namespace_list();
-#if !PABCNET_MODERN
             Assembly assembly = null;
-#endif
+            var resolverMisses = assemblyResolveScope?.missingAssemblies;
+            int resolverMissCount = resolverMisses?.Count ?? 0;
             try
             {
-                var loadedAssembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName);
-#if !PABCNET_MODERN
-                assembly = loadedAssembly;
-#endif
+                assembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName);
                 TreeRealization.dot_net_unit_node un =
                     new TreeRealization.dot_net_unit_node(new NetHelper.NetScope(using_namespaces,
-                    loadedAssembly, SyntaxTreeToSemanticTreeConverter.SymbolTable));
+                    assembly, SyntaxTreeToSemanticTreeConverter.SymbolTable));
                 CompilationUnit cu = new CompilationUnit();
                 cu.SemanticTree = un;
 
@@ -4958,10 +4956,13 @@ namespace PascalABCCompiler
             }
             catch (ReflectionTypeLoadException e)
             {
-#if !PABCNET_MODERN
                 if (sc != null)
-                    throw FrameworkReferenceReadingError(FileName, currentCompilationUnit.SyntaxTree.file_name, sc, e, assembly);
-#endif
+                {
+                    var diagnostic = ReferenceReadingDiagnostic(FileName, currentCompilationUnit.SyntaxTree.file_name,
+                        sc, e, assembly, resolverMisses?.Skip(resolverMissCount));
+                    if (diagnostic != null)
+                        throw diagnostic;
+                }
                 foreach (var assm in assemblyResolveScope.missingAssemblies)
                     errorsList.Add(new AssemblyNotFound(currentCompilationUnit.UnitFileName, assm, sc));
                 /*Console.Error.WriteLine(e.Message);
@@ -4974,24 +4975,29 @@ namespace PascalABCCompiler
             }
             catch (Exception e)
             {
-#if !PABCNET_MODERN
                 if (sc != null)
-                    throw FrameworkReferenceReadingError(FileName, currentCompilationUnit.SyntaxTree.file_name, sc, e, assembly);
-#endif
+                {
+                    var diagnostic = ReferenceReadingDiagnostic(FileName, currentCompilationUnit.SyntaxTree.file_name,
+                        sc, e, assembly, resolverMisses?.Skip(resolverMissCount));
+                    if (diagnostic != null)
+                        throw diagnostic;
+                }
                 Console.Error.WriteLine(e.Message);
                 return null;
             }
         }
 
-#if !PABCNET_MODERN
-        private static CommonCompilerError FrameworkReferenceReadingError(string file, string sourceFile,
-            SyntaxTree.SourceContext sc, Exception error, Assembly assembly = null)
+        private static CommonCompilerError ReferenceReadingDiagnostic(string file, string sourceFile,
+            SyntaxTree.SourceContext sc, Exception error, Assembly assembly = null,
+            IEnumerable<string> resolverMisses = null)
         {
             var loaderErrors = (error as ReflectionTypeLoadException)?.LoaderExceptions
                 ?.Where(exception => exception != null).ToArray();
             if (loaderErrors == null || loaderErrors.Length == 0)
                 loaderErrors = new[] { error };
 
+            string message = null;
+#if !PABCNET_MODERN
             AssemblyName standard = null;
             if (assembly != null)
             {
@@ -5025,12 +5031,85 @@ namespace PascalABCCompiler
                     catch (FileLoadException) { }
                 }
             }
+            if (standard != null)
+                message = string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}"), file, standard.Version);
+#endif
 
-            string message = standard != null
-                ? string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}"), file, standard.Version)
-                : string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_READING_WITH_REASON{0}{1}"), file,
+            // The resolver can observe the dependency name even when the CLR omits it from LoaderExceptions.
+            var missing = new HashSet<string>(resolverMisses ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            string referencedFileName = Path.GetFileName(file);
+            foreach (var loaderError in loaderErrors)
+                for (var cause = loaderError; cause != null; cause = cause.InnerException)
+                {
+                    var name = GetAssemblyFileName((cause as FileNotFoundException)?.FileName);
+#if !PABCNET_MODERN
+                    if (name == null || string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                        name = GetFrameworkMissingAssemblyFileName(cause, referencedFileName);
+#endif
+                    if (name != null)
+                        missing.Add(name);
+                }
+            missing.Remove(referencedFileName);
+#if !PABCNET_MODERN
+            // The incompatibility message already explains why netstandard itself is unavailable.
+            if (standard != null)
+                missing.Remove("netstandard.dll");
+#endif
+
+            if (missing.Count != 0)
+            {
+                var missingMessage = string.Format(StringResources.Get("COMPILATIONERROR_REFERENCE_DEPENDENCIES_NOT_FOUND{0}{1}"),
+                    file, string.Join(", ", missing.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)));
+                message = message == null ? missingMessage : missingMessage + " " + message;
+            }
+#if !PABCNET_MODERN
+            if (message == null)
+                message = string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_READING_WITH_REASON{0}{1}"), file,
                     string.Join("; ", loaderErrors.Select(exception => exception.Message).Distinct().Take(3)));
+#endif
+            if (message == null)
+                return null;
             return new CommonCompilerError(message, sourceFile, sc?.begin_position.line_num ?? 0, sc?.begin_position.column_num ?? 0);
+        }
+
+        private static string GetAssemblyFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            try
+            {
+                name = Path.IsPathRooted(name) ? Path.GetFileName(name) : new AssemblyName(name).Name;
+                if (string.IsNullOrEmpty(name))
+                    return null;
+                return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name : name + ".dll";
+            }
+            catch (ArgumentException) { return null; }
+            catch (FileLoadException) { return null; }
+        }
+
+#if !PABCNET_MODERN
+        private static string GetFrameworkMissingAssemblyFileName(Exception error, string referencedFileName)
+        {
+            const int FileNotFound = unchecked((int)0x80070002);
+            const int PathNotFound = unchecked((int)0x80070003);
+            if (!(error is FileNotFoundException) && error.HResult != FileNotFound && error.HResult != PathNotFound)
+                return null;
+
+            var name = GetAssemblyFileName((error as FileLoadException)?.FileName);
+            if (name != null && !string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                return name;
+
+            // Fusion can leave FileName empty or report the root there, but include
+            // the missing assembly's quoted identity in the localized message.
+            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(error.Message,
+                @"(?<quote>['""])(?<identity>[^'""\r\n]+,\s*Version=\d+(?:\.\d+){1,3}(?:,[^'""\r\n]+)?)\k<quote>",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            {
+                name = GetAssemblyFileName(match.Groups["identity"].Value);
+                if (name != null && !string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                    return name;
+            }
+            return null;
         }
 
         private static bool IsNetStandard21Reference(AssemblyName dependency) =>

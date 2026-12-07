@@ -6,6 +6,7 @@ UNIT_MODULE_EXPECTED=Ожидался модуль, а встречена про
 READ_PCU{0}_ERROR=Ошибка чтения PCU файла '{0}'
 ASSEMBLY_{0}_NOT_FOUND=Сборка '{0}' не найдена
 ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}=Сборка '{0}' требует .NET Standard 2.1 (netstandard, Version={1}), который не поддерживается .NET Framework. Используйте совместимую сборку или переключитесь на .NET 10.
+REFERENCE_DEPENDENCIES_NOT_FOUND{0}{1}=Не найдены зависимости сборки '{0}': {1}.
 ASSEMBLY_READING_WITH_REASON{0}{1}=Не удалось прочитать сборку '{0}'. Причина: {1}
 UNIT_{0}_NOT_FOUND=Модуль '{0}' не найден
 SOURCE_FILE_{0}_NOT_FOUND=Файл '{0}' не найден
