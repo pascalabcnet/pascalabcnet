@@ -1637,7 +1637,7 @@ range_factor
 		}
     | literal
 		{ $$ = $1; }
-    | range_factor tkRoundOpen const_elem_list tkRoundClose // f(1)..f(2) - странно - вызовы функций тут вроде запрещены
+    | range_factor tkRoundOpen const_elem_list tkRoundClose // f(1)..f(2) - для операции преобразования типа, например byte(1)
         { 
 			$$ = new method_call($1 as addressed_value, $3 as expression_list, @$);
         }
