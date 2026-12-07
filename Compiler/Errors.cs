@@ -328,6 +328,18 @@ namespace PascalABCCompiler.Errors
         }
     }
 
+#if PABCNET_MODERN
+    public class TargetFrameworkDirectiveRequiresFramework : CompilerThrownError
+    {
+        public TargetFrameworkDirectiveRequiresFramework(string frameworkName, string fileName, SourceContext sc)
+            : base(string.Format(StringResources.Get("COMPILATIONERROR_TARGETFRAMEWORK_DIRECTIVE_REQUIRES_FRAMEWORK{0}"),
+                frameworkName), fileName)
+        {
+            source_context = sc;
+        }
+    }
+#endif
+
     /// <summary>
     /// Для запрошенной графической платформы не найден Windows Desktop Runtime.
     /// </summary>

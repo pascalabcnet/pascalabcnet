@@ -1696,12 +1696,18 @@ namespace PascalABCCompiler
             }
             if (compilerDirectives.TryGetValue(StringConstants.compiler_directive_targetframework, out compilerDirectivesList))
             {
+#if PABCNET_MODERN
+                var directive = compilerDirectivesList[0];
+                throw new TargetFrameworkDirectiveRequiresFramework(directive.directive,
+                    directive.source_file, directive.location);
+#else
                 netCompilerOptions.TargetFramework = compilerDirectivesList[0].directive;
                 if (!(new string[] { "net40", "net403", "net45", "net451", "net452", "net46", "net461", "net462", "net47", "net471", "net472", "net48", "net481" })
                     .Contains(netCompilerOptions.TargetFramework))
                 {
                     ErrorsList.Add(new UnsupportedTargetFramework(netCompilerOptions.TargetFramework, compilerDirectivesList[0].location));
                 }
+#endif
             }
         }
 

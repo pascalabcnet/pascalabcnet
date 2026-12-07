@@ -66,6 +66,11 @@ internal static partial class Program
                 await CheckSourceDefaults(work);
                 return 0;
             }
+            if (args.Contains("--targetframework"))
+            {
+                await CheckLegacyTargetFrameworkDirective(work);
+                return 0;
+            }
             if (args.Contains("--target-windows"))
             {
                 await CheckWindowsTarget(work);
@@ -300,6 +305,29 @@ internal static partial class Program
         Check(console.ExitCode == 0 && console.Output.Contains(DependencyId),
             "Console compiler omitted the informational dependency message: " +
             console.Output + console.Error);
+    }
+
+    private static async Task CheckLegacyTargetFrameworkDirective(string work)
+    {
+        string repository = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+        string compiler = Path.Combine(Environment.GetEnvironmentVariable("PABC_NUGET_TEST_COMPILER_DIR")
+            ?? Path.Combine(repository, "bin-net10"), "pabcnetcclear.exe");
+        Check(File.Exists(compiler), "Build the modern console compiler before --targetframework.");
+        string source = Path.Combine(work, "TargetFrameworkProbe.pas");
+        string output = Directory.CreateDirectory(Path.Combine(work, "output")).FullName;
+        string cache = Path.Combine(work, "packages");
+        string dll = Path.Combine(output, "TargetFrameworkProbe.dll");
+        File.WriteAllText(source, "library TargetFrameworkProbe;\n{$targetframework net48}\nend.\n");
+        var rejected = await RunCompiler(compiler, source, cache, output);
+        Check(rejected.ExitCode != 0 && rejected.Output.Contains("[2,") &&
+            rejected.Output.Contains("{$targetframework net48}") && rejected.Output.Contains(".NET 10") && !File.Exists(dll),
+            "Expected a diagnostic at the net48 directive and no DLL: " + rejected.Output + rejected.Error);
+
+        File.WriteAllText(source, "library TargetFrameworkProbe;\nend.\n");
+        var accepted = await RunCompiler(compiler, source, cache, output);
+        Check(accepted.ExitCode == 0 && File.Exists(dll),
+            "The library without the directive must compile: " + accepted.Output + accepted.Error);
+        Console.WriteLine("PASS: .NET 10 rejects the net48 directive at its source without emitting a DLL.");
     }
 
     private static async Task CheckWindowsTarget(string work)
