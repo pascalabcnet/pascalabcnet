@@ -763,6 +763,16 @@ namespace PascalABCCompiler.TreeConverter
             {
             	type_node conv_type = from.type;
                 expression_node ret = create_simple_function_call(ptc.first.convertion_method, from.location, from);
+                if (ReferenceEquals(ret, from) && from is simple_array_indexing &&
+                    conv_type.is_generic_parameter && to == SystemLibrary.SystemLibrary.object_type)
+                {
+                    // Оставляем тип элемента T и сохраняем явный узел упаковки, в том числе в PCU.
+                    var boxed = (basic_function_call)create_simple_function_call(
+                        SystemLibrary.SystemLibrary.obj_to_obj, from.location, from);
+                    boxed.IsExplicitConversion = true;
+                    return boxed;
+                }
+
                 if ((ret is base_function_call))
                     (ret as base_function_call).IsExplicitConversion = true;
                 ret.type = to;
