@@ -110,6 +110,7 @@ copy bin\Lib\PABCExtensions.pcu Release\PascalABCNETLinux\Lib\PABCExtensions.pcu
 copy bin\Lib\PABCSystem.pcu Release\PascalABCNETLinux\Lib\PABCSystem.pcu
 copy bin\Lib\TwoPanelsWindow.pcu Release\PascalABCNETLinux\Lib\TwoPanelsWindow.pcu
 copy bin\Lib\XLSX.pcu Release\PascalABCNETLinux\Lib\XLSX.pcu
+copy bin\Lib\ODS.pcu Release\PascalABCNETLinux\Lib\ODS.pcu
 copy bin\Lib\__RedirectIOMode.pcu Release\PascalABCNETLinux\Lib\__RedirectIOMode.pcu
 copy bin\Lib\__RunMode.pcu Release\PascalABCNETLinux\Lib\__RunMode.pcu
 copy bin\Lib\PointerTools.pcu Release\PascalABCNETLinux\Lib\PointerTools.pcu
@@ -179,6 +180,7 @@ copy LibSource\Timers.pas Release\PascalABCNETLinux\LibSource\Timers.pas
 copy LibSource\TurtleABC.pas Release\PascalABCNETLinux\LibSource\TurtleABC.pas
 copy LibSource\TwoPanelsWindow.pas Release\PascalABCNETLinux\LibSource\TwoPanelsWindow.pas
 copy LibSource\XLSX.pas Release\PascalABCNETLinux\LibSource\XLSX.pas
+copy LibSource\ODS.pas Release\PascalABCNETLinux\LibSource\ODS.pas
 copy LibSource\__RedirectIOMode.pas Release\PascalABCNETLinux\LibSource\__RedirectIOMode.pas
 copy LibSource\__RunMode.pas Release\PascalABCNETLinux\LibSource\__RunMode.pas
 copy LibSource\Робот.pas Release\PascalABCNETLinux\LibSource\Робот.pas
