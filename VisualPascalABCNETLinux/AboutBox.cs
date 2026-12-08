@@ -141,6 +141,10 @@ namespace VisualPascalABC
                 //dgvModules.Items.Add(MakeItem(Assembly.LoadFile(Path.Combine(apppatch,"ICSharpCode.TextEditor.dll"))));
                 //dgvModules.Items.Add(MakeItem(Assembly.LoadFile(Path.Combine(apppatch,"Debugger.Core.dll"))));
                 //dgvModules.Items.Add(MakeItem(Assembly.LoadFile(Path.Combine(apppatch,"WeifenLuo.WinFormsUI.Docking.dll")))); 
+                dgvModules.AutoResizeColumns(ColumnHeaderAutoResizeStyle.ColumnContent);
+                foreach (ColumnHeader column in dgvModules.Columns)
+                    column.Width = Math.Max(column.Width,
+                        TextRenderer.MeasureText(column.Text, dgvModules.Font).Width + dgvModules.Font.Height);
                 ActiveControl = button1;
             }
             catch
@@ -218,11 +222,6 @@ namespace VisualPascalABC
         private void linkLabel1_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
         {
             System.Diagnostics.Process.Start(PascalABCCompiler.StringResources.Get("!PASCALABCNET_SITE_LINK"));
-        }
-
-        private void linkLabel2_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
-        {
-            System.Diagnostics.Process.Start(PascalABCCompiler.StringResources.Get("!PASCALABCNET_FORUM_LINK"));
         }
 
         private void label12_Click(object sender, EventArgs e)

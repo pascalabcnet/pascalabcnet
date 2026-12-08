@@ -112,8 +112,8 @@ namespace VisualPascalABCPlugins
             };
         }
 
-        public string Name => "Compile .NET 10 (experimental)";
-        public string Version => "0.5";
+        public string Name => "Compile .NET 10";
+        public string Version => "1.0";
         public string Copyright => "PascalABC.NET";
 
         public void GetGUI(List<IPluginGUIItem> menuItems, List<IPluginGUIItem> toolBarItems)
