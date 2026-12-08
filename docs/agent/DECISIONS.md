@@ -45,3 +45,14 @@ targetFramework по умолчанию `net10.0`. Аргументы позиц
 `allowInsecureConnections` включается только для http-loopback (127.0.0.1/localhost) — BaGet.
 ApiKey нигде не хранится: передаётся только аргументом командной строки; ключ тестового
 BaGet задаётся в `baget.ps1` через env `ApiKey`.
+
+## 2026-12-08 — PabcNuGet.Core: публичный API, CLI/Packager — тонкие фронтенды
+`NuGetTools/PabcNuGet.Core` (net10.0 classlib, NuGet.Protocol/Packaging 7.9.0) — единственное
+место логики NuGet и пользовательских ошибок. Публичный API:
+`PackageSearch.SearchAsync/GetVersionsAsync/GetMetadataAsync` (record `PackageInfo`),
+`PackageFactory.CreatePackage(PackRequest)` и `PackagePublisher.PushAsync`.
+Ошибки — `PabcNuGetException` с готовым текстом; «не найдено» и пустой поиск возвращаются
+как `null`/пустой список, чтобы CLI сохранил прежние stdout-сообщения и коды возврата.
+CLI и Packager только разбирают аргументы и печатают; внешние сигнатуры команд и тексты
+вывода не менялись (DEMO.md и run-demo.ps1 работают без правок). Ветвящаяся логика Core
+покрыта assert-тестами: выбор последней стабильной версии и маппинг 401/403/409.
