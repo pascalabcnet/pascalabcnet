@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using System.Net;
+using System.Xml.Linq;
 using PabcNuGet.Core;
 
 Check("неверный или отсутствующий ApiKey (401).",
@@ -33,6 +35,55 @@ Expect("Файл не найден: ", () => PackagePublisher.PushAsync(
     "", "https://api.nuget.org/v3/index.json", "KEY").GetAwaiter().GetResult());
 Expect("Не указан источник: --source <url>.", () => PackagePublisher.PushAsync(
     "x.nupkg", "", "KEY").GetAwaiter().GetResult());
+Expect("Некорректный RID: ../x", () => InputGuard.Rid("../x"));
+Expect("Некорректный RID: ", () => InputGuard.Rid(""));
+
+var temp = Path.Combine(Path.GetTempPath(), "pabc-pack-test-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(temp);
+var oldCurrentDirectory = Environment.CurrentDirectory;
+try
+{
+    Environment.CurrentDirectory = temp;
+    var dll = Path.Combine(temp, "lib.dll");
+    var native = Path.Combine(temp, "native.dll");
+    var content = Path.Combine(temp, "content.txt");
+    File.WriteAllText(dll, "");
+    File.WriteAllText(native, "");
+    File.WriteAllText(content, "");
+
+    var nupkg = PackageFactory.CreatePackage(new PackRequest(
+        dll, "PabcNuGet.TestPackage", "1.0.0", "A", "D", "net8.0",
+        new[] { new NativeFile(native, "win-x64") },
+        new[] { content }));
+
+    using var archive = ZipFile.OpenRead(nupkg);
+    var names = archive.Entries.Select(entry => entry.FullName).ToHashSet();
+    foreach (var expected in new[]
+             {
+                 "lib/net8.0/lib.dll",
+                 "runtimes/win-x64/native/native.dll",
+                 "contentFiles/any/any/content.txt",
+             })
+    {
+        if (!names.Contains(expected))
+            throw new InvalidOperationException($"В пакете нет «{expected}».");
+    }
+
+    var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
+    using var nuspecStream = nuspec.Open();
+    var document = XDocument.Load(nuspecStream);
+    var ns = document.Root!.GetDefaultNamespace();
+    var contentFiles = document.Descendants(ns + "contentFiles").Elements(ns + "files").Single();
+    if ((string?)contentFiles.Attribute("include") != "contentFiles/any/any/content.txt"
+        || (string?)contentFiles.Attribute("buildAction") != "None"
+        || (string?)contentFiles.Attribute("copyToOutput") != "true")
+        throw new InvalidOperationException("contentFiles в nuspec описаны неверно.");
+}
+finally
+{
+    Environment.CurrentDirectory = oldCurrentDirectory;
+    Directory.Delete(temp, true);
+}
 
 Console.WriteLine("OK");
 

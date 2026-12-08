@@ -7,6 +7,7 @@
 - [x] 4. Package Builder: DLL → MyLibrary.1.0.0.nupkg (net10.0)
 - [x] 5. Публикация из программы + поиск опубликованного пакета
 - [x] 6. PabcNuGet.Core (публичный API) + тонкие CLI/Packager
+- [x] 7. Структура .nupkg, native/content в builder
 
 ## Журнал
 - 2026-12-01: настройка OpenCode; скиллы pabc-nuget-map, nuget-client-api, /docs-bootstrap.
@@ -27,4 +28,13 @@
 - 2026-12-08: задача 6 — `PabcNuGet.Core` (PackageSearch/PackageFactory/PackagePublisher),
   CLI/Packager — тонкие фронтенды, внешние сигнатуры не менялись.
   Сборка slnx: 0 предупреждений; тесты CLI/Core OK; `run-demo.ps1` → «ИТОГ: демо пройдено.».
+- 2026-12-08: задача 7 — шаг 0: валидация входов в Core (`InputGuard`), CLI только парсит/печатает;
+  CancellationToken отложен. Коммит `e6128319f`.
+- 2026-12-08: задача 7 — шаг 1: `docs/agent/nupkg-structure.md` (раскладка, TFM, RID, native, content, pack API).
+- 2026-12-08: задача 7 — шаг 2: `PackRequest.NativeFiles/ContentFiles`, Packager `--native/--rid/--content`;
+  старые аргументы без флагов работают как раньше.
+- 2026-12-08: задача 7 — шаг 3: `PabcNuGet.NativeSample 1.0.0` (`SampleLib.dll` + `e_sqlite3.dll`,
+  RID win-x64) → BaGet; restore во временную папку: native в global cache и output,
+  `project.assets.json`/`deps.json` содержат `assetType: native`, `rid: win-x64`.
+  Сборка 0 предупреждений; тесты OK; `run-demo.ps1` → «ИТОГ: демо пройдено.».
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

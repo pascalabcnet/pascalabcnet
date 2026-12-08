@@ -19,18 +19,50 @@ public static class PackageFactory
             throw new PabcNuGetException("author и description не могут быть пустыми.");
 
         var builder = new PackageBuilder();
-        builder.Populate(new ManifestMetadata
+        var contentEntries = new List<ManifestContentFiles>();
+        foreach (var contentPath in request.ContentFiles ?? Array.Empty<string>())
+        {
+            var fullPath = InputGuard.ExistingFile(contentPath, "Content-файл не найден");
+            var targetPath = $"contentFiles/any/any/{Path.GetFileName(fullPath)}";
+            contentEntries.Add(new ManifestContentFiles
+            {
+                Include = targetPath,
+                BuildAction = "None",
+                CopyToOutput = "true",
+            });
+            builder.Files.Add(new PhysicalPackageFile
+            {
+                SourcePath = fullPath,
+                TargetPath = targetPath,
+            });
+        }
+
+        var metadata = new ManifestMetadata
         {
             Id = request.Id,
             Version = version,
             Authors = new[] { request.Author },
             Description = request.Description,
-        });
+        };
+        if (contentEntries.Count > 0)
+            metadata.ContentFiles = contentEntries;
+        builder.Populate(metadata);
+
         builder.Files.Add(new PhysicalPackageFile
         {
             SourcePath = dllPath,
             TargetPath = $"lib/{request.TargetFramework}/{Path.GetFileName(dllPath)}",
         });
+        foreach (var native in request.NativeFiles ?? Array.Empty<NativeFile>())
+        {
+            var fullPath = InputGuard.ExistingFile(native.Path, "Нативный файл не найден");
+            var rid = InputGuard.Rid(native.Rid);
+            builder.Files.Add(new PhysicalPackageFile
+            {
+                SourcePath = fullPath,
+                TargetPath = $"runtimes/{rid}/native/{Path.GetFileName(fullPath)}",
+            });
+        }
 
         var nupkgPath = Path.Combine(Environment.CurrentDirectory,
             $"{request.Id}.{version.ToNormalizedString()}.nupkg");

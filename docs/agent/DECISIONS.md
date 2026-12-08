@@ -64,3 +64,15 @@ CLI и Packager только разбирают аргументы и печат
 строку, чтобы Core выдал «Не указан источник…», а не ушёл на nuget.org.
 `CancellationToken` в публичный API не добавлен: потребителя пока нет, отмена
 не требуется консольным прототипам. Отсрочка до появления GUI/долгих операций.
+
+## 2026-12-08 — native/content в PackageFactory; CancellationToken отложен
+`PackRequest` расширен обратно совместимо: `NativeFiles` (`NativeFile(Path, Rid)`) и `ContentFiles`.
+Без новых полей поведение прежнее — только `lib/<tfm>/`. Native кладётся в
+`runtimes/<rid>/native/<имя файла>`; RID проверяется `InputGuard.Rid` (не пустой, без `/` и `\`,
+не `.`/`..`). Content кладётся в `contentFiles/any/any/<имя файла>`, в nuspec пишется
+`ManifestContentFiles` с `buildAction=None`, `copyToOutput=true`.
+Packager сохраняет прежние позиционные аргументы и `[targetFramework]`; добавлены
+`--native`, `--rid` (по умолчанию `win-x64`, применяется ко всем native) и `--content`.
+`ref/`, `build/`, `tools/` и `runtimes/<rid>/lib/` в builder не добавляем: потребителя нет.
+`CancellationToken` в публичном API по-прежнему отсутствует: нет потребителя, отложено до GUI
+и длительных операций.

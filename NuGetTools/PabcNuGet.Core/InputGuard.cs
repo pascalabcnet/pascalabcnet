@@ -40,4 +40,11 @@ internal static class InputGuard
             throw new PabcNuGetException($"{message}: {fullPath}");
         return fullPath;
     }
+
+    public static string Rid(string? rid)
+    {
+        if (string.IsNullOrWhiteSpace(rid) || rid.Contains('/') || rid.Contains('\\') || rid is "." or "..")
+            throw new PabcNuGetException($"Некорректный RID: {rid}");
+        return rid;
+    }
 }
