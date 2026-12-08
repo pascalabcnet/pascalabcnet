@@ -1,8 +1,7 @@
-﻿// Read and print a spreadsheet.
+﻿// Чтение и вывод электронной таблицы.
 uses ODS;
 
 begin
-  var a := ReadODS('data.ods');
-  foreach var row in a do
-    row.Println;
+  var a: array of array of string := ReadODS('data.ods');
+  a.PrintTable(header := True)    
 end.

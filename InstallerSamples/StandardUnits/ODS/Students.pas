@@ -1,4 +1,4 @@
-﻿// Rank students by their mean score.
+﻿// Сортировка студентов по убыванию среднего балла.
 uses ODS;
 
 begin

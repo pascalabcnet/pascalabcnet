@@ -1,4 +1,4 @@
-﻿// Read all sheets in their original order.
+﻿// Чтение всех листов в порядке их следования в документе.
 uses ODS;
 
 begin
@@ -6,7 +6,7 @@ begin
 
   foreach var name in GetODSSheetNames('report.ods') do
   begin
-    Println('Sheet:', name);
+    Println('Лист:', name);
     foreach var row in sheets[name] do
       row.Println;
     Println;

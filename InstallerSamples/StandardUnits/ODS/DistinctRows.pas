@@ -1,4 +1,4 @@
-﻿// Count rows containing only distinct numbers (EGE task 9).
+﻿// Подсчёт строк, в которых все числа различны (задание 9 ЕГЭ).
 uses ODS;
 
 begin

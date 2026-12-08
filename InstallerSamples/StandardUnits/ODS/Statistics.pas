@@ -1,4 +1,4 @@
-﻿// Compute descriptive statistics for each column of measurements.
+﻿// Вычисление описательных статистик для каждого столбца измерений.
 uses ODS;
 
 begin
@@ -7,10 +7,10 @@ begin
   for var j := 0 to a[0].Length - 1 do
   begin
     var col := a.Select(row -> row[j]).ToArray;
-    Println($'Column {j + 1}:');
-    Println('Min:', col.Min);
-    Println('Max:', col.Max);
-    Println('Mean:', col.Average);
+    Println($'Столбец {j + 1}:');
+    Println('Минимум:', col.Min);
+    Println('Максимум:', col.Max);
+    Println('Среднее:', col.Average);
     Println;
   end;
 end.

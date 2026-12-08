@@ -1,4 +1,4 @@
-﻿// Calculate total revenue for each product.
+﻿// Вычисление суммарной выручки по каждому товару.
 uses ODS;
 
 begin

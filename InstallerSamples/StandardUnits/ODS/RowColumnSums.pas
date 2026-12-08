@@ -1,13 +1,14 @@
-﻿// Calculate the sums of rows and columns.
+﻿// Вычисление сумм строк и столбцов.
 uses ODS;
 
 begin
   var a := ReadODSAsIntegers('numbers.ods');
+  a.PrintTable;
 
-  Println('Row sums:');
+  Println('Суммы строк:');
   a.Select(row -> row.Sum).Println;
 
-  Println('Column sums:');
+  Println('Суммы столбцов:');
   for var j := 0 to a[0].Length - 1 do
     a.Sum(row -> row[j]).Print;
   Println;

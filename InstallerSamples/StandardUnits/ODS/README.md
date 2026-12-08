@@ -14,16 +14,16 @@
 | Students.pas | students.ods | Сортировка студентов по среднему баллу |
 | Sales.pas | sales.ods | Суммарная выручка по товарам |
 | MultipleSheets.pas | report.ods | Чтение всех листов в порядке документа |
-| ReadNamedSheet.pas | report.ods | Чтение листа December по имени |
+| ReadNamedSheet.pas | report.ods | Чтение листа Декабрь по имени |
 
 ## Контрольные результаты
 
-- RowColumnSums: суммы строк — 21 44 57 24 136 6 36 210 21 76; суммы столбцов — 60 72 88 107 139 165.
+- RowColumnSums: суммы строк — 21; 44; 57; 24; 136; 6; 36; 210; 21; 76; суммы столбцов — 60; 72; 88; 107; 139; 165.
 - DistinctRows: 6.
-- Statistics: минимумы 12.3, 7.9, 19.98; максимумы 12.7, 8.3, 20.12; средние 12.5, 8.1, 20.05 (с точностью до округления).
-- Students: Maria, Olga, Anna, Boris, Ivan.
-- Sales: Monitor 60000; Mouse 13600; Keyboard 13500.
-- MultipleSheets: October, November, December.
+- Statistics: минимумы — 12,3; 7,9; 19,98; максимумы — 12,7; 8,3; 20,12; средние — 12,5; 8,1; 20,05.
+- Students: Мария, Ольга, Анна, Борис, Иван.
+- Sales: Монитор 60000; Мышь 13600; Клавиатура 13500.
+- MultipleSheets: Октябрь, Ноябрь, Декабрь.
 
 Числовые таблицы numbers.ods и measurements.ods не содержат заголовков.
 В остальных таблицах первая строка содержит заголовки.

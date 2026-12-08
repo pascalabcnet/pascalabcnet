@@ -80,6 +80,152 @@ type
     FirstRow, LastRow: integer;
     Cells: List<CellRun>;
   end;
+  
+/// Выводит массив массивов в виде таблицы с автоматическим выравниванием столбцов.
+/// Числовые столбцы выравниваются вправо, текстовые — влево.
+/// decimals задаёт количество дробных знаков (-1 — обычный формат).
+/// separator задаёт разделитель столбцов.
+/// header выделяет первую строку таблицы как заголовок.
+procedure PrintTable<T>(Self: array of array of T;
+  decimals: integer := 2;
+  separator: string := '  ';
+  header: boolean := false); extensionmethod;
+begin
+  if (decimals < -1) or (decimals > 99) then
+    raise new ArgumentOutOfRangeException('decimals');
+
+  if Self = nil then
+    exit;
+  if Self.Length = 0 then
+    exit;
+
+  var fmt := $'G';
+  if decimals >= 0 then
+    fmt := 'F' + decimals.ToString;
+
+  // Определяем количество столбцов
+  var n := 0;
+  foreach var row in Self do
+    if row <> nil then
+      n := Max(n, row.Length);
+
+  var widths := new integer[n];
+  var hasNumber := new boolean[n];
+  var hasText := new boolean[n];
+
+  var texts: array of array of string := nil;
+  SetLength(texts, Self.Length);
+
+  // Первую строку обычно исключаем из анализа
+  var first := 1;
+  if (Self.Length = 1) and not header then
+    first := 0;
+
+  // Форматируем значения и анализируем столбцы
+  for var i := 0 to Self.Length - 1 do
+  begin
+    var row := Self[i];
+    if row = nil then
+      continue;
+
+    texts[i] := new string[row.Length];
+    var inSample := (i >= first) and (i < 100);
+
+    for var j := 0 to row.Length - 1 do
+    begin
+      var o := object(row[j]);
+      var s := '';
+      var isNumeric := false;
+
+      if o <> nil then
+      begin
+        case System.&Type.GetTypeCode(o.GetType) of
+
+          TypeCode.Double, TypeCode.Single, TypeCode.Decimal:
+          begin
+            s := (o as IFormattable).ToString(
+              fmt, CultureInfo.InvariantCulture);
+            isNumeric := true;
+          end;
+
+          TypeCode.SByte, TypeCode.Byte,
+          TypeCode.Int16, TypeCode.UInt16,
+          TypeCode.Int32, TypeCode.UInt32,
+          TypeCode.Int64, TypeCode.UInt64:
+          begin
+            s := o.ToString;
+            isNumeric := not o.GetType.IsEnum;
+          end;
+
+          TypeCode.String:
+          begin
+            s := o.ToString;
+            if inSample then
+            begin
+              var v := 0.0;
+              isNumeric := System.Double.TryParse(s,
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture, v)
+                and not System.Double.IsNaN(v)
+                and not System.Double.IsInfinity(v);
+            end;
+          end;
+
+          else s := o.ToString;
+        end;
+      end;
+
+      // Определяем характер содержимого столбца
+      if inSample and (s.Trim <> '') then
+        if isNumeric then
+          hasNumber[j] := true
+        else hasText[j] := true;
+
+      // Заменяем управляющие символы видимыми последовательностями
+      s := s.Replace(#13#10, '\n').Replace(#13, '\n')
+        .Replace(#10, '\n').Replace(#9, '\t');
+
+      texts[i][j] := s;
+      widths[j] := Max(widths[j], s.Length);
+    end;
+  end;
+
+  // Определяем выравнивание столбцов
+  var alignRight := new boolean[n];
+  for var j := 0 to n - 1 do
+    alignRight[j] := hasNumber[j] and not hasText[j];
+
+  // Вычисляем общую ширину таблицы
+  var totalWidth := widths.Sum;
+  if n > 1 then
+    totalWidth += (n - 1) * separator.Length;
+
+  // Выводим таблицу
+  for var i := 0 to texts.Length - 1 do
+  begin
+    var row := texts[i];
+
+    for var j := 0 to n - 1 do
+    begin
+      var s := '';
+      if row <> nil then
+        if j < row.Length then
+          s := row[j];
+
+      if j > 0 then
+        Write(separator);
+
+      if alignRight[j] and not (header and (i = 0)) then
+        Write(s.PadLeft(widths[j]))
+      else Write(s.PadRight(widths[j]));
+    end;
+
+    Println;
+
+    if header and (i = 0) and (totalWidth > 0) then
+      Println(''.PadRight(totalWidth, '-'));
+  end;
+end;  
 
 // Read and validate the document without retaining an open archive or stream.
 function LoadSheets(fileName: string): List<XmlElement>;
