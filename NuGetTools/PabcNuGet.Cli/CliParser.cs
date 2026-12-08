@@ -46,24 +46,13 @@ public static class CliParser
             return null;
         }
 
-        if (command == "push" && source is null)
-        {
-            error = "Не указан источник: --source <url>.";
-            return null;
-        }
-
-        if (command == "push" && string.IsNullOrWhiteSpace(apiKey))
-        {
-            error = "Не указан ApiKey: --api-key <key>.";
-            return null;
-        }
-
         if (positional.Count != 1)
         {
             error = "Неверное число аргументов.";
             return null;
         }
 
-        return new CliCommand(command, positional[0], source ?? DefaultSource, version, apiKey);
+        return new CliCommand(command, positional[0],
+            source ?? (command == "push" ? "" : DefaultSource), version, apiKey);
     }
 }

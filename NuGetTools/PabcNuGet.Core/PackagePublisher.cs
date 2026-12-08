@@ -9,9 +9,9 @@ public static class PackagePublisher
 {
     public static async Task PushAsync(string nupkgPath, string source, string apiKey)
     {
-        var fullPath = Path.GetFullPath(nupkgPath);
-        if (!File.Exists(fullPath))
-            throw new PabcNuGetException($"Файл не найден: {fullPath}");
+        source = InputGuard.Source(source);
+        apiKey = InputGuard.ApiKey(apiKey);
+        var fullPath = InputGuard.ExistingFile(nupkgPath, "Файл не найден");
 
         var repository = Repository.Factory.GetCoreV3(source);
         var update = await repository.GetResourceAsync<PackageUpdateResource>();

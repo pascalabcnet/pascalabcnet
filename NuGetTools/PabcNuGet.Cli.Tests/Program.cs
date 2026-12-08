@@ -12,9 +12,9 @@ Check(CliParser.Parse(["info", "X", "--version", "1.2.3"], out _),
 Check(CliParser.Parse(["push", "a.nupkg", "--source", "http://127.0.0.1:5555/v3/index.json", "--api-key", "KEY"], out _),
     "push", "a.nupkg", "http://127.0.0.1:5555/v3/index.json", null, "KEY");
 
-ExpectError(CliParser.Parse(["push", "a.nupkg", "--api-key", "KEY"], out var error), error, "Не указан источник");
-ExpectError(CliParser.Parse(["push", "a.nupkg", "--source", "http://127.0.0.1:5555/v3/index.json"], out error), error, "Не указан ApiKey");
-ExpectError(CliParser.Parse(["search", "x", "--bogus"], out error), error, "Неизвестный");
+Check(CliParser.Parse(["push", "a.nupkg"], out _), "push", "a.nupkg", "", null, null);
+Check(CliParser.Parse(["push", "a.nupkg", "--api-key", "KEY"], out _), "push", "a.nupkg", "", null, "KEY");
+ExpectError(CliParser.Parse(["search", "x", "--bogus"], out var error), error, "Неизвестный");
 ExpectError(CliParser.Parse(["search"], out error), error, "Неверное число");
 ExpectError(CliParser.Parse(["unknown", "x"], out error), error, "Неизвестная команда");
 

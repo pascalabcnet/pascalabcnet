@@ -11,6 +11,8 @@ public static class PackageSearch
 {
     public static async Task<IReadOnlyList<PackageInfo>> SearchAsync(string term, string source, int take)
     {
+        term = InputGuard.Term(term);
+        source = InputGuard.Source(source);
         var repository = Repository.Factory.GetCoreV3(source);
         var search = await repository.GetResourceAsync<PackageSearchResource>();
         if (search is null)
@@ -24,6 +26,8 @@ public static class PackageSearch
 
     public static async Task<IReadOnlyList<string>> GetVersionsAsync(string id, string source)
     {
+        id = InputGuard.PackageId(id);
+        source = InputGuard.Source(source);
         var repository = Repository.Factory.GetCoreV3(source);
         var find = await repository.GetResourceAsync<FindPackageByIdResource>();
         if (find is null)
@@ -46,6 +50,8 @@ public static class PackageSearch
 
     public static async Task<PackageInfo?> GetMetadataAsync(string id, string? version, string source)
     {
+        id = InputGuard.PackageId(id);
+        source = InputGuard.Source(source);
         var repository = Repository.Factory.GetCoreV3(source);
         var metadata = await repository.GetResourceAsync<PackageMetadataResource>();
         if (metadata is null)

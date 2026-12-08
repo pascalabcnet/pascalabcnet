@@ -7,9 +7,7 @@ public static class PackageFactory
 {
     public static string CreatePackage(PackRequest request)
     {
-        var dllPath = Path.GetFullPath(request.DllPath);
-        if (!File.Exists(dllPath))
-            throw new PabcNuGetException($"DLL не найдена: {dllPath}");
+        var dllPath = InputGuard.ExistingFile(request.DllPath, "DLL не найдена");
 
         if (!NuGetVersion.TryParse(request.Version, out var version))
             throw new PabcNuGetException($"некорректная версия: {request.Version}");

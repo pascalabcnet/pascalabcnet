@@ -23,6 +23,17 @@ CheckVersion("2.0.0-beta", PackageSearch.SelectLatest(new[]
 }));
 CheckVersion(null, PackageSearch.SelectLatest(Array.Empty<PackageInfo>()));
 
+Expect("Не указан источник: --source <url>.", () => InputGuard.Source(" "));
+Expect("Не указан ApiKey: --api-key <key>.", () => InputGuard.ApiKey(""));
+Expect("Поисковый запрос не может быть пустым.", () => InputGuard.Term(null));
+Expect("Не указан идентификатор пакета.", () => InputGuard.PackageId(" "));
+Expect("DLL не найдена: ", () => PackageFactory.CreatePackage(
+    new PackRequest("", "X", "1.0.0", "A", "D")));
+Expect("Файл не найден: ", () => PackagePublisher.PushAsync(
+    "", "https://api.nuget.org/v3/index.json", "KEY").GetAwaiter().GetResult());
+Expect("Не указан источник: --source <url>.", () => PackagePublisher.PushAsync(
+    "x.nupkg", "", "KEY").GetAwaiter().GetResult());
+
 Console.WriteLine("OK");
 
 static PackageInfo Package(string version) =>
@@ -39,4 +50,20 @@ static void Check(string expected, Exception exception)
     var actual = PackagePublisher.DescribePushError(exception);
     if (actual != expected)
         throw new InvalidOperationException($"Ожидалось «{expected}», получено «{actual}».");
+}
+
+static void Expect(string expected, Action action)
+{
+    try
+    {
+        action();
+    }
+    catch (PabcNuGetException ex)
+    {
+        if (ex.Message != expected)
+            throw new InvalidOperationException($"Ожидалось «{expected}», получено «{ex.Message}».");
+        return;
+    }
+
+    throw new InvalidOperationException($"Ожидалось исключение «{expected}».");
 }
