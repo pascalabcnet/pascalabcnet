@@ -8,6 +8,7 @@
 - [x] 5. Публикация из программы + поиск опубликованного пакета
 - [x] 6. PabcNuGet.Core (публичный API) + тонкие CLI/Packager
 - [x] 7. Структура .nupkg, native/content в builder
+- [x] 8. Демо ChaseCipher (множитель 9), guard дубликатов путей
 
 ## Журнал
 - 2026-12-01: настройка OpenCode; скиллы pabc-nuget-map, nuget-client-api, /docs-bootstrap.
@@ -37,4 +38,10 @@
   RID win-x64) → BaGet; restore во временную папку: native в global cache и output,
   `project.assets.json`/`deps.json` содержат `assetType: native`, `rid: win-x64`.
   Сборка 0 предупреждений; тесты OK; `run-demo.ps1` → «ИТОГ: демо пройдено.».
+- 2026-12-08: задача 8 — guard дубликатов путей в `PackageFactory` (`44f06eb7b`):
+  два одноимённых native/content-файла → `PabcNuGetException`, без молчаливой перезаписи.
+- 2026-12-08: задача 8 — `ChaseCipher` (`BigInteger`, только A–Z/@), `demo-chase.pas`,
+  `run-chase-demo.ps1`: pack → push → versions/search → `ODBPNO`/`LCφλPCU`,
+  кеш `chasecipher\1.0.0`. Регрессия: сборка 0 предупреждений; Core/Cli/Chase тесты OK;
+  `run-demo.ps1` → «ИТОГ: демо пройдено.».
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

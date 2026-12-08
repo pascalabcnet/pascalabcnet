@@ -1,10 +1,11 @@
 # Демонстрация этапа 1: DLL → .nupkg → publish → search
 
-Сценарий показывает полный цикл на локальном BaGet: собираем библиотеку `CaesarCipher`,
-пакуем её нашим Packager, публикуем нашим CLI, находим через поиск и используем в
-PascalABC.NET-программе через `{$package}`.
+Основной сценарий — библиотека `ChaseCipher` (шифр Чейза). Показываем полный цикл
+на локальном BaGet: собираем библиотеку, пакуем нашим Packager, публикуем нашим CLI,
+находим через поиск и используем в PascalABC.NET-программе через `{$package}`.
 
-Все команды выполняются из папки `NuGetTools\Demo` (здесь лежат `NuGet.Config` и `demo.pas`):
+Все команды выполняются из папки `NuGetTools\Demo` (здесь лежат `NuGet.Config`,
+`demo-chase.pas` и `run-chase-demo.ps1`):
 
 ```powershell
 cd <корень репозитория>\NuGetTools\Demo
@@ -31,7 +32,7 @@ cd <корень репозитория>\NuGetTools\Demo
 
 ```powershell
 dotnet build ..\PabcNuGet.slnx -c Release -v q --nologo
-dotnet build CaesarCipher\CaesarCipher.csproj -c Release -v q --nologo
+dotnet build ChaseCipher\ChaseCipher.csproj -c Release -v q --nologo
 ```
 
 Ожидается «Сборка успешно завершена», 0 предупреждений.
@@ -39,7 +40,7 @@ dotnet build CaesarCipher\CaesarCipher.csproj -c Release -v q --nologo
 ## Шаг 2. Прогнать мини-тесты
 
 ```powershell
-dotnet run --project CaesarCipher.Tests\CaesarCipher.Tests.csproj -c Release -v q --nologo
+dotnet run --project ChaseCipher.Tests\ChaseCipher.Tests.csproj -c Release -v q --nologo
 ```
 
 Ожидается:
@@ -48,35 +49,36 @@ dotnet run --project CaesarCipher.Tests\CaesarCipher.Tests.csproj -c Release -v 
 OK
 ```
 
-Проверяются round-trip, границы `я→в`, `z→c`, `ё→и`, регистр, не-буквы и сдвиг 3 по умолчанию.
+Проверяются векторы `HELLO → ODBPNO`, `A → UZ`, `hello → ODBPNO`, `PASCAL → LCφλPCU`,
+длинное слово (BigInteger), `@`, пустая строка и неизвестный символ.
 
 ## Шаг 3. Упаковать DLL в .nupkg
 
 ```powershell
 dotnet ..\PabcNuGet.Packager\bin\Release\net10.0\PabcNuGet.Packager.dll `
-  CaesarCipher\bin\Release\net10.0\CaesarCipher.dll `
-  CaesarCipher 1.0.0 PascalABC.NET "Шифр Цезаря для демонстрации локального NuGet." net10.0
+  ChaseCipher\bin\Release\net10.0\ChaseCipher.dll `
+  ChaseCipher 1.0.0 PascalABC.NET "Шифр Чейза для демонстрации локального NuGet." net10.0
 ```
 
 Ожидается путь к файлу:
 
 ```text
-D:\...\NuGetTools\Demo\CaesarCipher.1.0.0.nupkg
+D:\...\NuGetTools\Demo\ChaseCipher.1.0.0.nupkg
 ```
 
-Внутри пакета DLL лежит в `lib/net10.0/CaesarCipher.dll`.
+Внутри пакета DLL лежит в `lib/net10.0/ChaseCipher.dll`.
 
 ## Шаг 4. Опубликовать нашим CLI
 
 ```powershell
-dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll push CaesarCipher.1.0.0.nupkg `
+dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll push ChaseCipher.1.0.0.nupkg `
   --source http://127.0.0.1:5555/v3/index.json --api-key PABC-LOCAL-KEY
 ```
 
 Первый запуск:
 
 ```text
-Опубликовано: CaesarCipher.1.0.0.nupkg → http://127.0.0.1:5555/v3/index.json
+Опубликовано: ChaseCipher.1.0.0.nupkg → http://127.0.0.1:5555/v3/index.json
 ```
 
 Повторная публикация той же версии — это нормально, BaGet отвечает 409:
@@ -86,35 +88,34 @@ dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll push CaesarCipher.
 ```
 
 Считаем это успехом: пакет уже в репозитории. Для новой версии поменяйте `1.0.0`
-в шаге 3 и в `demo.pas`.
+в шаге 3 и в `demo-chase.pas`.
 
 ## Шаг 5. Найти пакет через CLI
 
 ```powershell
-dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll versions CaesarCipher --source http://127.0.0.1:5555/v3/index.json
-dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll search CaesarCipher --source http://127.0.0.1:5555/v3/index.json
+dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll versions ChaseCipher --source http://127.0.0.1:5555/v3/index.json
+dotnet ..\PabcNuGet.Cli\bin\Release\net10.0\PabcNuGet.Cli.dll search ChaseCipher --source http://127.0.0.1:5555/v3/index.json
 ```
 
 Ожидается:
 
 ```text
 1.0.0
-CaesarCipher 1.0.0
+ChaseCipher 1.0.0
   Authors: PascalABC.NET
-  Description: Шифр Цезаря для демонстрации локального NuGet.
+  Description: Шифр Чейза для демонстрации локального NuGet.
   Dependencies: нет
 ```
 
-## Шаг 6. Скомпилировать и запустить demo.pas
+## Шаг 6. Скомпилировать и запустить demo-chase.pas
 
-Содержимое `demo.pas`:
+Содержимое `demo-chase.pas`:
 
 ```pascal
-{$package CaesarCipher 1.0.0}
-uses CaesarCipher;
-
+{$package ChaseCipher 1.0.0}
 begin
-  Println(Caesar.Encrypt('Привет, мир!'));
+  writeln(ChaseCipher.Chase.Encrypt('HELLO'));
+  writeln(ChaseCipher.Chase.Encrypt('PASCAL'));
 end.
 ```
 
@@ -123,34 +124,38 @@ end.
 ```powershell
 Remove-Item .cache -Recurse -Force -ErrorAction SilentlyContinue
 $env:NUGET_PACKAGES = "$PWD\.cache"
-..\..\bin-net10\pabcnetcclear.exe demo.pas
+..\..\bin-net10\pabcnetcclear.exe demo-chase.pas
 ```
 
-Компилятор печатает `OK` и создаёт `demo.exe` рядом с `demo.pas`. Запуск:
+Компилятор печатает `OK` и создаёт `demo-chase.exe` рядом с `demo-chase.pas`. Запуск:
 
 ```powershell
-dotnet .\demo.exe
+dotnet .\demo-chase.exe
 ```
 
 Ожидается:
 
 ```text
-Тулезх, плу!
+ODBPNO
+LCφλPCU
 ```
 
-Пакет взят из локального BaGet по `NuGet.Config` (источник только `http://127.0.0.1:5555/v3/index.json`,
-`<clear/>` отключает nuget.org). Раскладка кеша после компиляции:
+`LCφλPCU` — вектор для `PASCAL` из эталонного Python-скрипта; греческие символы
+берутся из таблицы шифра.
+
+Пакет взят из локального BaGet по `NuGet.Config` (источник только
+`http://127.0.0.1:5555/v3/index.json`, `<clear/>` отключает nuget.org). Раскладка кеша:
 
 ```text
-.cache\caesarcipher\1.0.0\caesarcipher.1.0.0.nupkg
-.cache\caesarcipher\1.0.0\caesarcipher.nuspec
-.cache\caesarcipher\1.0.0\lib\net10.0\CaesarCipher.dll
-.cache\caesarcipher\1.0.0\caesarcipher.1.0.0.nupkg.sha512
-.cache\caesarcipher\1.0.0\.nupkg.metadata
+.cache\chasecipher\1.0.0\chasecipher.1.0.0.nupkg
+.cache\chasecipher\1.0.0\chasecipher.nuspec
+.cache\chasecipher\1.0.0\lib\net10.0\ChaseCipher.dll
+.cache\chasecipher\1.0.0\chasecipher.1.0.0.nupkg.sha512
+.cache\chasecipher\1.0.0\.nupkg.metadata
 ```
 
-`dotnet .\demo.exe` (а не `.\demo.exe`) нужен, чтобы приложение нашло .NET 10
-через сгенерированный `demo.runtimeconfig.json`.
+`dotnet .\demo-chase.exe` (а не `.\demo-chase.exe`) нужен, чтобы приложение нашло
+.NET 10 через сгенерированный `demo-chase.runtimeconfig.json`.
 
 ## Шаг 7. Итог
 
@@ -166,9 +171,19 @@ dotnet .\demo.exe
 Все шаги 0–7 одной командой:
 
 ```powershell
-.\run-demo.ps1
+.\run-chase-demo.ps1
 ```
 
 Скрипт сам поднимет BaGet, соберёт и упакует библиотеку, опубликует пакет
-(409 считает успехом), выполнит поиск, скомпилирует `demo.pas` на чистом кеше
-и проверит вывод `Тулезх, плу!`.
+(409 считает успехом), выполнит поиск, скомпилирует `demo-chase.pas` на чистом кеше
+и проверит `ODBPNO` и `LCφλPCU`.
+
+## Регрессия: шифр Цезаря
+
+`CaesarCipher` и `demo.pas` оставлены как отдельная проверка:
+
+```powershell
+.\run-demo.ps1
+```
+
+Ожидается `Тулезх, плу!` и `ИТОГ: демо пройдено.`.
