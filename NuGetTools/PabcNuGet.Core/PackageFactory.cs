@@ -19,6 +19,18 @@ public static class PackageFactory
             throw new PabcNuGetException("author и description не могут быть пустыми.");
 
         var builder = new PackageBuilder();
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddFile(string sourcePath, string targetPath)
+        {
+            if (!targets.Add(targetPath))
+                throw new PabcNuGetException($"Дублирующийся путь в пакете: {targetPath}");
+            builder.Files.Add(new PhysicalPackageFile
+            {
+                SourcePath = sourcePath,
+                TargetPath = targetPath,
+            });
+        }
+
         var contentEntries = new List<ManifestContentFiles>();
         foreach (var contentPath in request.ContentFiles ?? Array.Empty<string>())
         {
@@ -30,11 +42,7 @@ public static class PackageFactory
                 BuildAction = "None",
                 CopyToOutput = "true",
             });
-            builder.Files.Add(new PhysicalPackageFile
-            {
-                SourcePath = fullPath,
-                TargetPath = targetPath,
-            });
+            AddFile(fullPath, targetPath);
         }
 
         var metadata = new ManifestMetadata
@@ -48,20 +56,12 @@ public static class PackageFactory
             metadata.ContentFiles = contentEntries;
         builder.Populate(metadata);
 
-        builder.Files.Add(new PhysicalPackageFile
-        {
-            SourcePath = dllPath,
-            TargetPath = $"lib/{request.TargetFramework}/{Path.GetFileName(dllPath)}",
-        });
+        AddFile(dllPath, $"lib/{request.TargetFramework}/{Path.GetFileName(dllPath)}");
         foreach (var native in request.NativeFiles ?? Array.Empty<NativeFile>())
         {
             var fullPath = InputGuard.ExistingFile(native.Path, "Нативный файл не найден");
             var rid = InputGuard.Rid(native.Rid);
-            builder.Files.Add(new PhysicalPackageFile
-            {
-                SourcePath = fullPath,
-                TargetPath = $"runtimes/{rid}/native/{Path.GetFileName(fullPath)}",
-            });
+            AddFile(fullPath, $"runtimes/{rid}/native/{Path.GetFileName(fullPath)}");
         }
 
         var nupkgPath = Path.Combine(Environment.CurrentDirectory,

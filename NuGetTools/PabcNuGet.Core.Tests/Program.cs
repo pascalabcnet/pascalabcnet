@@ -51,6 +51,15 @@ try
     File.WriteAllText(native, "");
     File.WriteAllText(content, "");
 
+    var duplicateDir = Path.Combine(temp, "duplicate");
+    Directory.CreateDirectory(duplicateDir);
+    var duplicateNative = Path.Combine(duplicateDir, "native.dll");
+    File.WriteAllText(duplicateNative, "");
+    Expect("Дублирующийся путь в пакете: runtimes/win-x64/native/native.dll",
+        () => PackageFactory.CreatePackage(new PackRequest(
+            dll, "PabcNuGet.DuplicateTest", "1.0.0", "A", "D", "net10.0",
+            new[] { new NativeFile(native, "win-x64"), new NativeFile(duplicateNative, "win-x64") })));
+
     var nupkg = PackageFactory.CreatePackage(new PackRequest(
         dll, "PabcNuGet.TestPackage", "1.0.0", "A", "D", "net8.0",
         new[] { new NativeFile(native, "win-x64") },
