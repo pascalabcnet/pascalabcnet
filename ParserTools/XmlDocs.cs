@@ -27,18 +27,29 @@ namespace CodeCompletionTools
         public static string Load(Assembly a, string path)
         {
             if (ht.ContainsKey(a)) return null;
-            string dir;
-            if (string.IsNullOrEmpty(a.Location))
-            	dir = path;
-            else
-            if (a == typeof(string).Assembly) 
-                dir = a.Location;
-            else 
-                dir = Path.Combine(
-                    Path.GetDirectoryName(typeof(string).Assembly.Location),
-                    Path.GetFileName(a.Location));
-            bool ru = false;
-            string xml_loc = XmlDoc.LookupLocalizedXmlDoc(dir, out ru);
+            string location = a.Location;
+            string documentationPath = string.IsNullOrWhiteSpace(location) ? path : location;
+            if (string.IsNullOrWhiteSpace(documentationPath)) return null;
+
+            bool ru;
+            string xml_loc;
+            try
+            {
+                string runtimeLocation = typeof(string).Assembly.Location;
+                if (a != typeof(string).Assembly && !string.IsNullOrWhiteSpace(location) &&
+                    !string.IsNullOrWhiteSpace(runtimeLocation))
+                {
+                    string runtimeDirectory = Path.GetDirectoryName(runtimeLocation);
+                    if (!string.IsNullOrEmpty(runtimeDirectory))
+                        documentationPath = Path.Combine(runtimeDirectory, Path.GetFileName(location));
+                }
+                xml_loc = XmlDoc.LookupLocalizedXmlDoc(documentationPath, out ru);
+            }
+            catch (ArgumentException)
+            {
+                // Missing XML documentation must not block source analysis.
+                return null;
+            }
             
             if (xml_loc == null)
                 return null;
