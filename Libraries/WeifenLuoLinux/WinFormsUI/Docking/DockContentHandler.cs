@@ -815,7 +815,12 @@ namespace WeifenLuo.WinFormsUI.Docking
             }
             else
             {
-                FlagClipWindow = true;
+                // Mono's X11 backend can leave this mask at the old window size
+                // when the region is cleared. Docked documents already follow the pane bounds.
+                bool isMonoDockedDocument = Win32Helper.IsRunningOnMono &&
+                    Environment.OSVersion.Platform == PlatformID.Unix &&
+                    pane?.DockState == DockState.Document;
+                FlagClipWindow = !isMonoDockedDocument;
                 if (Form.MdiParent != null)
                     Form.MdiParent = null;
                 if (Form.TopLevel)
