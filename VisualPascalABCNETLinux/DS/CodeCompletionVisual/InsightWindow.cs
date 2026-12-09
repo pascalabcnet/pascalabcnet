@@ -29,7 +29,6 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 		{
 			this.parentForm = parentForm;
 			this.control = control;
-			Font = VisualPascalABC.Constants.GetCompletionFont(control.Font);
 			SetStyle(ControlStyles.UserPaint, true);
             VisualPascalABC.HoverTrace.Observe(this, "parameter-hint");
 			//SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
@@ -40,7 +39,6 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 			if (closing || IsDisposed) return;
 			if (insightDataProviderStack.Count == 0) { Close(); return; }
 			if (parentForm.IsDisposed || !parentForm.Visible || control.IsDisposed) return;
-			Font = VisualPascalABC.Constants.GetCompletionFont(control.Font);
 			AttachEditorEvents();
 			SetLocation();
 			using (Graphics graphics = parentForm.CreateGraphics()) {
@@ -104,13 +102,14 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 
 		private void SetLocation()
 		{
-			Point point = GetCusorCoord();
+			var textArea = control.ActiveTextAreaControl.TextArea;
+			Point point = GetCaretBottom(textArea);
 			// Keep the hint anchored while arguments are typed on the same line.
 			if (positioned && point.Y == anchor.Y) point.X = anchor.X;
 			else { anchor = point; positioned = true; }
-			Rectangle area = Screen.GetWorkingArea(parentForm);
+			Rectangle area = Screen.GetWorkingArea(point);
 			if (point.Y + Height > area.Bottom)
-				point.Y -= Height + control.ActiveTextAreaControl.TextArea.TextView.FontHeight;
+				point.Y -= Height + textArea.TextView.FontHeight;
 			Location = new Point(Math.Max(area.Left, Math.Min(point.X, area.Right - Width)),
 				Math.Max(area.Top, Math.Min(point.Y, area.Bottom - Height)));
 		}
@@ -177,41 +176,8 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 		
 		private Point lastCursorScreenPosition;
 		
-		internal Point GetCusorCoord()
-		{
-			TextLocation caretPos  = control.ActiveTextAreaControl.Caret.Position;
-			//lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
-			int y = (int)((1 + caretPos.Y) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight) 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y - 1 
-				+ control.ActiveTextAreaControl.TextArea.TextView.DrawingPosition.Y;
-			
-			int xpos = control.ActiveTextAreaControl.TextArea.TextView.GetDrawingXPos(caretPos.Y, caretPos.X);
-			int ypos = (control.ActiveTextAreaControl.Document.GetVisibleLine(caretPos.Y) + 1) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y;
-			int rulerHeight = control.TextEditorProperties.ShowHorizontalRuler ? control.ActiveTextAreaControl.TextArea.TextView.FontHeight : 0;
-			
-			Point p = control.ActiveTextAreaControl.PointToScreen(new Point(xpos, ypos + rulerHeight));
-			return p;
-		}
-		
 		protected void CaretOffsetChanged(object sender, EventArgs e)
 		{
-			// move the window under the caret (don't change the x position)
-			TextLocation caretPos  = control.ActiveTextAreaControl.Caret.Position;
-			//lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
-			int y = (int)((1 + caretPos.Y) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight) 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y - 1 
-				+ control.ActiveTextAreaControl.TextArea.TextView.DrawingPosition.Y;
-			
-			int xpos = control.ActiveTextAreaControl.TextArea.TextView.GetDrawingXPos(caretPos.Y, caretPos.X);
-			int ypos = (control.ActiveTextAreaControl.Document.GetVisibleLine(caretPos.Y) + 1) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y;
-			int rulerHeight = control.TextEditorProperties.ShowHorizontalRuler ? control.ActiveTextAreaControl.TextArea.TextView.FontHeight : 0;
-			
-			Point p = control.ActiveTextAreaControl.PointToScreen(new Point(xpos, ypos + rulerHeight));
-			if (p.Y != Location.Y) {
-				Location = p;
-			}
 			fixerrorTextAreaInvalidate();
 			lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
 			while (DataProvider != null && DataProvider.CaretOffsetChanged()) {
@@ -288,6 +254,7 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 
 		protected override void OnPaint(PaintEventArgs pe)
 		{
+			pe.Graphics.FillRectangle(SystemBrushes.Info, pe.ClipRectangle);
 			if (closing || DataProvider == null) return;
 			GetTipText(out var count, out var description, out var parameter, out var parameters);
             if (!RenderExternal(pe.Graphics, count, description, false))
@@ -317,7 +284,7 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 
 		protected override void OnPaintBackground(PaintEventArgs pe)
 		{
-			pe.Graphics.FillRectangle(SystemBrushes.Info, pe.ClipRectangle);
+			// Paint the background together with the selected overload in OnPaint.
 		}
 		#endregion
 		

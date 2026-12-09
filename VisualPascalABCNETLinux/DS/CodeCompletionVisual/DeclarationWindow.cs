@@ -48,11 +48,19 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
         public string Description
         {
             get { return description; }
-            set {
-                Hide();
-                description = TrimDescription(value);
-                if (!string.IsNullOrEmpty(description)) ShowDeclarationViewWindow();
-            }
+            set { SetDescription(value, null); }
+        }
+
+        internal void ShowHover(string value, Point screenMousePosition)
+        {
+            SetDescription(value, screenMousePosition);
+        }
+
+        private void SetDescription(string value, Point? hoverAnchor)
+        {
+            Hide();
+            description = TrimDescription(value);
+            if (!string.IsNullOrEmpty(description)) ShowDeclarationViewWindow(hoverAnchor);
         }
 
         private string TrimDescription(string value)
@@ -68,17 +76,40 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 
         public void ShowDeclarationViewWindow()
         {
+            ShowDeclarationViewWindow(null);
+        }
+
+        private void ShowDeclarationViewWindow(Point? hoverAnchor)
+        {
             if (IsDisposed || owner.IsDisposed || !owner.Visible || string.IsNullOrEmpty(description)) return;
             // Hide before each Show: Mono otherwise hooks owner events again.
             Hide();
             using (Graphics graphics = owner.CreateGraphics())
                 TipPainterTools.GetDrawingSizeHelpTipFromCombinedDescription(
                     layout, graphics, Font, null, description, -1, -1, false);
-            Rectangle area = Screen.GetWorkingArea(Location);
-            Location = new Point(Math.Max(area.Left, Math.Min(Location.X, area.Right - Width)),
-                Math.Max(area.Top, Math.Min(Location.Y, area.Bottom - ClientSize.Height)));
-            toolTip.Show(description, owner, owner.PointToClient(Location));
+            Point location = Location;
+            Rectangle area = Screen.GetWorkingArea(hoverAnchor ?? location);
+            if (hoverAnchor is Point pointer)
+            {
+                int gap = Math.Max(4, Font.Height / 2);
+                location = new Point(pointer.X + gap, pointer.Y + Font.Height);
+                if (location.Y + ClientSize.Height > area.Bottom)
+                    location.Y = pointer.Y - ClientSize.Height - gap;
+            }
+            Location = new Point(Math.Max(area.Left, Math.Min(location.X, area.Right - Width)),
+                Math.Max(area.Top, Math.Min(location.Y, area.Bottom - ClientSize.Height)));
+            toolTip.Show(description, owner, GetToolTipPosition());
             SetVisible(true);
+        }
+
+        private Point GetToolTipPosition()
+        {
+            if (VisualPascalABC.Tools.IsUnix())
+                return owner.PointToClient(Location);
+
+            // Windows ToolTip.Show offsets from the window frame, including the title bar.
+            Point origin = owner.Parent?.PointToScreen(owner.Location) ?? owner.Location;
+            return new Point(Location.X - origin.X, Location.Y - origin.Y);
         }
 
         public void Hide()

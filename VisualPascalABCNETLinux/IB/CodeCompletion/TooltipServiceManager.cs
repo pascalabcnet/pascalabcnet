@@ -50,6 +50,12 @@ namespace VisualPascalABC
             }
         }
 
+        internal static void ToolTipService_TextAreaMouseLeave(object sender, EventArgs e)
+        {
+            if (ReferenceEquals(sender, hintTextArea))
+                hideToolTip();
+        }
+
         public static void ToolTipService_TextAreaKeyDown(object sender, KeyEventArgs e)
         {
             VisualPABCSingleton.MainForm.MenuActive = false;
@@ -76,20 +82,24 @@ namespace VisualPascalABC
             hintTextArea = null;
         }
 
-        internal static void ShowOwnedExternalHint(object owner, TextArea area, Point mouse, TextLocation position, string description)
+        private static bool ShowHint(TextArea area, Point mouse, string description)
         {
-            if (string.IsNullOrWhiteSpace(description) || area.IsDisposed || !area.Visible) return;
+            if (string.IsNullOrWhiteSpace(description) || area.IsDisposed || !area.Visible) return false;
             if (dvw == null || dvw.IsDisposed)
             {
-                dvw = new DeclarationWindow(area.FindForm());
+                var form = area.FindForm();
+                if (form == null) return false;
+                dvw = new DeclarationWindow(form);
                 HoverTrace.Observe(dvw);
-                dvw.Font = Constants.CompletionFont;
             }
-            int ypos = (area.Document.GetVisibleLine(position.Y) + 1) * area.TextView.FontHeight - area.VirtualTop.Y;
-            dvw.Location = area.PointToScreen(new Point(mouse.X + 3, ypos + 5));
             hintTextArea = area;
-            dvw.Font = Constants.GetCompletionFont(area.MotherTextEditorControl.Font);
-            dvw.Description = description;
+            dvw.ShowHover(description, area.PointToScreen(mouse));
+            return dvw.Visible;
+        }
+
+        internal static void ShowOwnedExternalHint(object owner, TextArea area, Point mouse, string description)
+        {
+            if (!ShowHint(area, mouse, description)) return;
             externalOwner = owner;
             // Asynchronous provider owns movement/token invalidation.
             toolTipVisible = false;
@@ -140,44 +150,22 @@ namespace VisualPascalABC
                     HoverTrace.Write("keep-existing-tooltip");
                     return;
                 }
-                if (e.InDocument)
+                string txt = GetPopupHintText(textArea, e);
+                HoverTrace.Write("description-length=" + (txt == null ? -1 : txt.Length));
+                if (string.IsNullOrEmpty(txt))
                 {
-
-                    if (dvw == null)
-                    {
-                        dvw = new DeclarationWindow(VisualPABCSingleton.MainForm);
-                        HoverTrace.Observe(dvw);
-                        dvw.Font = Constants.CompletionFont;
-						
-                        //dvw.ShowDeclarationViewWindow();
-                    }
-                    int ypos = (textArea.Document.GetVisibleLine(e.LogicalPosition.Y) + 1) * textArea.TextView.FontHeight - textArea.VirtualTop.Y;
-                    System.Drawing.Point p = new System.Drawing.Point(0, ypos);
-                    p = textArea.PointToScreen(p);
-                    p.X = Control.MousePosition.X + 3;
-                    p.Y += 5;
-                    string txt = GetPopupHintText(textArea, e);
-                    HoverTrace.Write("description-length=" + (txt == null ? -1 : txt.Length));
-                    if (string.IsNullOrEmpty(txt))
-                    {
-                        if (ReferenceEquals(textArea, hintTextArea)) hideToolTip();
-                        return;
-                    }
-                    dvw.Location = p;
-                    if (!VisualPABCSingleton.MainForm.MenuActive)
-                    {
-                        //dvw.ShowInTaskbar = false;
-                        externalOwner = null;
-                        hintTextArea = textArea;
-                        dvw.Font = Constants.GetCompletionFont(textArea.MotherTextEditorControl.Font);
-                        dvw.Description = txt;
-                        HoverTrace.Write("show-result visible=" + dvw.Visible + " size=" + dvw.ClientSize + " bounds=" + dvw.Bounds);
-                    }                            
-                    _hint_hide_d = dvw.Font.Height / 2;
-                    _mouse_hint_x = e.MousePosition.X;
-                    _mouse_hint_y = e.MousePosition.Y;
-                    toolTipVisible = dvw.Visible;
+                    if (ReferenceEquals(textArea, hintTextArea)) hideToolTip();
+                    return;
                 }
+                if (VisualPABCSingleton.MainForm.MenuActive || !ShowHint(textArea, e.MousePosition, txt))
+                    return;
+
+                externalOwner = null;
+                _hint_hide_d = dvw.Font.Height / 2;
+                _mouse_hint_x = e.MousePosition.X;
+                _mouse_hint_y = e.MousePosition.Y;
+                toolTipVisible = true;
+                HoverTrace.Write("show-result visible=" + dvw.Visible + " size=" + dvw.ClientSize + " bounds=" + dvw.Bounds);
             }
             catch (System.Exception ex)
             {

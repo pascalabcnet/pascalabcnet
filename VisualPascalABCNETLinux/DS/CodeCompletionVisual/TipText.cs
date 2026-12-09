@@ -114,19 +114,6 @@ namespace ICSharpCode.TextEditor.Util
 		{
 			if (IsTextVisible()) {
 				RectangleF drawRectangle = new RectangleF(location, AllocatedSize);
-				Font fnt = new Font(tipFont, FontStyle.Bold);
-				/*Graphics.DrawString(tipText.Substring(0,beg_bold), tipFont,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormat());
-				Graphics.DrawString(tipText.Substring(beg_bold,len_bold), fnt,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormat());
-				Graphics.DrawString(tipText.Substring(beg_bold+len_bold), tipFont,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormat());*/
 				if (this is CountTipText || is_doc)
 				{
 					Graphics.DrawString(tipText,tipFont,
@@ -136,19 +123,17 @@ namespace ICSharpCode.TextEditor.Util
 				}
 				else if (is_head)
 				{
-					Graphics.DrawString(tipText,fnt,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormatForHeader());
+					using (var boldFont = new Font(tipFont, FontStyle.Bold))
+						Graphics.DrawString(tipText, boldFont, BrushRegistry.GetBrush(Color),
+							drawRectangle, GetInternalStringFormatForHeader());
 				}
 				else if (param_name)
 				{
 					drawRectangle.X += 10;
 					drawRectangle.Width = Math.Max(0, drawRectangle.Width - 10);
-					Graphics.DrawString(tipText,fnt,
-				                    BrushRegistry.GetBrush(System.Drawing.Color.Brown),
-				                    drawRectangle,
-				                    GetInternalStringFormatForHeader());
+					using (var boldFont = new Font(tipFont, FontStyle.Bold))
+						Graphics.DrawString(tipText, boldFont, BrushRegistry.GetBrush(System.Drawing.Color.Brown),
+							drawRectangle, GetInternalStringFormatForHeader());
 				}
 				else if (need_tab)
 				{
@@ -160,64 +145,51 @@ namespace ICSharpCode.TextEditor.Util
 				                    drawRectangle,
 				                    GetInternalStringFormat());
 				}
-				else
-				{
-					SizeF szfull = Graphics.MeasureString(tipText,tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-					
-					SizeF sz1 = Graphics.MeasureString(tipText.Substring(0,beg_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-					if (szfull.Height > sz1.Height+3)
-					{
-						Graphics.DrawString(tipText,tipFont,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormat());
-						return;
-					}
-					Graphics.DrawString(tipText.Substring(0,beg_bold), tipFont,
-				                    BrushRegistry.GetBrush(Color),
-				                    drawRectangle,
-				                    GetInternalStringFormat());
-					SizeF sz2 = Graphics.MeasureString(tipText.Substring(beg_bold,len_bold),fnt, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-					SizeF sz2_simp = Graphics.MeasureString(tipText.Substring(beg_bold,len_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-					float x_coord = drawRectangle.X;
-					float y_coord = drawRectangle.Y;
-					if (sz1.Width + sz2.Width > drawRectangle.Width)
-					{
-						if (drawRectangle.Height > sz1.Height)
-							y_coord += sz1.Height;
-					}
-					else
-					{
-						x_coord += sz1.Width;
-					}
-					Graphics.DrawString(tipText.Substring(beg_bold,len_bold), fnt,
-				                    BrushRegistry.GetBrush(Color),
-				                    x_coord,
-				                    y_coord,
-				                    GetInternalStringFormat());
-					SizeF sz3 = Graphics.MeasureString(tipText.Substring(beg_bold+len_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-					if (sz1.Width + sz2.Width + sz3.Width > drawRectangle.Width)
-					{
-						if (drawRectangle.Height > sz1.Height)
-						{
-							x_coord = drawRectangle.X;
-							y_coord += sz2.Height;
-						}
-					}
-					else 
-					{
-						x_coord += sz2.Width;
-					}
-					Graphics.DrawString(tipText.Substring(beg_bold+len_bold), tipFont,
-				                    BrushRegistry.GetBrush(Color),
-				                    x_coord,
-				                    y_coord,
-				                    GetInternalStringFormat());
-				
-				}
+				else if (len_bold <= 0 || !TryDrawHighlightedText(drawRectangle))
+					Graphics.DrawString(tipText, tipFont, BrushRegistry.GetBrush(Color),
+						drawRectangle, GetInternalStringFormat());
 				
 			}
 			
+		}
+
+		private bool TryDrawHighlightedText(RectangleF bounds)
+		{
+			using (var boldFont = new Font(tipFont, FontStyle.Bold))
+			using (var format = CreateSingleLineFormat())
+			{
+				SizeF size = MeasureHighlightedText(boldFont, format, out float prefixWidth, out float activeWidth);
+				if (size.Width > bounds.Width || size.Height > bounds.Height)
+					return false;
+
+				Brush brush = BrushRegistry.GetBrush(Color);
+				PointF position = bounds.Location;
+				Graphics.DrawString(tipText.Substring(0, beg_bold), tipFont, brush, position, format);
+				position.X += prefixWidth;
+				Graphics.DrawString(tipText.Substring(beg_bold, len_bold), boldFont, brush, position, format);
+				position.X = bounds.X + (prefixWidth + activeWidth);
+				Graphics.DrawString(tipText.Substring(beg_bold + len_bold), tipFont, brush, position, format);
+				return true;
+			}
+		}
+
+		private StringFormat CreateSingleLineFormat()
+		{
+			var format = (StringFormat)GetInternalStringFormat().Clone();
+			format.FormatFlags |= StringFormatFlags.NoWrap;
+			return format;
+		}
+
+		private SizeF MeasureHighlightedText(Font boldFont, StringFormat format,
+			out float prefixWidth, out float activeWidth)
+		{
+			SizeF prefix = Graphics.MeasureString(tipText.Substring(0, beg_bold), tipFont, PointF.Empty, format);
+			SizeF active = Graphics.MeasureString(tipText.Substring(beg_bold, len_bold), boldFont, PointF.Empty, format);
+			SizeF suffix = Graphics.MeasureString(tipText.Substring(beg_bold + len_bold), tipFont, PointF.Empty, format);
+			prefixWidth = prefix.Width;
+			activeWidth = active.Width;
+			return new SizeF(prefix.Width + active.Width + suffix.Width,
+				Math.Max(prefix.Height, Math.Max(active.Height, suffix.Height)));
 		}
 		
 		public StringFormat GetInternalStringFormat()
@@ -247,53 +219,26 @@ namespace ICSharpCode.TextEditor.Util
 			return tipHdrFormat;
 		}
 		
-		private void SetRequiredSizeInternal(SizeF drawRectangle)
-		{
-			if (len_bold <= 0)
-			{
-				SetRequiredSize(drawRectangle);
-				return;
-			}
-			Font fnt = new Font(tipFont, FontStyle.Bold);
-			SizeF sz1 = Graphics.MeasureString(tipText.Substring(0,beg_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-			SizeF sz2 = Graphics.MeasureString(tipText.Substring(beg_bold,len_bold),fnt, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-			SizeF sz2_simp = Graphics.MeasureString(tipText.Substring(beg_bold,len_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-			if (sz1.Width + sz2.Width >drawRectangle.Width/*-sz2_simp.Width*/)
-			{
-				if (drawRectangle.Height <= sz1.Height)
-				{
-					drawRectangle.Width = drawRectangle.Width + sz1.Width+sz2.Width-drawRectangle.Width;
-				}
-			}
-			else
-			{
-				//x_coord += sz1.Width;
-			}
-			SizeF sz3 = Graphics.MeasureString(tipText.Substring(beg_bold+len_bold),tipFont, new SizeF(drawRectangle.Width,drawRectangle.Height),GetInternalStringFormat());
-			if (sz1.Width + sz2.Width + sz3.Width > drawRectangle.Width/*-sz2_simp.Width*/)
-			{
-				if (drawRectangle.Height <= sz1.Height)
-				{
-					drawRectangle.Width = drawRectangle.Width + sz1.Width+sz2.Width+sz3.Width-drawRectangle.Width;
-				}
-			}
-			SetRequiredSize(drawRectangle);
-		}
-		
 		protected override void OnMaximumSizeChanged()
 		{
 			base.OnMaximumSizeChanged();
 			
 			if (IsTextVisible()) {
-				SizeF tmp = Graphics.MeasureString
-					("a", new Font(tipFont, FontStyle.Bold), MaximumSize,
-					 GetInternalStringFormat());
-				SizeF tipSize; 
-				if (this.len_bold > 0 /*|| need_tab*/) 
-				tipSize = Graphics.MeasureString
-					(tipText, tipFont, MaximumSize,
-					 GetInternalStringFormat());
-				else
+				if (len_bold > 0)
+				{
+					using (var boldFont = new Font(tipFont, FontStyle.Bold))
+					using (var format = CreateSingleLineFormat())
+					{
+						SizeF size = MeasureHighlightedText(boldFont, format, out _, out _);
+						if (size.Width <= MaximumSize.Width && size.Height <= MaximumSize.Height)
+						{
+							SetRequiredSize(size);
+							return;
+						}
+					}
+				}
+
+				SizeF tipSize;
 				if (need_tab)
 				{
 					tipSize = Graphics.MeasureString
@@ -314,24 +259,7 @@ namespace ICSharpCode.TextEditor.Util
 				tipSize = Graphics.MeasureString
 					(tipText, tipFont, MaximumSize,
 					 GetInternalStringFormat());
-				/*if (!(this is CountTipText) && !is_doc)
-				{
-					float max = MaximumSize.Width;
-				
-					while (tipSize.Height > tmp.Height+3 && max < this.GlobalMaxX-100)
-					{
-						max += 20;
-						tipSize = Graphics.MeasureString(tipText, new Font(tipFont, FontStyle.Bold), new SizeF(max,tipSize.Height),
-					 	GetInternalStringFormat());
-					}
-					//if (max < this.GlobalMaxX-10)
-					{
-						LeftOffset = Convert.ToInt32(max - MaximumSize.Width);
-						MaximumSize = new SizeF(max,tipSize.Height);
-					}
-				}*/
-				//SetRequiredSize(tipSize);
-				SetRequiredSizeInternal(tipSize);
+				SetRequiredSize(tipSize);
 			} else {
 				SetRequiredSize(SizeF.Empty);
 			}

@@ -23,7 +23,14 @@ internal static class DescriptionWindowTests
             int forms = Application.OpenForms.Count;
             int hidden = 0;
             description.VisibleChanged += new EventHandler((sender, args) => { if (!description.Visible) hidden++; });
-            description.Location = owner.PointToScreen(new Point(40, 80));
+            Point anchor = owner.PointToScreen(new Point(40, 80));
+            description.Location = anchor;
+            MethodInfo getPosition = description.GetType().GetMethod("GetToolTipPosition", BindingFlags.Instance | BindingFlags.NonPublic);
+            var position = (Point)getPosition.Invoke(description, null);
+            Point screenPosition = Environment.OSVersion.Platform == PlatformID.Win32NT
+                ? position + new Size(owner.Location)
+                : owner.PointToScreen(position);
+            check(screenPosition == anchor, "native tooltip coordinates preserve the screen anchor");
             text.SetValue(description, "function Test: integer;\nHover documentation.", null);
             pump(); pump();
             check(description.Visible && description.ClientSize.Width > 0 && description.ClientSize.Height > 0 &&
