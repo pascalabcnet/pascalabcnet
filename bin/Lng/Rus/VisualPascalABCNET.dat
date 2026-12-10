@@ -483,6 +483,7 @@ OPERATOR_{0}_NOT_IN_TYPE=Оператор '{0}' неприменим к данн
 WRONG_NUMBER_ARGUMENTS_IN_{0}=Неправильное число параметров в вызове '{0}'
 WRONG_TYPE_OF_ARGUMENT_IN_{0}=Недопустимый тип аргумента в вызове '{0}'
 UNKNOWN_NAME_{0}=Неизвестное имя '{0}'
+OBJECT_METHOD_CALL_IN_WATCH=Вызов методов не поддерживается
 WRONG_TYPE_IN_INDEXER=Неправильный тип выражения в индексаторе
 WRONG_INDEXERS_NUMBER=Неверное число индексаторов
 NO_INDEXER_PROPERTY=Выражение не имеет индексного свойства
