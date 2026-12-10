@@ -4,7 +4,7 @@ unit ABCButtons;
 
 interface
 
-uses GraphABC, ABCObjects, Events, GraphABCHelper;
+uses GraphABC, ABCObjects, GraphABCHelper;
 
 type
   ButtonABC = class(UIElementABC)
