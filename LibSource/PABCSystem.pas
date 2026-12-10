@@ -11853,6 +11853,34 @@ begin
     Result *= f(x);
 end;
 
+/// Возвращает True, если все элементы последовательности равны True.
+/// Для пустой последовательности возвращает True.
+function AllTrue(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.All(x -> x);
+end;
+
+/// Возвращает True, если все элементы последовательности равны False.
+/// Для пустой последовательности возвращает True.
+function AllFalse(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.All(x -> not x);
+end;
+
+/// Возвращает True, если хотя бы один элемент последовательности равен True.
+/// Для пустой последовательности возвращает False.
+function AnyTrue(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.Any(x -> x);
+end;
+
+/// Возвращает True, если хотя бы один элемент последовательности равен False.
+/// Для пустой последовательности возвращает False.
+function AnyFalse(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.Any(x -> not x);
+end;
+
 /// Возвращает последовательность частичных сумм элементов последовательности
 function PartialSum(Self: sequence of integer): sequence of integer; extensionmethod;
 begin
