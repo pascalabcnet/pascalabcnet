@@ -33,9 +33,14 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 		
 		public void ShowInsightWindow()
 		{
+			ShowInsightWindow(false);
+		}
+
+		internal void ShowInsightWindow(bool preserveTextAreaFocus)
+		{
 			if (!Visible) {
 				if (insightDataProviderStack.Count > 0) {
-					ShowCompletionWindow();
+					ShowCompletionWindow(preserveTextAreaFocus);
 				}
 			} else {
 				Refresh();
@@ -74,43 +79,35 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 		
 		private Point lastCursorScreenPosition;
 		
-		internal Point GetCusorCoord()
+		internal Point CaretScreenAnchor
 		{
-			TextLocation caretPos  = control.ActiveTextAreaControl.Caret.Position;
-			//lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
-			int y = (int)((1 + caretPos.Y) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight) 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y - 1 
-				+ control.ActiveTextAreaControl.TextArea.TextView.DrawingPosition.Y;
-			
-			int xpos = control.ActiveTextAreaControl.TextArea.TextView.GetDrawingXPos(caretPos.Y, caretPos.X);
-			int ypos = (control.ActiveTextAreaControl.Document.GetVisibleLine(caretPos.Y) + 1) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y;
-			int rulerHeight = control.TextEditorProperties.ShowHorizontalRuler ? control.ActiveTextAreaControl.TextArea.TextView.FontHeight : 0;
-			
-			Point p = control.ActiveTextAreaControl.PointToScreen(new Point(xpos, ypos + rulerHeight));
-			return p;
+			get
+			{
+				var area = control.ActiveTextAreaControl.TextArea;
+				return area.PointToScreen(area.Caret.ScreenPosition);
+			}
+		}
+
+		protected override void SetLocation()
+		{
+			Point anchor = CaretScreenAnchor;
+			Rectangle screen = Screen.GetWorkingArea(anchor);
+			int lineHeight = control.ActiveTextAreaControl.TextArea.TextView.FontHeight;
+			var below = new Point(anchor.X, anchor.Y + lineHeight);
+			var size = new Size(Math.Max(1, Math.Min(drawingSize.Width, screen.Width)),
+			                    Math.Max(1, Math.Min(drawingSize.Height, screen.Height)));
+			Bounds = TipPainter.GetTipBounds(below, anchor.Y, size, screen);
 		}
 		
 		protected override void CaretOffsetChanged(object sender, EventArgs e)
 		{
-			// move the window under the caret (don't change the x position)
-			TextLocation caretPos  = control.ActiveTextAreaControl.Caret.Position;
-			//lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
-			int y = (int)((1 + caretPos.Y) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight) 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y - 1 
-				+ control.ActiveTextAreaControl.TextArea.TextView.DrawingPosition.Y;
-			
-			int xpos = control.ActiveTextAreaControl.TextArea.TextView.GetDrawingXPos(caretPos.Y, caretPos.X);
-			int ypos = (control.ActiveTextAreaControl.Document.GetVisibleLine(caretPos.Y) + 1) * control.ActiveTextAreaControl.TextArea.TextView.FontHeight 
-				- control.ActiveTextAreaControl.TextArea.VirtualTop.Y;
-			int rulerHeight = control.TextEditorProperties.ShowHorizontalRuler ? control.ActiveTextAreaControl.TextArea.TextView.FontHeight : 0;
-			
-			Point p = control.ActiveTextAreaControl.PointToScreen(new Point(xpos, ypos + rulerHeight));
-			if (p.Y != Location.Y) {
-				Location = p;
-			}
+			var area = control.ActiveTextAreaControl.TextArea;
+			Point caretPosition = area.Caret.ScreenPosition;
+			if (caretPosition.Y != lastCursorScreenPosition.Y ||
+			    Screen.GetWorkingArea(area.PointToScreen(caretPosition)) != Screen.GetWorkingArea(area.PointToScreen(lastCursorScreenPosition)))
+				SetLocation();
 			fixerrorTextAreaInvalidate();
-			lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
+			lastCursorScreenPosition = caretPosition;
 			while (DataProvider != null && DataProvider.CaretOffsetChanged()) {
 				CloseCurrentDataProvider();
 			}
@@ -183,7 +180,11 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
                 if (start < 0 || length < 0 || start > label.Length || length > label.Length - start) start = length = 0;
                 drawingSize = TipPainterTools.GetDrawingSizeDrawHelpTip(this, pe.Graphics, Font,
                     methodCountMessage, label, documentation, start, length, external.CurrentParameter, true);
-                if (drawingSize != Size) SetLocation();
+                if (drawingSize != ClientSize)
+                {
+                    SetLocation();
+                    Invalidate();
+                }
                 else TipPainterTools.DrawHelpTip(this, pe.Graphics, Font, methodCountMessage,
                     label, documentation, start, length, external.CurrentParameter, true);
                 lastCursorScreenPosition = control.ActiveTextAreaControl.TextArea.Caret.ScreenPosition;
@@ -196,8 +197,9 @@ namespace ICSharpCode.TextEditor.Gui.InsightWindow
 			                                                                           Font,
 			                                                                           methodCountMessage,
 			                                                                           description,num_param, paramsCount, true);
-			if (drawingSize != Size) {
+			if (drawingSize != ClientSize) {
 				SetLocation();
+				Invalidate();
 			} else {
 				TipPainterTools.DrawHelpTipFromCombinedDescription(this, pe.Graphics, Font, methodCountMessage, description, num_param, paramsCount, true);
 			}

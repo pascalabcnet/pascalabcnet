@@ -11,6 +11,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 	{
 		internal const int CompletionGap = 2;
 		internal Form CompletionWindow { get; set; }
+		internal Point? HoverAnchor { get; set; }
 		
 		public DeclarationWindow(Form parent):base(parent)
 		{
