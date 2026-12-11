@@ -15,7 +15,7 @@ internal static class RevisionClass
 	public const string Major = "4";
 	public const string Minor = "2";
 	public const string Build = "0";
-	public const string Revision = "3984";
+	public const string Revision = "3990";
 
         public const string MainVersion = Major + "." + Minor;
 	public const string FullVersion = Major + "." + Minor + "." + Build + "." + Revision;
