@@ -41,7 +41,7 @@ Section $(DESC_Samples) Samples
   ;CreateDirectory "$0\PABCWork.NET"
   SetOutPath "$PABCWorkNETPath\Samples"
   RMDir /r "$PABCWorkNETPath\Samples"
-  File /r "Samples\Pas\*" 
+  File /r /x ".svn" "..\InstallerSamples\*"
   CreateShortCut "$SMPROGRAMS\PascalABC.NET\Samples.lnk" "$PABCWorkNETPath\Samples"
   
 SectionEnd
