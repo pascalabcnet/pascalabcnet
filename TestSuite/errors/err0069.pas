@@ -1,6 +1,7 @@
-  	 uses System;
+﻿//!Использование типа Void в данном контексте недопустимо
+uses System;
 
-type TClass = class<T>
+type TClass<T> = class
 end;
 
 var t : TClass<void>;
