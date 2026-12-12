@@ -3,10 +3,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Xml;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CodeCompletionTools
 {
@@ -59,6 +61,29 @@ namespace CodeCompletionTools
             return xml_loc;
         }
 
+        private static string FormatDocumentationReference(string reference)
+        {
+            if (reference.Length < 2 || reference[1] != ':')
+                return reference;
+
+            string displayName = reference.Substring(2);
+            if (reference[0] == 'T')
+            {
+                displayName = Regex.Replace(displayName, @"(?:\w+\.)+(\w+)", "$1");
+                displayName = Regex.Replace(displayName, @"(?<=\w)`([0-9]+)", match =>
+                {
+                    if (!ushort.TryParse(match.Groups[1].Value, out var arity) || arity == 0)
+                        return "";
+                    if (arity == 1)
+                        return "<T>";
+                    return "<" + string.Join(", ", Enumerable.Range(1, arity).Select(index => "T" + index)) + ">";
+                });
+            }
+            else
+                displayName = Regex.Replace(displayName, @"[`]+[0-9]+", "");
+            return displayName.Replace('{', '<').Replace('}', '>');
+        }
+
         public static string GetNormalHint(string s)
         {
             StringBuilder sb = new StringBuilder();
@@ -106,11 +131,10 @@ namespace CodeCompletionTools
                                 }
                                 else if (stmp.StartsWith("see cref=\""))
                                 {
-                                    int start_ind = "see cref=\"".Length + 2;
-                                    if (stmp[start_ind - 1] != ':')
-                                        start_ind -= 2;
+                                    int start_ind = "see cref=\"".Length;
                                     int ind = stmp.IndexOf('"', start_ind);
-                                    sb.Append(stmp.Substring(start_ind, ind - start_ind));
+                                    if (ind >= 0)
+                                        sb.Append(FormatDocumentationReference(stmp.Substring(start_ind, ind - start_ind)));
                                     tmp.Remove(0, tmp.Length);
                                 }
                                 /*else if (stmp.StartsWith("exception cref=\""))

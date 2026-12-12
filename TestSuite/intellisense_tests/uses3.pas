@@ -1,5 +1,5 @@
 ﻿uses Version, System;
 
 begin
-  var b := Version{@sealed class System.Version@}.Build;
+  var b := Version{@sealed class Version@}.Build;
 end.

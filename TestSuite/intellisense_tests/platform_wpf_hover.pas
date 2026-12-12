@@ -1,5 +1,7 @@
 {$platform WPF}
 
+{$reference System.Drawing.dll}
+
 uses System.Windows.Media;
 
 begin

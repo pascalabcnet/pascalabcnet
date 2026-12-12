@@ -5,5 +5,5 @@
   end;
 
 begin
-  T.A{@static procedure T.A();@};
+  T.A{@static procedure T.A;@};
 end.

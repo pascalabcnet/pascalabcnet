@@ -8,5 +8,5 @@
 
 begin
   TClass{@static class TClass@}.Test();
-  System.Math{@static class System.Math@}.Sin(2);
+  System.Math{@static class Math@}.Sin(2);
 end.

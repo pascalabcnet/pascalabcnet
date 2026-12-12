@@ -79,7 +79,7 @@ begin
   Include(b1,4); assert(b1=[0..4]);
   Exclude(b1,4); assert(b1=[0..3]);
   assert(2 in b1);
-  Nested{@procedure Nested();@};
+  Nested{@procedure Nested;@};
 end;
 
 var b1 : set of byte := [-1..3];

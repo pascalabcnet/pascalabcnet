@@ -2651,7 +2651,7 @@ namespace CodeCompletion
             var display = SubstituteCompletionSignature(this, inferred);
             var remainingParameters = template_parameters.Where(name => !inferred.ContainsKey(name)).ToList();
             display.template_parameters = remainingParameters.Count > 0 ? remainingParameters : null;
-            string description = formatter.GetDescriptionForProcedure(display);
+            string description = formatter.GetDescriptionForProcedure(display, spaceLambdaArrows: true);
             int docsStart = original.description?.IndexOf('\n') ?? -1;
             string docs = docsStart >= 0 ? original.description.Substring(docsStart + 1) : null;
             // Deferred XML documentation is attached to the original symbol.
@@ -2659,7 +2659,11 @@ namespace CodeCompletion
             var compiled = this as CompiledMethodScope;
             if (string.IsNullOrWhiteSpace(docs) && compiled != null)
                 docs = AssemblyDocCache.GetDocumentation(compiled.mi);
-            var completion = new SymInfo(original) { description = description };
+            var completion = new SymInfo(original)
+            {
+                addit_name = formatter.GetShortName(display),
+                description = description
+            };
             if (!string.IsNullOrWhiteSpace(docs))
             {
                 completion.description += "\n" + docs;

@@ -1,3 +1,5 @@
+{$reference System.Drawing.dll}
+
 uses GraphWPF;
 
 begin

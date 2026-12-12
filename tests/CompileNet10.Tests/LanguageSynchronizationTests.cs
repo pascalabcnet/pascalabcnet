@@ -327,6 +327,36 @@ internal static partial class Program
                 (bool)ObjectValue(extensionMethod["data"])["isExtensionMethod"],
                 "real LSP distinguishes matrix ToString from Col extension using explicit metadata");
             await client.NotifyAsync("textDocument/didClose", new { textDocument = new { uri = matrixUri } }).ConfigureAwait(false);
+            string sequenceUri = new Uri(Path.Combine(unique, "SequenceSignatures.pas")).AbsoluteUri;
+            const string sequenceSource = "begin var s: sequence of integer := Arr(1, 2); s.ToArray; end.";
+            await client.NotifyAsync("textDocument/didOpen", new
+            {
+                textDocument = new { uri = sequenceUri, languageId = "pascal", version = 1, text = sequenceSource }
+            }).ConfigureAwait(false);
+            var sequenceResult = ObjectValue(await client.RequestAsync("textDocument/completion", new
+            {
+                textDocument = new { uri = sequenceUri },
+                position = new { line = 0, character = sequenceSource.IndexOf("s.ToArray", StringComparison.Ordinal) + 2 }
+            }).ConfigureAwait(false));
+            var sequenceItems = ArrayValue(sequenceResult["items"]).Select(ObjectValue).ToArray();
+            Check(sequenceItems.Any(item => (string)item["label"] == "ToArray" &&
+                item.TryGetValue("detail", out var detail) &&
+                (string)detail == "(расширение sequence of integer) function ToArray: array of integer;") &&
+                !sequenceItems.Any(item => (string)item["label"] == "ToArray<>"),
+                "ToArray hides the inferred type parameter in both the list and the signature");
+            Check(sequenceItems.Any(item => (string)item["label"] == "Where" &&
+                item.TryGetValue("detail", out var detail) &&
+                (string)detail == "(расширение sequence of integer) function Where(predicate: integer -> boolean): sequence of integer;") &&
+                !sequenceItems.Any(item => (string)item["label"] == "Where<>"),
+                "Where hides the inferred type parameter and substitutes it into the predicate");
+            Check(sequenceItems.Any(item => (string)item["label"] == "Select<>" &&
+                item.TryGetValue("detail", out var detail) &&
+                (string)detail == "(расширение sequence of integer) function Select<TResult>(selector: integer -> TResult): sequence of TResult;"),
+                "Select retains the type parameter for the selector result");
+            Check(sequenceItems.Any(item => item.TryGetValue("detail", out var detail) &&
+                (string)detail == "function IEnumerable<integer>.GetEnumerator: IEnumerator<integer>;"),
+                "GetEnumerator identifies its interface and omits empty parentheses and CLR virtual flags");
+            await client.NotifyAsync("textDocument/didClose", new { textDocument = new { uri = sequenceUri } }).ConfigureAwait(false);
             var hover = ObjectValue(await client.RequestAsync("textDocument/hover", new
             {
                 textDocument = new { uri }, position = new { line = 0, character = source.IndexOf("Substring", StringComparison.Ordinal) + 1 }
