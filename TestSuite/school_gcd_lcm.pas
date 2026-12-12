@@ -2,11 +2,13 @@
 
 procedure Check(a, b, expectedGCD, expectedLCM: int64);
 begin
-  assert(НОД(a, b) = expectedGCD);
-  assert(НОК(a, b) = expectedLCM);
+  var gcd := НОД(a, b);
+  var lcm := НОК(a, b);
+  Assert(gcd = expectedGCD, $'НОД({a}, {b}) = {gcd}, ожидалось {expectedGCD}');
+  Assert(lcm = expectedLCM, $'НОК({a}, {b}) = {lcm}, ожидалось {expectedLCM}');
   var (g, l) := НОДНОК(a, b);
-  assert(g = expectedGCD);
-  assert(l = expectedLCM);
+  Assert(g = expectedGCD, $'НОДНОК({a}, {b}) вернула НОД {g}, ожидалось {expectedGCD}');
+  Assert(l = expectedLCM, $'НОДНОК({a}, {b}) вернула НОК {l}, ожидалось {expectedLCM}');
 end;
 
 begin
