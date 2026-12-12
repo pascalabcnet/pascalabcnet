@@ -1908,7 +1908,7 @@ procedure SwapSubstr(var s: string; ss1, ss2: string);
 begin
   if not ((ss1 in s) and (ss2 in s)) then exit;
   var D := Dict((ss1, ss2), (ss2, ss1));
-  s := Regex.Replace(s, $'({ss1}|{ss2})', m -> D[m.Value])
+  s := Regex.Replace(s, $'({Regex.Escape(ss1)}|{Regex.Escape(ss2)})', m -> D[m.Value])
 end;
 
 /// В строке s меняет местами подстроки ss1 и ss2
