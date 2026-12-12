@@ -727,13 +727,13 @@ function GCD(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('GCD: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
   else
   begin
     Result := GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := GCD(Result, a[i])
-  end
+    for var i := 2 to n - 1 do
+      Result := GCD(Result, a[i]);
+  end;
 end;
 
 /// Возвращает НОД массива или перечисленых через запятую значений типа BigInteger
@@ -741,12 +741,12 @@ function GCD(params a: array of BigInteger): BigInteger;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('GCD: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
   else
   begin
     Result := GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := GCD(Result, a[i])
+    for var i := 2 to n - 1 do
+      Result := GCD(Result, a[i]);
   end;
 end;
 
@@ -755,12 +755,13 @@ function LCM(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('LCM: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
+  else if a.Contains(int64(0)) then Result := 0
   else
   begin
-    Result := a[0] * a[1] div GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := Result * a[i] div GCD(Result, a[i])
+    Result := PABCSystem.LCM(a[0], a[1]);
+    for var i := 2 to n - 1 do
+      Result := PABCSystem.LCM(Result, a[i])
   end
 end;
 
@@ -769,12 +770,12 @@ function LCM(params a: array of BigInteger): BigInteger;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('LCM: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
   else
   begin
-    Result := a[0] * a[1] div GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := Result * a[i] div GCD(Result, a[i])
+    Result := PABCSystem.LCM(a[0], a[1]);
+    for var i := 2 to n - 1 do
+      Result := PABCSystem.LCM(Result, a[i])
   end
 end;
 
