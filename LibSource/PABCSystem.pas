@@ -10732,7 +10732,7 @@ begin
     exit;
   if (index < 1) or (index > s.Length) or (count <= 0) then
     exit;
-  if index + count - 1 > s.Length then
+  if count > s.Length - index + 1 then
     count := s.Length - index + 1;
   s := s.Remove(index - 1, count);
 end;
@@ -10749,7 +10749,7 @@ begin
   if (index > s.Length) or (count <= 0) then
     exit('');
 
-  if index + count - 1 > s.Length then
+  if count > s.Length - index + 1 then
     count := s.Length - index + 1;
 
   Result := s.Substring(index - 1, count);
