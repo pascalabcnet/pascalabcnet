@@ -271,7 +271,7 @@ namespace VisualPascalABC
                         return false;
                     var icur = Indent(cur);
                     ta.InsertString("\n" + Spaces(icur + 2));
-                    if (next == null || Indent(next) < icur || Indent(next) == icur && !Regex.IsMatch(next.TrimStart(), @"^end\b", RegexOptions.IgnoreCase))
+                    if (next == null || Indent(next) < icur || Indent(next) == icur && !Regex.IsMatch(next.TrimStart(), @"^end\b(?!\s*\.)", RegexOptions.IgnoreCase))
                     {
                         var tl_beg = new TextLocation(ta.Caret.Column, ta.Caret.Line);
                         int offset = doc.PositionToOffset(tl_beg);
