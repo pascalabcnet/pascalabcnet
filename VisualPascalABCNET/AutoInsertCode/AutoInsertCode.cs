@@ -52,6 +52,95 @@ namespace VisualPascalABC
             return Array.FindIndex(s.ToCharArray(), c => c != ' ');
         }
 
+        private static readonly Regex RoutineHeaderRegex = new Regex(
+            @"^(?:(?:class|static|async|public|private|protected|internal|generic)\s+)*(?:procedure|function|constructor|destructor|operator)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Возвращает true, если строка начинается с end. — завершающего
+        /// end. программы/модуля, а не с обычного закрывающего end блока.
+        /// </summary>
+        private static bool IsProgramEndLine(string line)
+        {
+            if (line == null)
+                return false;
+            var text = line.TrimStart();
+            if (!text.StartsWith("end.", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return text.Length == 4 || !(char.IsLetterOrDigit(text[4]) || text[4] == '_');
+        }
+
+        /// <summary>
+        /// Определяет, открывает ли begin в строке beginLine тело процедуры/функции,
+        /// а не главный блок программы/модуля. Для тела процедуры/функции
+        /// завершающий end. не является закрывающим end этого begin.
+        /// </summary>
+        private bool BeginStartsRoutineBody(int beginLine, int beginIndent)
+        {
+            // begin может стоять в одной строке с заголовком: "procedure Foo; begin"
+            var currentLine = GetLine(beginLine);
+            if (currentLine != null)
+            {
+                var header = currentLine.TrimEnd();
+                if (header.EndsWith("begin", StringComparison.OrdinalIgnoreCase))
+                    header = header.Substring(0, header.Length - "begin".Length);
+                if (RoutineHeaderRegex.IsMatch(header.TrimStart()))
+                    return true;
+            }
+
+            // Поднимаемся по разделу объявлений routine'а (var/const/type/label,
+            // объявления переменных, комментарии) до его заголовка.
+            for (int line = beginLine - 1; line >= 0; line--)
+            {
+                var text = GetLine(line);
+                if (text == null)
+                    return false;
+                var trimmed = text.Trim();
+                if (trimmed.Length == 0)
+                    continue;
+                var lower = trimmed.ToLowerInvariant();
+                if (lower.StartsWith("//") || lower.StartsWith("{") || lower.StartsWith("(*"))
+                    continue; // комментарии и директивы
+                if (lower == "var" || lower == "const" || lower == "type" || lower == "label" || lower == "resourcestring")
+                    continue; // заголовки разделов объявлений
+                if (RoutineHeaderRegex.IsMatch(lower))
+                    return true;
+                if (lower.StartsWith("begin") || lower.StartsWith("end") || lower.StartsWith("until"))
+                {
+                    // Закрытый вложенный блок пропускаем, а end предыдущего
+                    // объявления — это уже граница раздела.
+                    if (Indent(text) > beginIndent)
+                        continue;
+                    return false;
+                }
+                if (lower.StartsWith("implementation") || lower.StartsWith("interface") ||
+                    lower.StartsWith("program") || lower.StartsWith("unit") || lower.StartsWith("library") ||
+                    lower.StartsWith("namespace") || lower.StartsWith("initialization") ||
+                    lower.StartsWith("finalization") || lower.StartsWith("uses"))
+                    return false;
+                // строка раздела объявлений, например "x: integer;" — продолжаем поиск
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Нужно ли автоматически вставить end после открытого в строке begin.
+        /// Если следующая строка уже содержит закрывающий end, вставка не нужна.
+        /// Исключение — завершающий end. программы/модуля: он не закрывает
+        /// begin тела процедуры/функции, поэтому для такого begin нужен end;.
+        /// </summary>
+        private bool ShouldInsertEnd(string next, int icur, int beginLine)
+        {
+            if (next == null || Indent(next) < icur)
+                return true;
+            if (Indent(next) > icur)
+                return false;
+            var trimmed = next.TrimStart();
+            if (!trimmed.ToLowerInvariant().StartsWith("end"))
+                return true;
+            return IsProgramEndLine(trimmed) && BeginStartsRoutineBody(beginLine, icur);
+        }
+
         int CurrentOffset()
         {
             var editor = VisualPascalABCProgram.MainForm.CurrentCodeFileDocument.TextEditor;
@@ -114,6 +203,7 @@ namespace VisualPascalABC
                         return false;
                     // анализ предыдущей
                     var icur = Indent(cur);
+                    var beginLine = ta.Caret.Line;
                     if (cur.Trim().ToLower() == "begin" && (next == null || Indent(next) < icur || Indent(next) == icur && !next.TrimStart().ToLower().StartsWith("end"))) // значит, это единственное слово begin в строке
                     {
                         // Проанализируем предыдущий оператор по первому слову
@@ -137,7 +227,7 @@ namespace VisualPascalABC
                     }
 
                     ta.InsertString("\n" + Spaces(icur + 2));
-                    if (next == null || Indent(next) < icur || Indent(next) == icur && !next.TrimStart().ToLower().StartsWith("end"))
+                    if (ShouldInsertEnd(next, icur, beginLine))
                     {
                         string whole_text = editor.Document.TextContent.Trim();
                         var tl_beg = new TextLocation(ta.Caret.Column, ta.Caret.Line);
@@ -147,7 +237,7 @@ namespace VisualPascalABC
                         int ind = whole_text.IndexOf("##");
                         if (ind != -1 && ind + 2 < whole_text.Length - 1 && (whole_text[ind + 2] == '\r' || whole_text[ind + 2] == '\n' || whole_text[ind + 2] == ' '))
                             is_short = true;
-                        if (!is_short && next == null && (prev == null || !(prev.TrimStart().ToLower().StartsWith("procedure") || prev.TrimStart().ToLower().StartsWith("function"))))
+                        if (!is_short && next == null && (prev == null || !RoutineHeaderRegex.IsMatch(prev.TrimStart())))
                             send += ".";
                         else send += ";";
                         doc.Insert(offset, send);
