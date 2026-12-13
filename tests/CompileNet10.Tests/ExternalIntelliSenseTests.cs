@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -47,6 +48,33 @@ internal static partial class Program
                     "session preserves native completion insertion/cancellation: " + key);
                 session.Hide(IntelliSenseHint.Completion);
                 Check(closed == 1 && !session.ProcessCompletionKey('x'), "closed completion leaves the next editor key unhandled");
+            }
+
+            using (var parent = new Form { ShowInTaskbar = false, Opacity = 0 })
+            using (var document = new EditorDocument { FileName = System.IO.Path.GetFullPath("RangeCompletion.pas") })
+            using (var session = new ExternalIntelliSenseSession(parent))
+            {
+                var events = new WorkbenchDocumentEventSource(() => new List<ICodeFileDocument> { document });
+                using (var sync = new Net10LanguageDocuments(events, () => new FakeLanguageClient(), text => { }))
+                using (var completion = new Net10Completion(parent, events, sync, () => true, session))
+                {
+                    parent.Controls.Add(document.TextEditor);
+                    var editor = document.TextEditor;
+                    var area = editor.ActiveTextAreaControl.TextArea;
+                    const string source = "if s[i] in 'a'.";
+                    editor.Document.TextContent = source;
+                    area.Caret.Position = editor.Document.OffsetToPosition(source.Length);
+                    int closed = 0;
+                    session.Closed += hint => { if (hint == IntelliSenseHint.Completion) closed++; };
+                    parent.Show();
+                    area.Focus();
+                    completion.SetActive(true);
+                    var items = new[] { new Dictionary<string, object> { ["label"] = "CompareTo", ["kind"] = 2 } };
+                    session.ShowCompletion(document, new Net10CompletionProvider(items, session, ""));
+                    area.SimulateKeyPress('.');
+                    Check(editor.Document.TextContent == source + "." && closed == 1,
+                        "second dot types a range and closes completion without inserting CompareTo");
+                }
             }
         }
         finally { singleton.SetValue(null, previous); }
