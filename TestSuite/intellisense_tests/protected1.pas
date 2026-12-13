@@ -2,7 +2,7 @@
 type MyButton = class(System.Windows.Forms.Button)
 constructor;
 begin
-  self.WndProc{@procedure Button.WndProc(var m: Message); virtual;@}();
+  self.WndProc{@procedure System.Windows.Forms.Button.WndProc(var m: Message); virtual;@}();
 end;
 end;
 
