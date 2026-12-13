@@ -727,7 +727,7 @@ function GCD(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('GCD: Аргумент не может быть пустым')
-  else if n = 1 then Result := Abs(a[0])
+  else if n = 1 then Result := System.Math.Abs(a[0])
   else
   begin
     Result := GCD(a[0], a[1]);
@@ -755,7 +755,7 @@ function LCM(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('LCM: Аргумент не может быть пустым')
-  else if n = 1 then Result := Abs(a[0])
+  else if n = 1 then Result := System.Math.Abs(a[0])
   else if a.Contains(int64(0)) then Result := 0
   else
   begin

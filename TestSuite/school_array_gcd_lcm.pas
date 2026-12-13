@@ -9,6 +9,16 @@ begin
   Assert(LCM(big) = expectedLCM, $'LCM BigInteger: {a.JoinToString}');
 end;
 
+procedure CheckOverflow(action: procedure; name: string);
+begin
+  try
+    action();
+  except
+    on System.OverflowException do exit;
+  end;
+  raise new System.Exception($'Expected overflow in {name}');
+end;
+
 begin
   var m := int64.MaxValue;
   Check(Arr(m, int64(2), int64(0)), 1, 0);
@@ -24,10 +34,7 @@ begin
   Assert(LCM(-4, 6, 8) = 24);
   Assert(LCM(Arr(BigInteger(m), BigInteger(2))) = BigInteger(m) * 2);
 
-  try
-    LCM(Arr(m, int64(2)));
-    Assert(false, 'Expected LCM overflow');
-  except
-    on System.OverflowException do begin end;
-  end;
+  CheckOverflow(() -> GCD(Arr(int64.MinValue)), 'GCD');
+  CheckOverflow(() -> LCM(Arr(int64.MinValue)), 'LCM');
+  CheckOverflow(() -> LCM(Arr(m, int64(2))), 'LCM');
 end.
