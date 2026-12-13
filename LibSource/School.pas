@@ -707,6 +707,7 @@ end;
 /// Возвращает НОК пары чисел
 function НОК(a, b: int64): int64;
 begin
+  if (a = 0) or (b = 0) then exit(0);
   var (a1, b1) := (a, b);
   while b <> 0 do
     (a, b) := (b, a mod b);
@@ -716,10 +717,11 @@ end;
 /// Возвращает НОД и НОК пары чисел
 function НОДНОК(a, b: int64): (int64, int64);
 begin
+  if (a = 0) and (b = 0) then exit((0, 0));
   var (a1, b1) := (a, b);
   while b <> 0 do
     (a, b) := (b, a mod b);
-  Result := (a, Abs(a1 div a * b1))
+  Result := (Abs(a), Abs(a1 div a * b1))
 end;
 
 /// Возвращает НОД массива или перечисленых через запятую значений типа int64
