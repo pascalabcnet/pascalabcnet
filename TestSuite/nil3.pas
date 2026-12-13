@@ -1,7 +1,7 @@
 ﻿var i: integer;
-procedure p1<T>;
+procedure p1<T>; where T: record;
 begin
-  var o: T;
+  var o: System.Nullable<T>;
   if o = nil then
     i := 1;
   if o <> nil then
@@ -9,6 +9,6 @@ begin
 end;
 
 begin
-  p1&<byte?>;
+  p1&<byte>;
   assert(i = 1);
 end.
