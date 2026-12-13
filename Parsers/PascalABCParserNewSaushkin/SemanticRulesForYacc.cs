@@ -323,16 +323,22 @@ namespace Languages.Pascal.Frontend.Core
             return nws;
         }
 
+        internal file_position CompletionPrefixEnd { get; set; }
+
         public for_node NewForStmt(bool opt_var, ident identifier, type_definition for_stmt_decl_or_assign, expression expr1, for_cycle_type fc_type, expression expr2, token_info opt_tk_do, statement stmt, expression increment_value, LexLocation loc)
         {
             var nfs = new for_node(identifier, expr1, expr2, stmt, fc_type, increment_value, for_stmt_decl_or_assign, opt_var != false, loc); 
             if (opt_tk_do == null)
             {
                 file_position fp = expr2.source_context.end_position;
-                syntax_tree_node err_stn = stmt;
-                if (err_stn == null)
-                    err_stn = expr2;
-                parserTools.errors.Add(new PABCNETUnexpectedToken(parserTools.currentFileName, StringResources.Get("TKDO"), new SourceContext(fp.line_num, fp.column_num + 1, fp.line_num, fp.column_num + 1, 0, 0), err_stn));
+                // Accept the unfinished header only when the original text ends at its bound.
+                bool unfinishedAtCaret = stmt is empty_statement && CompletionPrefixEnd != null &&
+                    fp.line_num == CompletionPrefixEnd.line_num && fp.column_num == CompletionPrefixEnd.column_num;
+                if (!unfinishedAtCaret)
+                {
+                    syntax_tree_node err_stn = (syntax_tree_node)stmt ?? expr2;
+                    parserTools.errors.Add(new PABCNETUnexpectedToken(parserTools.currentFileName, StringResources.Get("TKDO"), new SourceContext(fp.line_num, fp.column_num + 1, fp.line_num, fp.column_num + 1, 0, 0), err_stn));
+                }
             }
             if (!opt_var && for_stmt_decl_or_assign == null)
                 parserTools.AddWarningFromResource("USING_UNLOCAL_FOR_VARIABLE", identifier.source_context);
