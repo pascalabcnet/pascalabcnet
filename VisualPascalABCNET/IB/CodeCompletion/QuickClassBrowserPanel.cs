@@ -70,11 +70,9 @@ namespace VisualPascalABC
 				classComboBox.Items.Clear();
                 foreach (var symbol in modernSymbols)
                     if (symbol.Kind == "Section")
-                        classComboBox.Items.Add(new ComboBoxItem(symbol,
-                            PascalABCCompiler.StringResources.Get(symbol.Name == "interface" ? "CODE_COMPLETION_INTERFACE" : "CODE_COMPLETION_IMPLEMENTATION"), ModernIcon(symbol)));
+                        classComboBox.Items.Add(new ComboBoxItem(symbol, null, ModernIcon(symbol)));
                 if (classComboBox.Items.Count == 0)
-                    classComboBox.Items.Add(new ComboBoxItem(null,
-                        PascalABCCompiler.StringResources.Get("CODE_COMPLETION_GLOBAL"),
+                    classComboBox.Items.Add(new ComboBoxItem(null, null,
                         CodeCompletionProvider.ImagesProvider.IconNumberUnitNamespace, true, true));
                 foreach (var symbol in modernSymbols)
                 {
@@ -234,25 +232,19 @@ namespace VisualPascalABC
 				return 0;
 			}
 			
-			string cachedString;
-			
 			public override string ToString()
 			{
-				// ambience lookups can be expensive when the return type is
-				// resolved on the fly.
-				// Therefore, we need to cache the generated string because it is used
-				// very often for the sorting.
-				if (cachedString == null)
-					cachedString = ToStringInternal();
-				return cachedString;
+				if (is_global)
+					return PascalABCCompiler.StringResources.Get("CODE_COMPLETION_GLOBAL");
+				if (ModernSymbol?.Kind == "Section")
+					return PascalABCCompiler.StringResources.Get(ModernSymbol.Name == "interface" ? "CODE_COMPLETION_INTERFACE" : "CODE_COMPLETION_IMPLEMENTATION");
+				if (item is IImplementationUnitScope)
+					return PascalABCCompiler.StringResources.Get("CODE_COMPLETION_IMPLEMENTATION");
+				if (item is IInterfaceUnitScope)
+					return PascalABCCompiler.StringResources.Get("CODE_COMPLETION_INTERFACE");
+				return text ?? "";
 			}
-			
-			string ToStringInternal()
-			{
-				if (text == null) return "";
-				return text;
-			}
-			
+
 			#region System.IComparable interface implementation
 			public int CompareTo(object obj)
 			{
@@ -683,14 +675,14 @@ namespace VisualPascalABC
             }
             if ((currentCompilationUnit as InterfaceUnitScope).impl_scope != null)
             {
-                items.Add(new ComboBoxItem(currentCompilationUnit, PascalABCCompiler.StringResources.Get("CODE_COMPLETION_INTERFACE"), CodeCompletionProvider.ImagesProvider.GetPictureNum(currentCompilationUnit.SymbolInfo), true, false));
+                items.Add(new ComboBoxItem(currentCompilationUnit, null, CodeCompletionProvider.ImagesProvider.GetPictureNum(currentCompilationUnit.SymbolInfo), true, false));
                 impl = (currentCompilationUnit as IInterfaceUnitScope).ImplementationUnitScope;
-                items.Add(new ComboBoxItem(impl, PascalABCCompiler.StringResources.Get("CODE_COMPLETION_IMPLEMENTATION"), CodeCompletionProvider.ImagesProvider.GetPictureNum(impl.SymbolInfo), true, false));
+                items.Add(new ComboBoxItem(impl, null, CodeCompletionProvider.ImagesProvider.GetPictureNum(impl.SymbolInfo), true, false));
                 ind = 2;
             }
             else
             {
-                items.Add(new ComboBoxItem(currentCompilationUnit, PascalABCCompiler.StringResources.Get("CODE_COMPLETION_GLOBAL"), CodeCompletionProvider.ImagesProvider.IconNumberUnitNamespace, true, true));
+                items.Add(new ComboBoxItem(currentCompilationUnit, null, CodeCompletionProvider.ImagesProvider.IconNumberUnitNamespace, true, true));
                 ind = 1;
             }
             foreach (IBaseScope ss in currentCompilationUnit.Members)
@@ -820,7 +812,7 @@ namespace VisualPascalABC
                 AddClasses(items);
                 if (items.Count == 0)
                 {
-                    items.Add(new ComboBoxItem(currentCompilationUnit, PascalABCCompiler.StringResources.Get("CODE_COMPLETION_GLOBAL"), CodeCompletionProvider.ImagesProvider.IconNumberUnitNamespace, true, true));
+                    items.Add(new ComboBoxItem(currentCompilationUnit, null, CodeCompletionProvider.ImagesProvider.IconNumberUnitNamespace, true, true));
                     only_global = true;
                 }
                 classComboBox.Invoke(new Invoke_del(Invoke_Clear));

@@ -10,6 +10,7 @@ namespace VisualPascalABCPlugins
         private readonly Form form;
         private readonly ToolStripStatusLabel label;
         private string lastText;
+        private Func<string> formatStatus;
         private bool owned;
         private bool writing;
         private bool disposed;
@@ -123,6 +124,25 @@ namespace VisualPascalABCPlugins
             if (!writing && label.Text != lastText) owned = false;
         }
 
+        public void RefreshLanguage()
+        {
+            if (disposed || form.IsDisposed) return;
+            if (owned && formatStatus != null) UpdateLocalized(formatStatus);
+            if (restorePackages != null)
+            {
+                restorePackages.Text = resource("NUGET_RESTORE_PACKAGES");
+                restorePackages.ToolTipText = resource("NUGET_RESTORE_PACKAGES_HINT");
+            }
+            if (cancel != null) cancel.Text = resource("NUGET_CANCEL");
+            RenderRestore();
+        }
+
+        public void StartLocalized(Func<string> format)
+        {
+            BeginOperation();
+            UpdateLocalized(format);
+        }
+
         public void Start(string text)
         {
             BeginOperation();
@@ -140,6 +160,7 @@ namespace VisualPascalABCPlugins
                 platform.ToolTipText = modern ? ".NET 10" : ".NET Framework 4.7.2";
             }
             Start(readyText);
+            formatStatus = () => resource("STATETEXT_READY");
 #endif
         }
 
@@ -281,21 +302,29 @@ namespace VisualPascalABCPlugins
         public void ShowLanguageStatus(string text)
         {
             if (disposed || form.IsDisposed) return;
-            bool failed = text.StartsWith("LSP: ошибка — ", StringComparison.Ordinal) ||
-                text.StartsWith("LSP: связь потеряна — ", StringComparison.Ordinal);
-            if (failed) Start(text);
+            const string error = "LSP: ошибка — ";
+            const string lost = "LSP: связь потеряна — ";
+            string prefix = text.StartsWith(error, StringComparison.Ordinal) ? error :
+                text.StartsWith(lost, StringComparison.Ordinal) ? lost : null;
+            if (prefix == null) return;
+            string key = prefix == error ? "LSP_ERROR{0}" : "LSP_LOST{0}";
+            StartLocalized(() => resource(key) == key ? text : string.Format(resource(key), text.Substring(prefix.Length)));
         }
 
-        public void Update(string text)
+        public void Update(string text) => UpdateLocalized(() => text);
+
+        public void UpdateLocalized(Func<string> format)
         {
             if (disposed || form.IsDisposed || label == null) return;
             if (form.InvokeRequired)
             {
-                try { form.BeginInvoke(new Action(() => Update(text))); }
+                try { form.BeginInvoke(new Action(() => UpdateLocalized(format))); }
                 catch (InvalidOperationException) { }
                 return;
             }
             if (!owned) return;
+            formatStatus = format;
+            string text = format();
 #if !PABC_LINUX_PLUGIN
             if (text != null && text.StartsWith(".NET 10: ", StringComparison.Ordinal)) text = text.Substring(9);
 #endif

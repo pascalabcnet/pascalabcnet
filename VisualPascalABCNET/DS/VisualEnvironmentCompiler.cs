@@ -39,7 +39,8 @@ namespace VisualPascalABC
         public ConvertTextDelegate ConvertUnitTextProperty { get; set; }
 
         public delegate void SetTextDelegate(string text);
-        private SetTextDelegate SetStateText;
+        public delegate void SetStatusDelegate(string key, params object[] arguments);
+        private SetStatusDelegate SetStateText;
         private SetTextDelegate AddTextToCompilerMessages;
         private bool Compilation = false;
         public VisualPascalABCPlugins.PluginsController PluginsController;
@@ -68,7 +69,7 @@ namespace VisualPascalABC
         Dictionary<string, CodeFileDocumentControl> OpenDocuments;
 
         public VisualEnvironmentCompiler(InvokeDegegate beginInvoke, 
-            SetFlagDelegate setCompilingAndRunButtonsEnabled, SetFlagDelegate setCompilingDebugEnabled, SetTextDelegate setStateText, 
+            SetFlagDelegate setCompilingAndRunButtonsEnabled, SetFlagDelegate setCompilingDebugEnabled, SetStatusDelegate setStateText,
             SetTextDelegate addTextToCompilerMessages, ToolStripMenuItem pluginsMenuItem, 
             ToolStrip pluginsToolStrip, ExecuteSourceLocationActionDelegate ExecuteSLAction, 
             ExecuteVisualEnvironmentCompilerActionDelegate ExecuteVECAction,
@@ -459,48 +460,36 @@ namespace VisualPascalABC
                 AddCompilerTextToCompilerMessages(sender, RusName);
             }
 
-            RusName = null;
             switch (State)
             {
                 case PascalABCCompiler.CompilerState.BeginParsingFile:
                     ParsedFiles.Add(FullFileName);
                     break;
-                case PascalABCCompiler.CompilerState.BeginCompileFile: RusName = VECStringResources.Get("STATETEXT_BEGINCOMPILEFILE{0}"); break;
-                //case PascalABCCompiler.CompilerState.ReadPCUFile: RusName = "Чтение {0}..."; break;
-                case PascalABCCompiler.CompilerState.CodeGeneration: RusName = VECStringResources.Get("STATETEXT_CODEGENERATION{0}"); break;
-                //case PascalABCCompiler.CompilerState.ReadDLL: 
-                //case PascalABCCompiler.CompilerState.ReadPCUFile: RusName = "Чтение {0}..."; break;
+                case PascalABCCompiler.CompilerState.BeginCompileFile: SetStateText("VP_VEC_STATETEXT_BEGINCOMPILEFILE{0}", FileName); break;
+                case PascalABCCompiler.CompilerState.CodeGeneration: SetStateText("VP_VEC_STATETEXT_CODEGENERATION{0}", FileName); break;
                 case PascalABCCompiler.CompilerState.Ready:
                     if (Compiler != null)
                     {
                         List<PascalABCCompiler.Errors.Error> ErrorsList = ErrorsManager.CreateErrorsList(Compiler.ErrorsList);
                         if (ErrorsList.Count > 0)
                         {
-                            RusName = string.Format(VECStringResources.Get("STATETEXT_{0}_ERROS"), ErrorsList.Count);
+                            SetStateText("VP_VEC_STATETEXT_{0}_ERROS", ErrorsList.Count);
                         }
                         else
                             if (Compilation)
                             {
                                 if (Compiler.Warnings.Count > 0)
-                                    RusName = string.Format(VECStringResources.Get("STATETEXT_COMPILATION_SUCCESS_{0}LINES_{1}WARNINGS"), Compiler.LinesCompiled, Compiler.Warnings.Count);
+                                    SetStateText("VP_VEC_STATETEXT_COMPILATION_SUCCESS_{0}LINES_{1}WARNINGS", Compiler.LinesCompiled, Compiler.Warnings.Count);
                                 else
-                                    RusName = string.Format(VECStringResources.Get("STATETEXT_COMPILATION_SUCCESS_{0}LINES"), Compiler.LinesCompiled);
+                                    SetStateText("VP_VEC_STATETEXT_COMPILATION_SUCCESS_{0}LINES", Compiler.LinesCompiled);
                             }
                             else
-                                RusName = VECStringResources.Get("STATETEXT_READY");
+                                SetStateText("VP_VEC_STATETEXT_READY");
                     }
                     else
-                        RusName = VECStringResources.Get("STATETEXT_READY");
+                        SetStateText("VP_VEC_STATETEXT_READY");
                     break;
-                case PascalABCCompiler.CompilerState.Reloading: RusName = VECStringResources.Get("STATETEXT_RELOADING"); break;
-            }
-            if (RusName != null)
-            {
-                if (FileName != null)
-                    RusName = string.Format(RusName, FileName);
-                SetStateText(RusName);
-
-
+                case PascalABCCompiler.CompilerState.Reloading: SetStateText("VP_VEC_STATETEXT_RELOADING"); break;
             }
             if (!Compilation && State == PascalABCCompiler.CompilerState.CompilationStarting)
                 Compilation = true;

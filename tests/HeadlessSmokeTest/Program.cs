@@ -44,10 +44,14 @@ CodeCompletionBootstrap.Initialize("ru");
 Check(
     PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO == "ru",
     "Russian headless bootstrap is active");
+Check(PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") == "расширение",
+    "Russian code completion label is loaded");
 CodeCompletionBootstrap.Initialize("en");
 Check(
     PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO == "en",
     "English headless bootstrap is active");
+Check(PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") == "extension",
+    "Switching to English loads the English code completion label");
 Console.WriteLine("PASS bootstrap for ru and en");
 
 Check(source.Length > 0, "Pascal source text is loaded");

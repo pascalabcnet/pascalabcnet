@@ -58,6 +58,7 @@ namespace VisualPascalABCPlugins
             status = new Net10StatusDisplay(workbench.MainForm,
                 key => PascalABCCompiler.StringResources.Get("VP_VEC_" + key));
 #if !PABC_LINUX_PLUGIN
+            PascalABCCompiler.StringResourcesLanguage.LanguageChanged += status.RefreshLanguage;
             status.SetPackageRestoreRequired(() => platformItem?.Checked == true &&
                 workbench.UserOptions.AllowCodeCompletion && languageDocuments?.NeedsPackageRestore(
                     workbench.ServiceContainer.DocumentService.CurrentCodeFileDocument) == true, RestoreLanguagePackages);
@@ -97,6 +98,9 @@ namespace VisualPascalABCPlugins
                 runner?.Stop();
                 outputSession?.Dispose();
                 client?.Dispose();
+#if !PABC_LINUX_PLUGIN
+                PascalABCCompiler.StringResourcesLanguage.LanguageChanged -= status.RefreshLanguage;
+#endif
                 status.Dispose();
 #if !PABC_LINUX_PLUGIN
                 platformSelection?.Dispose();
@@ -384,18 +388,18 @@ namespace VisualPascalABCPlugins
                 status.ClearRestores("language");
                 string detail = result != null && (result.TryGetValue("message", out var message) || result.TryGetValue("Message", out message))
                     ? message as string : null;
-                status.Start(success ? PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORED") :
+                status.StartLocalized(() => success ? PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORED") :
                     string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORE_FAILED{0}"), detail ?? ""));
             }
             catch (OperationCanceledException)
             {
                 status.ClearRestores("language");
-                status.Start(PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORE_CANCELLED"));
+                status.StartLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORE_CANCELLED"));
             }
             catch (Exception error)
             {
                 status.ClearRestores("language");
-                status.Start(string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORE_FAILED{0}"), error.Message));
+                status.StartLocalized(() => string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_RESTORE_FAILED{0}"), error.Message));
             }
             finally
             {
@@ -555,12 +559,12 @@ namespace VisualPascalABCPlugins
                     {
                         WriteMessage(string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_PUBLISH_SUCCESS{0}"),
                             response.outputFile));
-                        status.Update(PascalABCCompiler.StringResources.Get("VP_VEC_PUBLISH_READY"));
+                        status.UpdateLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_PUBLISH_READY"));
                     }
                     else if (!display.HasResult)
                     {
                         WriteMessage("Готово: " + response.outputFile);
-                        status.Update("Компиляция .NET 10 прошла успешно");
+                        status.UpdateLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_NET10_SUCCESS"));
                     }
                     if (run && !workbench.MainForm.IsDisposed)
                     {
@@ -619,7 +623,7 @@ namespace VisualPascalABCPlugins
                             deletePdb = workbench.UserOptions.DeletePDBAfterExecute;
                             if (exitCode != 0 && !program.WasStopped)
                             {
-                                status.Update("Ошибка выполнения .NET 10");
+                                status.UpdateLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_NET10_RUNTIME_ERROR"));
                                 if (!runtimeExceptionReported)
                                     WriteMessage("Программа .NET 10 завершилась с кодом " + exitCode +
                                         ". Сообщение об исключении не получено.");
@@ -629,18 +633,18 @@ namespace VisualPascalABCPlugins
                 }
                 else
                 {
-                    if (!display.HasResult) status.Update("Ошибка компиляции .NET 10");
+                    if (!display.HasResult) status.UpdateLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_NET10_COMPILE_ERROR"));
                     ShowDiagnostics(response, fileName, run);
                 }
             }
             catch (OperationCanceledException) when (preparationCancellation?.IsCancellationRequested == true)
             {
                 status.ClearRestores("compiler");
-                status.Update(PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_CANCELLED"));
+                status.UpdateLocalized(() => PascalABCCompiler.StringResources.Get("VP_VEC_NUGET_CANCELLED"));
             }
             catch (Exception error)
             {
-                status.Update("Ошибка .NET 10: " + error.Message);
+                status.UpdateLocalized(() => string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_NET10_ERROR{0}"), error.Message));
                 WriteMessage((publish ? "Publish .NET 10: " : run ? "Run .NET 10: " : "Compile .NET 10: ") + error.Message);
             }
             finally
@@ -688,7 +692,7 @@ namespace VisualPascalABCPlugins
                                     packageId = value.fileName, installedCount = value.nuGetInstalledCount,
                                     elapsedMilliseconds = (long)value.elapsedMilliseconds
                                 }, () => preparationCancellation?.Cancel());
-                            display.Handle(value, WriteMessage, status.Update);
+                            display.HandleLocalized(value, WriteMessage, status.UpdateLocalized);
                         }
                         completed.TrySetResult(true);
                     }
