@@ -3753,11 +3753,22 @@ namespace PascalABCCompiler
             return cu;
         }
 
-        private void CalculateLinesCompiled(List<Error> errorList, SyntaxTree.compilation_unit unitSyntaxTree)
+        private void CalculateLinesCompiled(List<Error> errorList, SyntaxTree.compilation_unit unitSyntaxTree, string sourceText)
         {
             if (errorList.Count == 0 && unitSyntaxTree != null && unitSyntaxTree.source_context != null)
             {
-                linesCompiled += (uint)(unitSyntaxTree.source_context.end_position.line_num - unitSyntaxTree.source_context.begin_position.line_num + 1);
+                var start = unitSyntaxTree.source_context.begin_position;
+                var end = unitSyntaxTree.source_context.end_position;
+                if (start != null && end != null && start.line_num > 0 && end.line_num >= start.line_num)
+                {
+                    linesCompiled += (uint)(end.line_num - start.line_num + 1);
+                    return;
+                }
+
+                // An empty short program may have an inverted syntax-tree span.
+                using (var reader = new StringReader(sourceText))
+                    while (reader.ReadLine() != null)
+                        linesCompiled++;
             }
         }
 
@@ -3776,7 +3787,7 @@ namespace PascalABCCompiler
             OnChangeCompilerState(this, CompilerState.EndParsingFile, fileName);
 
             // Вычисляем сколько строк скомпилировали
-            CalculateLinesCompiled(errorList, unitSyntaxTree);
+            CalculateLinesCompiled(errorList, unitSyntaxTree, text);
             
             // 500 - это наибольшая программа для начинающих. БОльшая программа - здоровье кода только по кнопке (чтобы не замедлять)
             if (calculateHealth && language.Name == StringConstants.pascalLanguageName && linesCompiled <= 500)

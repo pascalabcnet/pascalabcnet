@@ -59,6 +59,15 @@ Console.WriteLine("PASS bootstrap for ru and en");
 Check(source.Length > 0, "Pascal source text is loaded");
 Console.WriteLine("PASS Pascal source text loaded");
 
+var lineCountCompiler = new PascalABCCompiler.Compiler();
+foreach (var shortSource in new[] { "##\n//\n//", "##\r\n//\r\n//" })
+{
+    var warnings = new List<CompilerWarning>();
+    var shortProgram = lineCountCompiler.ParseText("ShortProgramLineCount.pas", shortSource, new List<Error>(), warnings);
+    Check(shortProgram is not null && lineCountCompiler.ErrorsList.Count == 0 && lineCountCompiler.LinesCompiled == 3,
+        "empty short program with two comment lines reports three compiled lines");
+}
+
 var controller = new CodeCompletionController();
 var domConverter = controller.Compile(fileName, source);
 Check(domConverter is not null && domConverter.is_compiled, "DomConverter was built");
