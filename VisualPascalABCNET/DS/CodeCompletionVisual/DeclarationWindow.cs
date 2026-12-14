@@ -37,7 +37,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 					description = description.Substring(0, detailsIndex).TrimEnd();
 			}
 			ICSharpCode.TextEditor.Util.TipPainterTools.DrawHelpTipFromCombinedDescription(
-				this, pe.Graphics, Font, null, description, -1, -1, false);
+				this, pe.Graphics, Font, null, description, -1, false);
 		}
 	}
 }

@@ -28,8 +28,38 @@ internal static partial class Program
         }
     };
 
+    private static void CheckLegacySignatureParameterHighlight()
+    {
+        Assembly.Load("PascalABCLanguageInfo").GetType("Languages.Pascal.PascalLanguageRegistration", true)
+            .GetMethod("RegisterPascalLanguage").Invoke(null, null);
+        var controller = Assembly.Load("CodeCompletion").GetType("CodeCompletion.CodeCompletionController", true);
+        var currentLanguage = controller.GetField("currentLanguage", BindingFlags.Static | BindingFlags.NonPublic);
+        object previousLanguage = currentLanguage.GetValue(null);
+        try
+        {
+            controller.GetMethod("SetLanguage").Invoke(null, new object[] { "ListConstructor.pas" });
+            var painter = typeof(PABCNETInsightWindow).Assembly.GetType("ICSharpCode.TextEditor.Util.TipPainterTools", true);
+            var highlight = painter.GetMethod("GetToolipParts", BindingFlags.Static | BindingFlags.NonPublic);
+            foreach (var example in new[]
+            {
+                new { Signature = "constructor List<integer>(capacity: integer);", Parameter = 2, Expected = "" },
+                new { Signature = "constructor List<integer>(collection: IEnumerable<integer>);", Parameter = 2, Expected = "" },
+                new { Signature = "procedure P(a: Dictionary<integer, string>; b: integer);", Parameter = 2, Expected = "b: integer" },
+                new { Signature = "procedure P(params a: array of integer);", Parameter = 2, Expected = "params a: array of integer" }
+            })
+            {
+                object[] args = { example.Signature, example.Parameter, null, null, 0, 0 };
+                highlight.Invoke(null, args);
+                Check(example.Signature.Substring((int)args[4], (int)args[5]).Trim() == example.Expected,
+                    "legacy signature highlights an argument only when the displayed overload accepts it");
+            }
+        }
+        finally { currentLanguage.SetValue(null, previousLanguage); }
+    }
+
     private static void CheckLanguageSignature(string runtime)
     {
+        CheckLegacySignatureParameterHighlight();
         CheckSignatureTypedTrigger();
         if (runtime != null) CheckSignatureTypedTrigger(runtime);
         using (var main = new EditorDocument { FileName = Path.GetFullPath("SignatureMain.pas") })
