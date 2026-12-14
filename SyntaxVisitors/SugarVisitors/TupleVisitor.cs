@@ -102,6 +102,9 @@ namespace SyntaxVisitors.SugarVisitors
             {
                 if (tn.el.expressions.All(ex => ex is const_node) && !tn.el.expressions.Any(ex => ex is nil_const))
                 {
+                    if (optimize_tuple_assign && AssignTuplesDesugarVisitor.FindDependentIndices(asstup.vars).Count != 0)
+                        return;
+
                     var n = asstup.vars.variables.Count();
                     if (n > tn.el.Count)
                         throw new SyntaxVisitorError("TOO_MANY_ELEMENTS_ON_LEFT_SIDE_OF_TUPLE_ASSIGNMENT", asstup.vars.variables[0]);
