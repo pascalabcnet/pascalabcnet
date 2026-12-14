@@ -76,7 +76,7 @@ namespace Languages.Pascal.Frontend.Wrapping
 
 
         private syntax_tree_node Parse(string Text, string fileName, bool buildTreeForFormatter = false, List<string> definesList = null,
-            bool checkPackagePosition = false, Action<int[]> completionSuffix = null)
+            bool checkPackagePosition = false, Action<int[]> completionSuffix = null, file_position completionPrefixEnd = null)
         {
 #if DEBUG
 #if _ERR
@@ -98,13 +98,17 @@ namespace Languages.Pascal.Frontend.Wrapping
             if (checkPackagePosition)
                 parsingScanner = new PackageDirectivePositionScanner(scanner, parserTools);
 #endif
-            GPPGParser parser = new GPPGParser(parsingScanner, parserTools);
+            GPPGParser parser = new GPPGParser(parsingScanner, parserTools)
+            {
+                CompletionPrefixEnd = completionPrefixEnd
+            };
             if (completionSuffix != null)
             {
                 parser.CompletionClosingTokens = new[] { (int)Tokens.tkRoundClose, (int)Tokens.tkSquareClose,
                     (int)Tokens.tkEnd, (int)Tokens.tkPoint, (int)Tokens.tkSemiColon,
 #if PABCNET_MODERN
                     (int)Tokens.tkImplementation,
+                    (int)Tokens.tkThen,
 #endif
                 };
                 parser.CompletionFinalToken = (int)Tokens.tkPoint;
@@ -193,10 +197,35 @@ namespace Languages.Pascal.Frontend.Wrapping
                     case Tokens.tkPoint: completed.Append(". "); break;
                     case Tokens.tkSemiColon: completed.Append("; "); break;
                     case Tokens.tkImplementation: completed.Append("implementation "); break;
+                    case Tokens.tkThen: completed.Append("then "); break;
                 }
             CompilerDirectives.Clear();
             Warnings.Clear();
-            return BuildTreeInNormalMode(fileName, completed.ToString(), false, defines);
+            root = Parse(completed.ToString(), fileName, definesList: defines,
+                checkPackagePosition: true, completionPrefixEnd: GetCompletionPrefixEnd(text));
+            return Errors.Count == 0 ? root : null;
+        }
+
+        private static file_position GetCompletionPrefixEnd(string text)
+        {
+            text = text.TrimEnd();
+            int line = 1;
+            int column = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '\n')
+                {
+                    line++;
+                    column = 0;
+                }
+                else
+                {
+                    column++;
+                    if (char.IsSurrogatePair(text, i))
+                        i++;
+                }
+            }
+            return new file_position(line, column);
         }
 
         protected override syntax_tree_node BuildTreeInFormatterMode(string FileName, string Text)

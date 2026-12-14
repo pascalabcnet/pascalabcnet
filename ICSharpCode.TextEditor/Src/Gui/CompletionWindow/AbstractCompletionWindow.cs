@@ -111,10 +111,17 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		
 		protected void ShowCompletionWindow()
 		{
+			ShowCompletionWindow(false);
+		}
+
+		protected void ShowCompletionWindow(bool preserveTextAreaFocus)
+		{
 			Owner = parentForm;
 			Enabled = true;
 			this.Show();
-			if (!EditorPlatform.IsMonoUnix) control.Focus();
+			if (!EditorPlatform.IsMonoUnix &&
+			    (!preserveTextAreaFocus || !control.ActiveTextAreaControl.TextArea.Focused))
+				control.Focus();
             
 			if (parentForm != null) {
 				parentForm.LocationChanged += new EventHandler(this.ParentFormLocationChanged);

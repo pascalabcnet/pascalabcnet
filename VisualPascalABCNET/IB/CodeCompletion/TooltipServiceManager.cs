@@ -13,7 +13,7 @@ namespace VisualPascalABC
 {
     public class TooltipServiceManager
     {
-        static DeclarationViewWindow dvw;
+        static DeclarationWindow dvw;
         private static object externalOwner;
 
         private static string GetPopupHintText(TextArea textArea, ToolTipRequestEventArgs e)
@@ -104,8 +104,8 @@ namespace VisualPascalABC
                 dvw.HideOnClick = true;
             }
             int ypos = (textArea.Document.GetVisibleLine(position.Y) + 1) * textArea.TextView.FontHeight - textArea.VirtualTop.Y;
-            Point p = textArea.PointToScreen(new Point(mousePosition.X + 3, ypos + 5));
-            dvw.Location = choose_location(p, description);
+            dvw.HoverAnchor = textArea.PointToScreen(mousePosition);
+            dvw.Location = textArea.PointToScreen(new Point(mousePosition.X + 3, ypos + 5));
             dvw.Description = description;
             _hint_hide_d = dvw.Font.Height / 2;
             _mouse_hint_x = mousePosition.X;
@@ -149,17 +149,5 @@ namespace VisualPascalABC
             }
         }
 
-        private static System.Drawing.Point choose_location(System.Drawing.Point p, string desc)
-        {
-            using (Graphics g = Graphics.FromHwnd(dvw.Handle))
-            {
-                Size sz = Size.Ceiling(g.MeasureString(desc, dvw.Font, Screen.PrimaryScreen.WorkingArea.Width));
-                if (p.X + sz.Width > Screen.PrimaryScreen.WorkingArea.Width)
-                {
-                    p.X -= sz.Width - Screen.PrimaryScreen.WorkingArea.Width + p.X;
-                }
-            }
-            return p;
-        }
     }
 }

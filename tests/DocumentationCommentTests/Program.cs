@@ -16,6 +16,12 @@ internal static class Program
         CodeCompletionBootstrap.Initialize("ru");
         CheckTypeAndConstructor(language);
         CheckEnumDocumentation(language);
+        const string genericReference = "<summary>Creates an array from <see cref=\"T:System.Collections.Generic.IEnumerable`1\" />.</summary>";
+        Check(CodeCompletionTools.AssemblyDocCache.GetNormalHint(genericReference) == "Creates an array from IEnumerable<T>.",
+            "XML type references show the generic parameter in Pascal syntax");
+        const string dictionaryReference = "<summary><see cref=\"T:System.Collections.Generic.Dictionary`2\" /></summary>";
+        Check(CodeCompletionTools.AssemblyDocCache.GetNormalHint(dictionaryReference) == "Dictionary<T1, T2>",
+            "XML type references preserve the number of generic parameters");
         foreach (string ending in new[] { "CRLF", "LF", "mixed", "mixed-reverse" })
         foreach (bool period in new[] { false, true })
         {

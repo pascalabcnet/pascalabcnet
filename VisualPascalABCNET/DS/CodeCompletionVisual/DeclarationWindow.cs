@@ -11,6 +11,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 	{
 		internal const int CompletionGap = 2;
 		internal Form CompletionWindow { get; set; }
+		internal Point? HoverAnchor { get; set; }
 		
 		public DeclarationWindow(Form parent):base(parent)
 		{
@@ -36,7 +37,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 					description = description.Substring(0, detailsIndex).TrimEnd();
 			}
 			ICSharpCode.TextEditor.Util.TipPainterTools.DrawHelpTipFromCombinedDescription(
-				this, pe.Graphics, Font, null, description, -1, -1, false);
+				this, pe.Graphics, Font, null, description, -1, false);
 		}
 	}
 }

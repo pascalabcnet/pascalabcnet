@@ -1203,11 +1203,15 @@ namespace PascalABCCompiler.TreeConverter
                 throw new CompilerInternalError("Invalid operator name");
             }
 #endif
+            // В обратном порядке тип литерала не меняем, но проверяем параметр T так же.
+            if (left is null_const_node && right.type.is_generic_parameter && !type_table.is_with_nil_allowed(right.type))
+                AddError(left.location ?? loc, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
+
             // Видимо, это сделано для присваивания, т.к. несимметрично. Но странно - f = nil должно возвращать boolean !
             if (right.semantic_node_type == semantic_node_type.null_const_node)
             {
             	if ( !type_table.is_with_nil_allowed(left.type) && !left.type.IsPointer)
-                    AddError(right.location, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
+                    AddError(right.location ?? loc, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
                 if (right.conversion_type == null)
                     right = null_const_node.get_const_node_with_type(left.type, (null_const_node)right);
             }

@@ -17,7 +17,7 @@ uses
    ABCDatabases, PT4Databases, BlockFileOfT, Controls,
    OpenCLABC, OpenCL,
    OpenGLABC, OpenGL,
-   BBCMicroBit, School, SF, TwoPanelsWindow, NUnitABC, PlotWPF, XLSX, LightPT, Tasks, Мозаика,
+   BBCMicroBit, School, SF, TwoPanelsWindow, NUnitABC, PlotWPF, XLSX, ODS, LightPT, Tasks, Мозаика,
    TasksArr, TasksMatr, TasksStr, Tasks1Begin, Tasks1BoolIfCase, Tasks1Loops, Tasks1Arr,
    WPF,
    DataFrameABC, DataFrameABCCore, LinearAlgebraML, PreprocessorABC,

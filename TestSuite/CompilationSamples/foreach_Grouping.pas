@@ -1,17 +1,17 @@
 type 
-  Ученик = record
-    Имя: string;
-    Класс: integer;
+  РЈС‡РµРЅРёРє = record
+    РРјСЏ: string;
+    РљР»Р°СЃСЃ: integer;
   end;
 
 begin
-  var p: Ученик;
-  p.Имя := 'dfh';
-  var pupils: array of Ученик := Arr(p,p,p);
-  var question := pupils.GroupBy(p->p.Класс);
+  var p: РЈС‡РµРЅРёРє;
+  p.РРјСЏ := 'dfh';
+  var pupils: array of РЈС‡РµРЅРёРє := Arr(p,p,p);
+  var question := pupils.GroupBy(p->p.РљР»Р°СЃСЃ);
   foreach var group in question do
   begin
-    foreach var pp: Ученик in group do
+    foreach var pp: РЈС‡РµРЅРёРє in group do
       Println(pp);
   end;
 end.

@@ -10732,7 +10732,7 @@ begin
     exit;
   if (index < 1) or (index > s.Length) or (count <= 0) then
     exit;
-  if index + count - 1 > s.Length then
+  if count > s.Length - index + 1 then
     count := s.Length - index + 1;
   s := s.Remove(index - 1, count);
 end;
@@ -10749,7 +10749,7 @@ begin
   if (index > s.Length) or (count <= 0) then
     exit('');
 
-  if index + count - 1 > s.Length then
+  if count > s.Length - index + 1 then
     count := s.Length - index + 1;
 
   Result := s.Substring(index - 1, count);
@@ -11851,6 +11851,34 @@ begin
   Result := 1;
   foreach var x in Self do
     Result *= f(x);
+end;
+
+/// Возвращает True, если все элементы последовательности равны True.
+/// Для пустой последовательности возвращает True.
+function AllTrue(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.All(x -> x);
+end;
+
+/// Возвращает True, если все элементы последовательности равны False.
+/// Для пустой последовательности возвращает True.
+function AllFalse(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.All(x -> not x);
+end;
+
+/// Возвращает True, если хотя бы один элемент последовательности равен True.
+/// Для пустой последовательности возвращает False.
+function AnyTrue(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.Any(x -> x);
+end;
+
+/// Возвращает True, если хотя бы один элемент последовательности равен False.
+/// Для пустой последовательности возвращает False.
+function AnyFalse(Self: sequence of boolean): boolean; extensionmethod;
+begin
+  Result := Self.Any(x -> not x);
 end;
 
 /// Возвращает последовательность частичных сумм элементов последовательности

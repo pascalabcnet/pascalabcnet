@@ -174,6 +174,7 @@
     File ..\bin\Lib\NUnitABC.pcu
     File ..\bin\Lib\PlotWPF.pcu
     File ..\bin\Lib\XLSX.pcu
+    File ..\bin\Lib\ODS.pcu
     File ..\bin\Lib\Мозаика.pcu
     File ..\bin\Lib\TasksArr.pcu
     File ..\bin\Lib\TasksMatr.pcu
@@ -282,6 +283,7 @@
     ${AddFile} "NUnitABC.pcu"
     ${AddFile} "PlotWPF.pcu"
     ${AddFile} "XLSX.pcu"
+    ${AddFile} "ODS.pcu"
     ${AddFile} "Мозаика.pcu"
     ${AddFile} "TasksArr.pcu"
     ${AddFile} "TasksMatr.pcu"
@@ -436,6 +438,7 @@
     File ..\LibSource\NUnitABC.pas
     File ..\LibSource\PlotWPF.pas
     File ..\LibSource\XLSX.pas
+    File ..\LibSource\ODS.pas
     File ..\LibSource\Мозаика.pas
     File ..\LibSource\WPF.pas
     File ..\LibSource\DataFrameABC.pas
@@ -531,6 +534,7 @@
     ${AddFile} "NUnitABC.pas"
     ${AddFile} "PlotWPF.pas"
     ${AddFile} "XLSX.pas"
+    ${AddFile} "ODS.pas"
     ${AddFile} "Мозаика.pas"
     ${AddFile} "WPF.pas"
     ${AddFile} "DataFrameABC.pas"

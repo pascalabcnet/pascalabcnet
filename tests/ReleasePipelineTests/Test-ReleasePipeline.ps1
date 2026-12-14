@@ -63,11 +63,6 @@ foreach ($file in @('assert-net10-runtime.ps1', 'export-net10-runtime.ps1',
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\RebuildStandartModulesNet10.pas') ('uses PABCSystem, PABCExtensions, __RedirectIOMode, ' + ($taskModules -join ', ') + '; begin end.')
 Write-Fixture (Join-Path $fixture 'InstallerSamples\sample.pas') 'begin end.'
 Write-Fixture (Join-Path $fixture 'ConsoleDistribution\README.txt') 'fixture'
-$sampleTool = Join-Path $fixture 'ReleaseGenerators\Samples\GetSamples.exe'
-New-Item -ItemType Directory -Path (Split-Path -Parent $sampleTool) -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $repositoryRoot 'ReleaseGenerators\Samples\GetSamples.exe') -Destination $sampleTool
-& $sampleTool '..\..\InstallerSamples' 'Pas'
-Check ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath (Join-Path $fixture 'ReleaseGenerators\Samples\Pas\sample.pas'))) 'historical GetSamples receives executable-relative paths'
 $runtime = Join-Path $fixture 'bin-net10'
 $files = @()
 $paths = @('Compiler.dll', 'TreeConverter.dll', 'NETGenerator.dll', 'CodeCompletion.dll', 'PascalABCNet.LanguageServer.PluginApi.dll',
@@ -251,7 +246,7 @@ try {
 }
 finally { Pop-Location }
 $previousStep = -1
-foreach ($name in @('Prepare installer samples', 'Prepare version once', 'Build legacy IDE and compiler once',
+foreach ($name in @('Prepare version once', 'Build legacy IDE and compiler once',
     'Bootstrap legacy modules before PABCRtl', 'Build, sign and register legacy PABCRtl',
     'Prepare final legacy modules after PABCRtl', 'Build full legacy test runner using prepared compiler',
     'Legacy tests: TestSuite, passes 1-6', 'Legacy tests: TestSuiteAdditionalLanguages\SPythonTests, passes 1-6',

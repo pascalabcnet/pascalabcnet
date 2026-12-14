@@ -3,10 +3,12 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Xml;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CodeCompletionTools
 {
@@ -27,18 +29,29 @@ namespace CodeCompletionTools
         public static string Load(Assembly a, string path)
         {
             if (ht.ContainsKey(a)) return null;
-            string dir;
-            if (string.IsNullOrEmpty(a.Location))
-            	dir = path;
-            else
-            if (a == typeof(string).Assembly) 
-                dir = a.Location;
-            else 
-                dir = Path.Combine(
-                    Path.GetDirectoryName(typeof(string).Assembly.Location),
-                    Path.GetFileName(a.Location));
-            bool ru = false;
-            string xml_loc = XmlDoc.LookupLocalizedXmlDoc(dir, out ru);
+            string location = a.Location;
+            string documentationPath = string.IsNullOrWhiteSpace(location) ? path : location;
+            if (string.IsNullOrWhiteSpace(documentationPath)) return null;
+
+            bool ru;
+            string xml_loc;
+            try
+            {
+                string runtimeLocation = typeof(string).Assembly.Location;
+                if (a != typeof(string).Assembly && !string.IsNullOrWhiteSpace(location) &&
+                    !string.IsNullOrWhiteSpace(runtimeLocation))
+                {
+                    string runtimeDirectory = Path.GetDirectoryName(runtimeLocation);
+                    if (!string.IsNullOrEmpty(runtimeDirectory))
+                        documentationPath = Path.Combine(runtimeDirectory, Path.GetFileName(location));
+                }
+                xml_loc = XmlDoc.LookupLocalizedXmlDoc(documentationPath, out ru);
+            }
+            catch (ArgumentException)
+            {
+                // Missing XML documentation must not block source analysis.
+                return null;
+            }
             
             if (xml_loc == null)
                 return null;
@@ -46,6 +59,29 @@ namespace CodeCompletionTools
             xdoc.GetDocumentation("T:System.Int32",false);
             ht[a] = xdoc;
             return xml_loc;
+        }
+
+        private static string FormatDocumentationReference(string reference)
+        {
+            if (reference.Length < 2 || reference[1] != ':')
+                return reference;
+
+            string displayName = reference.Substring(2);
+            if (reference[0] == 'T')
+            {
+                displayName = Regex.Replace(displayName, @"(?:\w+\.)+(\w+)", "$1");
+                displayName = Regex.Replace(displayName, @"(?<=\w)`([0-9]+)", match =>
+                {
+                    if (!ushort.TryParse(match.Groups[1].Value, out var arity) || arity == 0)
+                        return "";
+                    if (arity == 1)
+                        return "<T>";
+                    return "<" + string.Join(", ", Enumerable.Range(1, arity).Select(index => "T" + index)) + ">";
+                });
+            }
+            else
+                displayName = Regex.Replace(displayName, @"[`]+[0-9]+", "");
+            return displayName.Replace('{', '<').Replace('}', '>');
         }
 
         public static string GetNormalHint(string s)
@@ -95,11 +131,10 @@ namespace CodeCompletionTools
                                 }
                                 else if (stmp.StartsWith("see cref=\""))
                                 {
-                                    int start_ind = "see cref=\"".Length + 2;
-                                    if (stmp[start_ind - 1] != ':')
-                                        start_ind -= 2;
+                                    int start_ind = "see cref=\"".Length;
                                     int ind = stmp.IndexOf('"', start_ind);
-                                    sb.Append(stmp.Substring(start_ind, ind - start_ind));
+                                    if (ind >= 0)
+                                        sb.Append(FormatDocumentationReference(stmp.Substring(start_ind, ind - start_ind)));
                                     tmp.Remove(0, tmp.Length);
                                 }
                                 /*else if (stmp.StartsWith("exception cref=\""))

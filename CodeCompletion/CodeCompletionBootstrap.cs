@@ -35,7 +35,7 @@ namespace CodeCompletion
                     CodeCompletionController.comp = new PascalABCCompiler.Compiler();
 
                 CodeCompletionController.currentLanguageISO = resolvedLanguageIso;
-                PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO = resolvedLanguageIso;
+                PascalABCCompiler.StringResourcesLanguage.SetCurrentLanguageByIso(resolvedLanguageIso);
             }
         }
 

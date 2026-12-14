@@ -105,6 +105,16 @@ namespace CodeCompletion
                     var desc = HoverService.GetDescription(CodeCompletionController.CurrentLanguage,
                         dc, FileName, tmp, pos, line, col);
                     var should_desc = tmp.Substring(ind + 2, tmp.IndexOf("@}") - ind - 2);
+                    // A fixture can specify Framework||.NET 10 when the runtime types differ.
+                    int targetSeparator = should_desc.IndexOf("||", StringComparison.Ordinal);
+                    if (targetSeparator >= 0)
+                    {
+#if PABCNET_MODERN
+                        should_desc = should_desc.Substring(targetSeparator + 2);
+#else
+                        should_desc = should_desc.Substring(0, targetSeparator);
+#endif
+                    }
                     if (desc == null)
                         desc = "";
                     desc = desc.Split(new string[] { "\n"},StringSplitOptions.None)[0].Trim();

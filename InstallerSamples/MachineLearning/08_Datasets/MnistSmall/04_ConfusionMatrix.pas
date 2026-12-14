@@ -1,5 +1,4 @@
-﻿// Программа работает несколько секунд - набор данных mnistSmall - достаточно большой (5000 записей)
-uses MLABC, PlotML;
+﻿uses MLABC, PlotML;
 
 begin
   var ds := Datasets.MnistSmall;

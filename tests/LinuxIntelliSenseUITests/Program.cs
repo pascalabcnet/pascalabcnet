@@ -89,7 +89,10 @@ internal static class Program
                 parent.Controls.Add(document.TextEditor); document.TextEditor.Dock = DockStyle.Fill;
                 var area = document.TextEditor.ActiveTextAreaControl.TextArea;
                 Action<string> source = text => { document.TextEditor.Document.TextContent = text; area.Caret.Position = document.TextEditor.Document.OffsetToPosition(text.Length); };
+                parent.StartPosition = FormStartPosition.Manual;
+                parent.Location = Screen.PrimaryScreen.WorkingArea.Location + new Size(32, 32);
                 parent.Show(); area.Focus(); Application.DoEvents();
+                Func<Point> caretBottom = () => area.PointToScreen(area.Caret.ScreenPosition + new Size(0, area.TextView.FontHeight));
                 int lostFocus = 0; area.LostFocus += (sender, e) => lostFocus++;
                 Check(ui.GetImageIndex(CompletionItemKind.Method) != ui.GetImageIndex(CompletionItemKind.ExtensionMethod), "ordinary and extension methods keep different icons");
                 foreach (var key in new[] { Keys.Enter, Keys.Tab, Keys.Escape })
@@ -102,6 +105,8 @@ internal static class Program
                 }
                 source("s.");
                 ui.ShowCompletion(document, new Completion(ui, null, "Zebra", "Alpha"), true);
+                var dotPopup = (Control)ui.GetType().GetField("completion", Private).GetValue(ui);
+                Check(dotPopup.Location == caretBottom(), "completion popup opens at the caret");
                 area.ExecuteDialogKey(Keys.Enter);
                 Check(document.TextEditor.Document.TextContent == "s.Zebra", "preserveOrder keeps provider ordering for package completion");
                 source("Outer(Inner(");
@@ -114,7 +119,7 @@ internal static class Program
                 window.GetType().GetProperty("CurrentData", Private).SetValue(window, 1);
                 ui.ShowParameters(document, 5, new Parameters(5));
                 Check((int)window.GetType().GetMethod("GetCurrentData").Invoke(window, null) == 1, "parameter refresh preserves manually selected overload");
-                Check(((Control)window).Font.Equals(typeof(Constants).GetMethod("GetCompletionFont", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { document.TextEditor.Font })), "external parameter font matches Linux completion font");
+                Check(((Control)window).Font.Equals(SystemFonts.MenuFont), "parameter help uses the menu font");
                 ui.Hide(IntelliSenseHint.Parameters);
                 ui.ShowHover(document, new TextLocation(0, 0), Point.Empty, "old description");
                 newer.ShowHover(document, new TextLocation(0, 0), Point.Empty, "new description");
@@ -152,15 +157,19 @@ internal static class Program
                     newer.ShowCompletion(document, new Completion(newer, null, "Substring"));
                     var completionWindow = newer.GetType().GetField("completion", Private).GetValue(newer);
                     var list = (Control)completionWindow.GetType().GetField("codeCompletionListView", Private).GetValue(completionWindow);
-                    Check(list.Font.SizeInPoints == editorSize - 0.5f, "completion follows editor font: " + editorSize);
+                    Check(list.Font.Equals(SystemFonts.MenuFont), "editor zoom does not change the completion font: " + editorSize);
                     newer.Hide(IntelliSenseHint.Completion);
                     source("Sample(");
                     newer.ShowParameters(document, 6, new Parameters(6));
                     var parameterWindow = (Control)newer.GetType().GetField("parameters", Private).GetValue(newer);
                     Check(parameterWindow.Font.Equals(list.Font), "yellow parameter hint matches white list");
+                    Check(parameterWindow.Location == caretBottom(), "parameter help opens at the caret");
                     newer.Hide(IntelliSenseHint.Parameters);
-                    newer.ShowHover(document, new TextLocation(0, 0), Point.Empty, "font check");
-                    Check(((Font)hover.GetType().GetProperty("Font").GetValue(hover)).Equals(list.Font), "reused yellow hover follows editor font");
+                    var mouse = new Point(100, 100);
+                    newer.ShowHover(document, new TextLocation(0, 0), mouse, "font and position check");
+                    Check(((Font)hover.GetType().GetProperty("Font").GetValue(hover)).Equals(list.Font), "hover uses the menu font");
+                    var hoverLocation = (Point)hover.GetType().GetProperty("Location").GetValue(hover);
+                    Check(hoverLocation.Y == area.PointToScreen(mouse).Y + list.Font.Height, "hover opens below the pointer");
                     newer.Hide(IntelliSenseHint.Hover);
                     document.TextEditor.Font = originalFont;
                 }

@@ -483,6 +483,7 @@ OPERATOR_{0}_NOT_IN_TYPE=Cannot apply operator '{0}' to this type
 WRONG_NUMBER_ARGUMENTS_IN_{0}=Invalid number of arguments in the call '{0}'
 WRONG_TYPE_OF_ARGUMENT_IN_{0}=Invalid argument type in the call '{0}'
 UNKNOWN_NAME_{0}=Undefined name '{0}'
+OBJECT_METHOD_CALL_IN_WATCH=Method calls are not supported
 WRONG_TYPE_IN_INDEXER=Invalid type in indexer expression
 WRONG_INDEXERS_NUMBER=Invalid number of indexers
 NO_INDEXER_PROPERTY=Expression hasn't indexer property

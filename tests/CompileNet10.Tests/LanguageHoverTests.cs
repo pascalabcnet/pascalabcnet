@@ -51,6 +51,7 @@ internal static partial class Program
 
     private static void CheckLanguageHover()
     {
+        CheckEditorHintBounds();
         Check(Net10HoverContext.Description(null) == null &&
             Net10HoverContext.Description(new Dictionary<string, object> { ["contents"] = new { unknown = true } }) == null,
             "empty and unsupported hover responses do not open a hint");
@@ -130,6 +131,26 @@ internal static partial class Program
             }
             finally { ui.Dispose(); sync.ShutdownAsync().GetAwaiter().GetResult(); }
         }
+    }
+
+    private static void CheckEditorHintBounds()
+    {
+        var painter = typeof(VisualPascalABC.ExternalIntelliSenseSession).Assembly
+            .GetType("ICSharpCode.TextEditor.Util.TipPainter", throwOnError: true);
+        var getBounds = painter.GetMethod("GetTipBounds", BindingFlags.Static | BindingFlags.NonPublic);
+        var size = new Size(240, 100);
+        Rectangle Bounds(Point below, int aboveY, Rectangle screen) =>
+            (Rectangle)getBounds.Invoke(null, new object[] { below, aboveY, size, screen });
+
+        var primary = new Rectangle(0, 0, 1920, 1040);
+        Check(Bounds(new Point(120, 140), 120, primary) == new Rectangle(120, 140, 240, 100),
+            "hint stays below the cursor when it fits on the primary screen");
+        var left = new Rectangle(-1280, 0, 1280, 984);
+        Check(Bounds(new Point(-32, 970), 950, left) == new Rectangle(-240, 850, 240, 100),
+            "hint stays on the left monitor and moves above the cursor near the bottom edge");
+        var above = new Rectangle(0, -900, 1600, 900);
+        Check(Bounds(new Point(120, -450), -470, above) == new Rectangle(120, -450, 240, 100),
+            "hint keeps its negative vertical position on a monitor above the primary one");
     }
 
     private static void CheckHoverInvalidation(Net10Hover ui, EditorDocument main, EditorDocument unit,

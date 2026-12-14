@@ -3569,7 +3569,7 @@ namespace CodeCompletion
                     Assembly assembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
                     if (assembly == null)
                         continue;
-                    AddFrameworkReference(unitScope, assembly);
+                    AddFrameworkReference(unitScope, assembly, path);
                     namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(assembly));
                 }
             }
@@ -3582,15 +3582,18 @@ namespace CodeCompletion
             AddFrameworkReference(unitScope, typeof(Enumerable).Assembly);
             string numericsPath = Compiler.get_assembly_path("System.Numerics.dll", true);
             if (numericsPath != null)
-                AddFrameworkReference(unitScope, PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(numericsPath));
+                AddFrameworkReference(unitScope, PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(numericsPath), numericsPath);
         }
 
-        private static void AddFrameworkReference(InterfaceUnitScope unitScope, Assembly assembly)
+        private static void AddFrameworkReference(InterfaceUnitScope unitScope, Assembly assembly, string path = null)
         {
             if (assembly == null)
                 return;
             PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assembly);
-            AssemblyDocCache.Load(assembly, assembly.Location);
+            // Assemblies loaded from bytes have no Location on Mono.
+            string documentationPath = path ?? assembly.Location;
+            if (!string.IsNullOrEmpty(documentationPath))
+                AssemblyDocCache.Load(assembly, documentationPath);
             unitScope.AddReferencedAssembly(assembly);
         }
 #endif

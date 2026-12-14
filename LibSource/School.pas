@@ -707,6 +707,7 @@ end;
 /// Возвращает НОК пары чисел
 function НОК(a, b: int64): int64;
 begin
+  if (a = 0) or (b = 0) then exit(0);
   var (a1, b1) := (a, b);
   while b <> 0 do
     (a, b) := (b, a mod b);
@@ -716,10 +717,11 @@ end;
 /// Возвращает НОД и НОК пары чисел
 function НОДНОК(a, b: int64): (int64, int64);
 begin
+  if (a = 0) and (b = 0) then exit((0, 0));
   var (a1, b1) := (a, b);
   while b <> 0 do
     (a, b) := (b, a mod b);
-  Result := (a, Abs(a1 div a * b1))
+  Result := (Abs(a), Abs(a1 div a * b1))
 end;
 
 /// Возвращает НОД массива или перечисленых через запятую значений типа int64
@@ -727,13 +729,13 @@ function GCD(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('GCD: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := System.Math.Abs(a[0])
   else
   begin
     Result := GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := GCD(Result, a[i])
-  end
+    for var i := 2 to n - 1 do
+      Result := GCD(Result, a[i]);
+  end;
 end;
 
 /// Возвращает НОД массива или перечисленых через запятую значений типа BigInteger
@@ -741,12 +743,12 @@ function GCD(params a: array of BigInteger): BigInteger;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('GCD: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
   else
   begin
     Result := GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := GCD(Result, a[i])
+    for var i := 2 to n - 1 do
+      Result := GCD(Result, a[i]);
   end;
 end;
 
@@ -755,12 +757,13 @@ function LCM(params a: array of int64): int64;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('LCM: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := System.Math.Abs(a[0])
+  else if a.Contains(int64(0)) then Result := 0
   else
   begin
-    Result := a[0] * a[1] div GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := Result * a[i] div GCD(Result, a[i])
+    Result := PABCSystem.LCM(a[0], a[1]);
+    for var i := 2 to n - 1 do
+      Result := PABCSystem.LCM(Result, a[i])
   end
 end;
 
@@ -769,12 +772,12 @@ function LCM(params a: array of BigInteger): BigInteger;
 begin
   var n := a.Length;
   if n = 0 then raise new School_FuctionArgumentsError('LCM: Аргумент не может быть пустым')
-  else if n = 1 then Result := a[0]
+  else if n = 1 then Result := Abs(a[0])
   else
   begin
-    Result := a[0] * a[1] div GCD(a[0], a[1]);
-    for var i := 1 to n - 1 do
-      Result := Result * a[i] div GCD(Result, a[i])
+    Result := PABCSystem.LCM(a[0], a[1]);
+    for var i := 2 to n - 1 do
+      Result := PABCSystem.LCM(Result, a[i])
   end
 end;
 
@@ -1908,7 +1911,7 @@ procedure SwapSubstr(var s: string; ss1, ss2: string);
 begin
   if not ((ss1 in s) and (ss2 in s)) then exit;
   var D := Dict((ss1, ss2), (ss2, ss1));
-  s := Regex.Replace(s, $'({ss1}|{ss2})', m -> D[m.Value])
+  s := Regex.Replace(s, $'({Regex.Escape(ss1)}|{Regex.Escape(ss2)})', m -> D[m.Value])
 end;
 
 /// В строке s меняет местами подстроки ss1 и ss2

@@ -9,7 +9,7 @@ unit ABCSprites;
 
 interface
 
-uses ABCObjects,Events,GraphABC,Utils;
+uses ABCObjects,GraphABC,Utils;
 
 type
   SpriteState = record

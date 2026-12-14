@@ -14,6 +14,6 @@ type
 begin
   var i: ICloneable{@interface ICloneable<T>@}<integer>;
   var i2: ICloneable{@interface ICloneable<T>@};
-  var i3: System.ICloneable{@interface System.ICloneable@};
+  var i3: System.ICloneable{@interface ICloneable@};
   
 end.

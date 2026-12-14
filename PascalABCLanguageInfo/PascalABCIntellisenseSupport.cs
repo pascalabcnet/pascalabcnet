@@ -1,5 +1,6 @@
 ﻿using PascalABCCompiler;
 using PascalABCCompiler.Parsers;
+using PascalABCCompiler.NetHelper;
 using PascalABCCompiler.Contracts.CodeCompletion;
 using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.SyntaxTree;
@@ -15,6 +16,8 @@ namespace Languages.Pascal.Frontend.Data
     {
 
         public PascalABCIntellisenseSupport(ILanguageInformation languageInformation) : base(languageInformation) { } 
+
+        protected override bool UseCompactPascalSignatures => true;
 
         protected IParser Parser
         {
@@ -217,6 +220,21 @@ namespace Languages.Pascal.Frontend.Data
             return null;
         }
 
+        private static string GetDisplayTypeIdentifier(Type type, string name)
+        {
+            if (!NetHelper.HasAmbiguousTypeName(type))
+                return name;
+
+            for (Type parent = type.DeclaringType; parent != null; parent = parent.DeclaringType)
+            {
+                int arity = parent.Name.IndexOf('`');
+                string parentName = arity < 0 ? parent.Name : parent.Name.Substring(0, arity);
+                name = parentName + "." + name;
+            }
+
+            return string.IsNullOrEmpty(type.Namespace) ? name : type.Namespace + "." + name;
+        }
+
         protected override string GetFullTypeName(Type ctn, bool no_alias = true)
         {
             TypeCode tc = Type.GetTypeCode(ctn);
@@ -226,8 +244,10 @@ namespace Languages.Pascal.Frontend.Data
             {
                 switch (tc)
                 {
+                    case TypeCode.Object when ctn == typeof(object): return "Object";
                     case TypeCode.Int32: return "integer";
                     case TypeCode.Double: return "real";
+                    case TypeCode.Decimal: return "decimal";
                     case TypeCode.Boolean: return "boolean";
                     case TypeCode.String: return "string";
                     case TypeCode.Char: return "char";
@@ -247,7 +267,7 @@ namespace Languages.Pascal.Frontend.Data
                         return "^" + GetFullTypeName(ctn.GetElementType());
             }
             else
-                return ctn.FullName;
+                return GetDisplayTypeIdentifier(ctn, ctn.Name);
             if (!no_alias)
             {
                 if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
@@ -265,14 +285,11 @@ namespace Languages.Pascal.Frontend.Data
                 int len = ctn.GetGenericArguments().Length;
                 Type[] gen_ps = ctn.GetGenericArguments();
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                if (gen_pos != -1)
-                    sb.Append(ctn.Namespace + "." + ctn.Name.Substring(0, gen_pos));
-                else
-                    sb.Append(ctn.Namespace + "." + ctn.Name);
+                sb.Append(GetDisplayTypeIdentifier(ctn, gen_pos == -1 ? ctn.Name : ctn.Name.Substring(0, gen_pos)));
                 sb.Append(GenericTypesStartBracket);
                 for (int i = 0; i < len; i++)
                 {
-                    sb.Append(gen_ps[i].Name);
+                    sb.Append(GetFullTypeName(gen_ps[i]));
                     if (i < len - 1)
                         sb.Append(", ");
                 }
@@ -286,9 +303,7 @@ namespace Languages.Pascal.Frontend.Data
                 return $"array{strrank}" + " of " + GetFullTypeName(ctn.GetElementType());
             }
             if (ctn == Type.GetType("System.Void*")) return "pointer";
-            if (ctn.IsNested)
-                return ctn.Name;
-            return ctn.FullName;
+            return GetDisplayTypeIdentifier(ctn, ctn.Name);
         }
 
         public override string GetShortTypeName(Type ctn, bool noalias = true)
@@ -300,8 +315,10 @@ namespace Languages.Pascal.Frontend.Data
             {
                 switch (tc)
                 {
+                    case TypeCode.Object when ctn == typeof(object): return "Object";
                     case TypeCode.Int32: return "integer";
                     case TypeCode.Double: return "real";
+                    case TypeCode.Decimal: return "decimal";
                     case TypeCode.Boolean: return "boolean";
                     case TypeCode.String: return "string";
                     case TypeCode.Char: return "char";
@@ -320,7 +337,7 @@ namespace Languages.Pascal.Frontend.Data
                     else
                         return "^" + GetShortTypeName(ctn.GetElementType(), noalias);
             }
-            else return ctn.Name;
+            else return GetDisplayTypeIdentifier(ctn, ctn.Name);
             if (ctn.Name.Contains("`"))
             {
                 if (!noalias)
@@ -336,14 +353,14 @@ namespace Languages.Pascal.Frontend.Data
                 }
                 int len = ctn.GetGenericArguments().Length;
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append(ctn.Name.Substring(0, ctn.Name.IndexOf('`')));
+                sb.Append(GetDisplayTypeIdentifier(ctn, ctn.Name.Substring(0, ctn.Name.IndexOf('`'))));
                 sb.Append(GenericTypesStartBracket);
                 if (!noalias)
                 {
                     Type[] gen_ps = ctn.GetGenericArguments();
                     for (int i = 0; i < len; i++)
                     {
-                        sb.Append(gen_ps[i].Name);
+                        sb.Append(GetFullTypeName(gen_ps[i]));
                         if (i < len - 1)
                             sb.Append(", ");
                     }
@@ -366,7 +383,7 @@ namespace Languages.Pascal.Frontend.Data
                 return $"array{strrank}" + " of " + GetShortTypeName(ctn.GetElementType());
             }
             //if (ctn == Type.GetType("System.Void*")) return PascalABCCompiler.StringConstants.pointer_type_name;
-            return ctn.Name;
+            return GetDisplayTypeIdentifier(ctn, ctn.Name);
         }
 
         protected string GetDescriptionForType(ITypeScope scope)

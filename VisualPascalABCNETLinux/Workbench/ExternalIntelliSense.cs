@@ -93,7 +93,7 @@ namespace VisualPascalABC
         {
             if (!disposed && !parent.IsDisposed && !parent.Disposing && !document.TextEditor.IsDisposed)
                 TooltipServiceManager.ShowOwnedExternalHint(this, document.TextEditor.ActiveTextAreaControl.TextArea,
-                    mousePosition, position, description);
+                    mousePosition, description);
         }
 
         public IInsightDataProvider ParameterProvider => parameters?.InsightProviderStackLength > 0

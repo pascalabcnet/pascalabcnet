@@ -10,5 +10,5 @@ type
 
 begin
   new t1{@constructor t1(b: byte);@}();
-  new t2{@constructor t2();@}();
+  new t2{@constructor t2;@}();
 end.

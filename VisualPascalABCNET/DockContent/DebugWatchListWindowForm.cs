@@ -359,7 +359,7 @@ namespace VisualPascalABC
             this.WColumn3.Name = "WColumn3";
             this.WColumn3.ReadOnly = true;
             if (watchList.TreeScale > 1f)
-                this.WColumn3.Width = Math.Max(this.WColumn3.Width, watchList.ScaleTreePixels(160));
+                this.WColumn3.Width = Math.Max(this.WColumn3.Width, watchList.ScaleTreePixels(250));
 
             // 
             // Column6Empty

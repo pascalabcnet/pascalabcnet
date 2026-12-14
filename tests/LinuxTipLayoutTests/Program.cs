@@ -82,19 +82,39 @@ internal static class Program
                 Call(indented, "SetMaximumSize", new SizeF(599, 120));
                 Check(Math.Abs(((SizeF)Call(indented, "GetRequiredSize")).Width - ((SizeF)Call(ordinary, "GetRequiredSize")).Width - 20) < 0.1f,
                     "parameter documentation measurement matches its twenty-pixel indent");
-                const string signature = "procedure Foo(x: integer);";
+                const string signature = "procedure Print(f: Text; a,b,...);";
+                const string activeParameter = "f: Text";
                 object mixed = Activator.CreateInstance(textType, graphics, font, signature);
-                int selected = signature.IndexOf('x');
-                Flag(mixed, "beg_bold", selected); Flag(mixed, "len_bold", 1);
+                int selected = signature.IndexOf(activeParameter, StringComparison.Ordinal);
+                Flag(mixed, "beg_bold", selected); Flag(mixed, "len_bold", activeParameter.Length);
                 Call(mixed, "SetMaximumSize", new SizeF(600, 120));
                 var format = (StringFormat)Call(mixed, "GetInternalStringFormat");
                 using (var bold = new Font(font, FontStyle.Bold))
+                using (var singleLine = (StringFormat)format.Clone())
                 {
-                    float expected = graphics.MeasureString(signature.Substring(0, selected), font, new SizeF(600, 120), format).Width +
-                        graphics.MeasureString("x", bold, new SizeF(600, 120), format).Width +
-                        graphics.MeasureString(signature.Substring(selected + 1), font, new SizeF(600, 120), format).Width;
-                    Check(Math.Abs(((SizeF)Call(mixed, "GetRequiredSize")).Width - expected) < 1,
+                    singleLine.FormatFlags |= StringFormatFlags.NoWrap;
+                    float expected = graphics.MeasureString(signature.Substring(0, selected), font, PointF.Empty, singleLine).Width +
+                        graphics.MeasureString(activeParameter, bold, PointF.Empty, singleLine).Width +
+                        graphics.MeasureString(signature.Substring(selected + activeParameter.Length), font, PointF.Empty, singleLine).Width;
+                    SizeF size = (SizeF)Call(mixed, "GetRequiredSize");
+                    Check(Math.Abs(size.Width - expected) < 1,
                         "selected parameter reserves the actual mixed-font width, not an all-bold signature");
+
+                    // When a single highlighted line cannot fit, paint the signature only once.
+                    var bounds = new RectangleF(PointF.Empty, new SizeF(size.Width - 1, size.Height));
+                    Call(mixed, "SetAllocatedSize", bounds.Size);
+                    graphics.Clear(SystemColors.Info);
+                    Call(mixed, "Draw", PointF.Empty);
+                    using (var reference = new Bitmap(bitmap.Width, bitmap.Height))
+                    using (var referenceGraphics = Graphics.FromImage(reference))
+                    {
+                        referenceGraphics.Clear(SystemColors.Info);
+                        referenceGraphics.DrawString(signature, font, SystemBrushes.ControlText, bounds, format);
+                        for (int y = 0; y < (int)Math.Ceiling(bounds.Height); y++)
+                        for (int x = 0; x < (int)Math.Ceiling(size.Width); x++)
+                            if (bitmap.GetPixel(x, y) != reference.GetPixel(x, y))
+                                throw new Exception("Narrow signature must be painted once, at " + x + "," + y);
+                    }
                 }
             }
             return 0;

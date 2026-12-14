@@ -478,6 +478,8 @@ namespace VisualPascalABC
         private void LocalizeControls()
         {
             Form1StringResources.SetTextForAllControls(this);
+            PascalABCCompiler.StringResourcesLanguage.LanguageChanged += RefreshLanguage;
+            FormClosed += (sender, e) => PascalABCCompiler.StringResourcesLanguage.LanguageChanged -= RefreshLanguage;
             Form1StringResources.SetTextForAllControls(this.contextMenuStrip1);
             Form1StringResources.SetTextForAllControls(this.cm_Designer);
             Form1StringResources.SetTextForAllControls(this.cmEditor);
@@ -609,9 +611,24 @@ namespace VisualPascalABC
             Close();
         }
 
-        public void SetStateText(string text)
+        private string statusKey, lastStatus;
+        private object[] statusArguments;
+
+        private void RefreshLanguage()
         {
-            toolStripStatusLabel5.Text = text;
+            // The .NET 10 plugin also writes to this label.
+            if (statusKey != null && toolStripStatusLabel5.Text == lastStatus)
+                SetStateText(statusKey, statusArguments);
+            foreach (CodeFileDocumentControl document in OpenDocuments.Values)
+                document.TextEditor.quickClassBrowserPanel?.Invalidate(true);
+        }
+
+        internal void SetStateText(string key, params object[] arguments)
+        {
+            statusKey = key;
+            statusArguments = arguments;
+            lastStatus = string.Format(PascalABCCompiler.StringResources.Get(key), arguments);
+            toolStripStatusLabel5.Text = lastStatus;
             statusStrip1.Refresh();
         }
 		

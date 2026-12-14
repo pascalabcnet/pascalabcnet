@@ -320,7 +320,7 @@ namespace VisualPascalABC
                 return false;
 
             string message = Form1StringResources.Get("COMPILE_LIBRARY_SOURCE_WARNING_TEXT");
-            VisualPABCSingleton.MainForm.SetStateText(message);
+            VisualPABCSingleton.MainForm.SetStateText("VP_MF_COMPILE_LIBRARY_SOURCE_WARNING_TEXT");
             Workbench.CompilerConsoleWindow.ClearConsole();
             WorkbenchServiceFactory.OperationsService.AddTextToCompilerMessagesSync(message + Environment.NewLine);
             return true;

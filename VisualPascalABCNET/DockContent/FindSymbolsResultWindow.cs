@@ -51,9 +51,9 @@ namespace VisualPascalABC
             MainForm.SelectContent(this, true);
             MainForm.FindAllReferncesEnabled = true;
             if (__syms_count > 0)
-                MainForm.SetStateText(string.Format(PascalABCCompiler.StringResources.Get("VP_VEC_STATETEXT_FINDREFERNCES_RESULT{0}"), __syms_count));
+                MainForm.SetStateText("VP_VEC_STATETEXT_FINDREFERNCES_RESULT{0}", __syms_count);
             else
-                MainForm.SetStateText(PascalABCCompiler.StringResources.Get("VP_VEC_STATETEXT_NOTFOUND"));
+                MainForm.SetStateText("VP_VEC_STATETEXT_NOTFOUND");
         }
         private void __gaFindReferences(object state)
         {
@@ -79,7 +79,7 @@ namespace VisualPascalABC
             	MainForm.ShowContent(this, false);
             }
             MainForm.FindAllReferncesEnabled = false;
-            MainForm.SetStateText(PascalABCCompiler.StringResources.Get("VP_VEC_STATETEXT_FINDREFERNCES"));
+            MainForm.SetStateText("VP_VEC_STATETEXT_FINDREFERNCES");
             lvFindSymbolResults.Items.Clear();
             __textarea = MainForm.CurrentCodeFileDocument.TextEditor.ActiveTextAreaControl.TextArea;
             if (!ThreadPool.QueueUserWorkItem(__gaFindReferences))

@@ -153,7 +153,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			codeCompletionListView.Dock = DockStyle.Fill;
 			codeCompletionListView.SelectedItemChanged += new EventHandler(CodeCompletionListViewSelectedItemChanged);
 			codeCompletionListView.DoubleClick += new EventHandler(CodeCompletionListViewDoubleClick);
-            Font = codeCompletionListView.Font = VisualPascalABC.Constants.GetCompletionFont(control.Font);
+            codeCompletionListView.Font = Font;
 			content.Controls.Add(codeCompletionListView);
 			
 			int MaxListLength = VisualPascalABC.Constants.CompletionWindowMaxListLength;
@@ -261,13 +261,8 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		protected virtual void SetLocation()
 		{
 			var textArea = control.ActiveTextAreaControl.TextArea;
-			var caret = textArea.Caret.Position;
-			int ruler = control.TextEditorProperties.ShowHorizontalRuler ? textArea.TextView.FontHeight : 0;
-			Point point = new Point(textArea.TextView.DrawingPosition.X + textArea.TextView.GetDrawingXPos(caret.Y, caret.X),
-				textArea.TextView.DrawingPosition.Y + control.Document.GetVisibleLine(caret.Y) * textArea.TextView.FontHeight
-				- textArea.VirtualTop.Y + textArea.TextView.FontHeight + ruler);
-			point = control.ActiveTextAreaControl.PointToScreen(point);
-			workingScreen = Screen.GetWorkingArea(parentForm);
+			Point point = GetCaretBottom(textArea);
+			workingScreen = Screen.GetWorkingArea(point);
             int minimumWidth = VisualPascalABC.Constants.CompletionWindowWidth;
             drawingSize.Width = Math.Max(1, Math.Min(workingScreen.Width,
                 Math.Max(minimumWidth, Math.Min(preferredWidth, parentForm.ClientSize.Width / 3))));

@@ -125,7 +125,7 @@ namespace VisualPascalABC
                 parameters.ReplaceCurrentInsightDataProvider(adapter, document.FileName);
             }
             else parameters.AddInsightDataProvider(adapter, document.FileName);
-            parameters.ShowInsightWindow();
+            parameters.ShowInsightWindow(preserveTextAreaFocus: true);
         }
 
         public void Hide(IntelliSenseHint hint)

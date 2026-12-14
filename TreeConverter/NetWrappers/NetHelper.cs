@@ -2302,6 +2302,23 @@ namespace PascalABCCompiler.NetHelper
 			ns_types[name] = typs;
 		}
 		
+        public static bool HasAmbiguousTypeName(Type type)
+        {
+            if (!types.TryGetValue(type.Name, out var value))
+                return false;
+
+            var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+            if (value is List<TypeInfo> candidates)
+                return candidates.Exists(candidate => IsConflictingTypeName(definition, candidate.type));
+            return value is TypeInfo candidateInfo && IsConflictingTypeName(definition, candidateInfo.type);
+        }
+
+        private static bool IsConflictingTypeName(Type definition, Type candidate)
+        {
+            return cur_used_assemblies.Contains(candidate.Assembly) &&
+                !string.Equals(definition.FullName, candidate.FullName, StringComparison.OrdinalIgnoreCase);
+        }
+
 		public static Type[] FindTypesInNamespace(string name)
 		{
 			if (!ns_types.TryGetValue(name, out var typs))

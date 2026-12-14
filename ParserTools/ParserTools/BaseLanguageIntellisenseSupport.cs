@@ -656,10 +656,18 @@ namespace PascalABCCompiler.Parsers
 
         protected abstract string GetFullTypeName(Type ctn, bool no_alias = true);
 
+        protected virtual bool UseCompactPascalSignatures => false;
+
         public string GetDescriptionForProcedure(IProcScope scope)
+        {
+            return GetDescriptionForProcedure(scope, spaceLambdaArrows: false);
+        }
+
+        public string GetDescriptionForProcedure(IProcScope scope, bool spaceLambdaArrows)
         {
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             string extensionType = null;
+            bool receiverInPrefix = false;
             if (scope.IsExtension && scope.Parameters.Length > 0)
             {
                 extensionType = GetSimpleDescription(scope.Parameters[0].Type);
@@ -669,6 +677,7 @@ namespace PascalABCCompiler.Parsers
                 if (extensionType != null && extensionType.IndexOf(' ') != -1)
                 {
                     sb.Append("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + " " + extensionType + ") ");
+                    receiverInPrefix = UseCompactPascalSignatures;
                     extensionType = null;
                 }
                 else
@@ -694,7 +703,8 @@ namespace PascalABCCompiler.Parsers
                 }
                 else
                 {
-                    sb.Append(GetTopScopeName(scope.TopScope));
+                    if (!receiverInPrefix)
+                        sb.Append(GetTopScopeName(scope.TopScope));
                     sb.Append(scope.Name);
                 }
             }
@@ -715,19 +725,21 @@ namespace PascalABCCompiler.Parsers
 				sb.Append('>');
 			}*/
             sb.Append(GetGenericString(scope.TemplateParameters));
-            sb.Append('(');
             IElementScope[] parameters = scope.Parameters;
-            for (int i = 0; i < parameters.Length; i++)
+            int firstParameter = scope.IsExtension ? 1 : 0;
+            bool showParameters = !UseCompactPascalSignatures || parameters.Length > firstParameter;
+            if (showParameters) sb.Append('(');
+            for (int i = firstParameter; i < parameters.Length; i++)
             {
-                if (scope.IsExtension && i == 0)
-                    continue;
-                sb.Append(GetSimpleDescription(parameters[i]));
+                sb.Append(UseCompactPascalSignatures && spaceLambdaArrows
+                    ? GetSimpleDescriptionForElementScope(parameters[i], spaceLambdaArrows: true)
+                    : GetSimpleDescription(parameters[i]));
                 if (i < parameters.Length - 1)
                 {
                     sb.Append(ParameterDelimiter + " ");
                 }
             }
-            sb.Append(')');
+            if (showParameters) sb.Append(')');
             if (scope.ReturnType != null && !scope.IsConstructor() && !(scope.ReturnType is IProcType && (scope.ReturnType as IProcType).Target == scope))
                 sb.Append(ReturnTypeDelimiter + " " + GetSimpleDescription(scope.ReturnType));
             //if (scope.IsStatic) sb.Append("; static");
@@ -1010,6 +1022,8 @@ namespace PascalABCCompiler.Parsers
         {
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             ParameterInfo[] pis = scope.CompiledMethod.GetParameters();
+            Type declaringType = scope.CompiledMethod.DeclaringType;
+            bool interfaceMember = UseCompactPascalSignatures && declaringType.IsInterface;
             string extensionType = null;
             Type arrayElementParameter = null;
             string arrayElementType = null;
@@ -1035,7 +1049,7 @@ namespace PascalABCCompiler.Parsers
             }
             if (scope.IsExtension)
             {
-                if (extensionType.IndexOf(' ') != -1)
+                if (extensionType != null && extensionType.IndexOf(' ') != -1)
                 {
                     sb.Append("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + " " + extensionType + ") ");
                 }
@@ -1054,12 +1068,19 @@ namespace PascalABCCompiler.Parsers
             Dictionary<string, string> generic_param_args = null;
             Dictionary<string, int> class_generic_table = new Dictionary<string, int>();
             Type[] tt = scope.CompiledMethod.GetGenericArguments();
+            if (UseCompactPascalSignatures && extensionType != null && tt.Length > 0 &&
+                pis[0].ParameterType.IsGenericType && !pis[0].ParameterType.ContainsGenericParameters)
+            {
+                var definition = scope.CompiledMethod.GetGenericMethodDefinition();
+                var receiverParameters = definition.GetParameters()[0].ParameterType.GetGenericArguments();
+                var methodParameters = definition.GetGenericArguments();
+                tt = tt.Where((argument, index) => !receiverParameters.Contains(methodParameters[index])).ToArray();
+            }
             int gen_ind = 0;
             if (!scope.IsExtension)
             {
-                sb.Append(GetShortTypeName(scope.CompiledMethod.DeclaringType));
                 int ind = 0;
-                foreach (Type gen_arg in scope.CompiledMethod.DeclaringType.GetGenericArguments())
+                foreach (Type gen_arg in declaringType.GetGenericArguments())
                 {
                     if (gen_arg.IsGenericParameter)
                     {
@@ -1072,6 +1093,9 @@ namespace PascalABCCompiler.Parsers
                     }
                     ind++;
                 }
+                sb.Append(interfaceMember && declaringType.IsGenericType
+                    ? FormatInterfaceSignatureType(declaringType, genericArgs, generic_param_args)
+                    : GetShortTypeName(declaringType));
 
             }
             else
@@ -1116,7 +1140,7 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(scope.Name);
             }
 
-            if (scope.CompiledMethod.GetGenericArguments().Length > 0)
+            if (tt.Length > 0)
             {
                 sb.Append(GenericTypesStartBracket);
                 for (int i = gen_ind; i < tt.Length; i++)
@@ -1153,12 +1177,11 @@ namespace PascalABCCompiler.Parsers
                 }
                 sb.Append(GenericTypesEndBracket);
             }
-            sb.Append('(');
-
-            for (int i = 0; i < pis.Length; i++)
+            int firstParameter = scope.IsExtension ? 1 : 0;
+            bool showParameters = !UseCompactPascalSignatures || pis.Length > firstParameter;
+            if (showParameters) sb.Append('(');
+            for (int i = firstParameter; i < pis.Length; i++)
             {
-                if (i == 0 && scope.IsExtension)
-                    continue;
                 if (pis[i].ParameterType.IsByRef)
                     sb.Append("var ");
                 else if (IsParams(pis[i]))
@@ -1202,11 +1225,14 @@ namespace PascalABCCompiler.Parsers
                 if (i < pis.Length - 1)
                     sb.Append(ParameterDelimiter + " ");
             }
-            sb.Append(')');
+            if (showParameters) sb.Append(')');
             string ret_inst_type = null;
             if (scope.ReturnType != null)
             {
-                if (genericArgs != null)
+                Type returnType = scope.CompiledMethod.ReturnType;
+                if (interfaceMember && returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(IEnumerator<>))
+                    ret_inst_type = FormatInterfaceSignatureType(returnType, genericArgs, generic_param_args);
+                else if (genericArgs != null)
                 {
                     ret_inst_type = get_type_instance(scope.CompiledMethod.ReturnType, genericArgs, generic_param_args);
                 }
@@ -1221,11 +1247,26 @@ namespace PascalABCCompiler.Parsers
                     sb.Append(ReturnTypeDelimiter + " " + ret_inst_type);
             }
             //if (scope.CompiledMethod.IsStatic) sb.Append("; static");
-            if (scope.IsVirtual) sb.Append("; virtual");
-            else if (scope.IsAbstract) sb.Append("; abstract");
+            if (!interfaceMember)
+            {
+                if (scope.IsVirtual) sb.Append("; virtual");
+                else if (scope.IsAbstract) sb.Append("; abstract");
+            }
             //else if (scope.CompiledMethod.IsHideBySig) sb.Append("; reintroduce");
             sb.Append(';');
             return sb.ToString();
+        }
+
+        private string FormatInterfaceSignatureType(Type type, List<string> genericArgs, Dictionary<string, string> bindings)
+        {
+            string name = GetShortTypeName(type);
+            int genericStart = name.IndexOf(GenericTypesStartBracket);
+            if (genericStart >= 0)
+                name = name.Substring(0, genericStart);
+            var arguments = type.GetGenericArguments().Select(argument => argument.ContainsGenericParameters
+                ? get_type_instance(argument, genericArgs ?? new List<string>(), bindings)
+                : GetShortTypeName(argument, false));
+            return name + GenericTypesStartBracket + string.Join(", ", arguments) + GenericTypesEndBracket;
         }
 
         // TODO: Адаптировать к многоязычности EVA
@@ -1254,8 +1295,9 @@ namespace PascalABCCompiler.Parsers
                 }
                 sb.Append(GenericTypesEndBracket);
             }
-            sb.Append('(');
             ParameterInfo[] pis = mi.GetParameters();
+            bool showParameters = !UseCompactPascalSignatures || pis.Length > 0;
+            if (showParameters) sb.Append('(');
             for (int i = 0; i < pis.Length; i++)
             {
                 if (pis[i].ParameterType.IsByRef)
@@ -1288,15 +1330,18 @@ namespace PascalABCCompiler.Parsers
                 if (i < pis.Length - 1)
                     sb.Append(ParameterDelimiter + " ");
             }
-            sb.Append(')');
+            if (showParameters) sb.Append(')');
             string ret_inst_type = null;
             if (mi.ReturnType != typeof(void))
             {
                 sb.Append(ReturnTypeDelimiter + " " + GetFullTypeName(mi.ReturnType));
             }
             //if (scope.CompiledMethod.IsStatic) sb.Append("; static");
-            if (mi.IsVirtual && !mi.IsFinal) sb.Append("; virtual");
-            else if (mi.IsAbstract) sb.Append("; abstract");
+            if (!UseCompactPascalSignatures || !mi.DeclaringType.IsInterface)
+            {
+                if (mi.IsVirtual && !mi.IsFinal) sb.Append("; virtual");
+                else if (mi.IsAbstract) sb.Append("; abstract");
+            }
             //else if (scope.CompiledMethod.IsHideBySig) sb.Append("; reintroduce");
             sb.Append(';');
             return sb.ToString();
@@ -1535,8 +1580,15 @@ namespace PascalABCCompiler.Parsers
 
         protected string GetSimpleDescriptionForElementScope(IElementScope scope)
         {
+            return GetSimpleDescriptionForElementScope(scope, spaceLambdaArrows: false);
+        }
+
+        private string GetSimpleDescriptionForElementScope(IElementScope scope, bool spaceLambdaArrows)
+        {
             string type_name = GetSimpleDescription(scope.Type);
             if (type_name.StartsWith("$")) type_name = type_name.Substring(1, type_name.Length - 1);
+            if (spaceLambdaArrows)
+                type_name = System.Text.RegularExpressions.Regex.Replace(type_name, @"[ 	]*->[ 	]*", " -> ");
             return kind_of_param(scope) + scope.Name + ": " + type_name + (scope.ConstantValue != null ? (":=" + scope.ConstantValue.ToString()) : "");
         }
 
@@ -1547,8 +1599,9 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(GetTopScopeName(scope.TopScope));
             sb.Append(scope.Name);
             sb.Append(GetGenericString(scope.TemplateParameters));
-            sb.Append('(');
             IElementScope[] parameters = scope.Parameters;
+            bool showParameters = !UseCompactPascalSignatures || parameters.Length > 0;
+            if (showParameters) sb.Append('(');
             for (int i = 0; i < parameters.Length; i++)
             {
                 sb.Append(GetSimpleDescription(parameters[i]));
@@ -1557,7 +1610,7 @@ namespace PascalABCCompiler.Parsers
                     sb.Append(ParameterDelimiter + " ");
                 }
             }
-            sb.Append(')');
+            if (showParameters) sb.Append(')');
             return sb.ToString();
         }
 

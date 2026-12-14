@@ -1,11 +1,11 @@
 using System;
 using System.ComponentModel;
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 {
-    // ToolStripDropDown has ActivateOnShow=false in Mono. Use the passive
-    // surface, without Show() entering ToolStrip's keyboard/menu tracker.
+    // On Mono use the non-activating drop-down without entering its menu tracker.
     public class PassivePopupWindow : ToolStripDropDown
     {
         protected int ClosedNotifications { get; private set; }
@@ -21,7 +21,20 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
             SetStyle(ControlStyles.Selectable, false);
         }
 
-        protected void ShowPassiveWindow() { base.SetVisibleCore(true); }
+        protected void ShowPassiveWindow()
+        {
+            if (VisualPascalABC.Tools.IsUnix())
+                base.SetVisibleCore(true);
+            else
+                Show(Location); // Windows WinForms restores the location supplied to Show when it opens.
+        }
+
+        protected static Point GetCaretBottom(TextArea textArea)
+        {
+            Point point = textArea.Caret.ScreenPosition;
+            point.Y += textArea.TextView.FontHeight;
+            return textArea.PointToScreen(point);
+        }
 
         protected override void OnClosed(ToolStripDropDownClosedEventArgs e)
         {

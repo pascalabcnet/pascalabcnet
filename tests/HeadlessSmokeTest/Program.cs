@@ -2,6 +2,8 @@ using CodeCompletion;
 using Languages.Facade;
 using Languages.Pascal;
 using PascalABCNet.LanguageServices;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Errors;
 
 foreach (var assembly in new[]
          {
@@ -44,14 +46,27 @@ CodeCompletionBootstrap.Initialize("ru");
 Check(
     PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO == "ru",
     "Russian headless bootstrap is active");
+Check(PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") == "расширение",
+    "Russian code completion label is loaded");
 CodeCompletionBootstrap.Initialize("en");
 Check(
     PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO == "en",
     "English headless bootstrap is active");
+Check(PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") == "extension",
+    "Switching to English loads the English code completion label");
 Console.WriteLine("PASS bootstrap for ru and en");
 
 Check(source.Length > 0, "Pascal source text is loaded");
 Console.WriteLine("PASS Pascal source text loaded");
+
+var lineCountCompiler = new PascalABCCompiler.Compiler();
+foreach (var shortSource in new[] { "##\n//\n//", "##\r\n//\r\n//" })
+{
+    var warnings = new List<CompilerWarning>();
+    var shortProgram = lineCountCompiler.ParseText("ShortProgramLineCount.pas", shortSource, new List<Error>(), warnings);
+    Check(shortProgram is not null && lineCountCompiler.ErrorsList.Count == 0 && lineCountCompiler.LinesCompiled == 3,
+        "empty short program with two comment lines reports three compiled lines");
+}
 
 var controller = new CodeCompletionController();
 var domConverter = controller.Compile(fileName, source);
@@ -281,6 +296,44 @@ Check(
     arrayCompletion.Any(item => item.Label.StartsWith("AsSpan", StringComparison.Ordinal)),
     $"Array completion contains AsSpan; actual: {string.Join(", ", arrayCompletion.Select(item => item.Label))}");
 Console.WriteLine("PASS array AsSpan completion after interactive dot");
+
+const string ifCharId = "file:///IfCharCompletion.pas";
+const string ifCharSource = """
+begin
+  var c := ReadChar;
+  if c.
+end.
+""";
+await languageService.QueueDocumentUpdateAsync(ifCharId, "IfCharCompletion.pas", ifCharSource, version: 1);
+var ifCharItems = await languageService.GetCompletionAfterDotAsync(
+    ifCharId, ifCharSource.IndexOf("c.", StringComparison.Ordinal) + 2);
+Check(ifCharItems.Any(item => item.Label.StartsWith("IsDigit", StringComparison.OrdinalIgnoreCase)),
+    "ReadChar result offers IsDigit in an unfinished if condition");
+await languageService.CloseDocumentAsync(ifCharId);
+
+const string forStringId = "file:///ForStringCompletion.pas";
+const string forStringSource = """
+begin
+  var s := ReadString;
+  for var i := 1 to s.
+end.
+""";
+await languageService.QueueDocumentUpdateAsync(forStringId, "ForStringCompletion.pas", forStringSource, version: 1);
+var forStringItems = await languageService.GetCompletionAfterDotAsync(
+    forStringId, forStringSource.IndexOf("s.", StringComparison.Ordinal) + 2);
+Check(forStringItems.Any(item => string.Equals(item.Label, "Length", StringComparison.OrdinalIgnoreCase)),
+    "ReadString result offers Length in an unfinished for loop bound");
+await languageService.CloseDocumentAsync(forStringId);
+
+var forParseErrors = new List<Error>();
+var forParseWarnings = new List<CompilerWarning>();
+const string earlierMissingDo = "begin for var j := 1 to 3; var s := ReadString; for var i := 1 to s";
+Check(language.Parser.GetCompilationUnit("ForStringCompletion.pas", earlierMissingDo, forParseErrors,
+    forParseWarnings, ParseMode.CompletionPrefix, false) is null && forParseErrors.Count > 0,
+    "Completion recovery still reports a missing do in an earlier loop");
+Check(language.Parser.GetCompilationUnit("ForStringCompletion.pas", "begin for var i := 1 to 3 end.",
+    forParseErrors, forParseWarnings, ParseMode.Normal, false) is null && forParseErrors.Count > 0,
+    "Normal parsing still requires do at the end of a loop header");
 
 const string arraySignatureDocumentId = "file:///ArrayAsSpanSignature.pas";
 const string arraySignatureSource = """

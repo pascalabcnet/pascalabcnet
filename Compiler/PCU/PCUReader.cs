@@ -580,6 +580,19 @@ namespace PascalABCCompiler.PCU
 
                     else
                         throw new NotSupportedException();
+
+                    // Вложенный массив с параметром типа ищет расширение через System.Array.
+                    // Добавляем тот же ленивый символ: иначе поиск не дойдёт до чтения метода.
+                    if (tn.type_special_kind == SemanticTree.type_special_kind.array_kind &&
+                        tn.element_type?.type_special_kind == SemanticTree.type_special_kind.array_kind)
+                    {
+                        type_node element = tn.element_type;
+                        do
+                            element = element.element_type;
+                        while (element?.type_special_kind == SemanticTree.type_special_kind.array_kind);
+                        if (element?.is_generic_parameter == true)
+                            tn.base_type?.Scope?.AddSymbol(names[i].name, si);
+                    }
                 }
             }
         }

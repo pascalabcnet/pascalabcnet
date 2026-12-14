@@ -9,6 +9,6 @@
   
 begin
   var a := new t1;
-  a.p1{@procedure t1.p1();@};
-  a.p2{@procedure t1.p2();@};
+  a.p1{@procedure t1.p1;@};
+  a.p2{@procedure t1.p2;@};
 end.

@@ -165,9 +165,18 @@ namespace VisualPascalABCPlugins
         {
             if (scheduled != null) Invalidate(); // Another keystroke overtook the posted trigger callback.
             if (!active || !enabled()) { Invalidate(); CloseWindow(); return false; }
+            var area = document.TextEditor.ActiveTextAreaControl.TextArea;
+            int caretOffset = area.Caret.Offset;
+            // A second consecutive dot starts a Pascal range. Let the editor insert it.
+            if (ch == '.' && caretOffset > 0 && !area.SelectionManager.HasSomethingSelected &&
+                area.Document.GetCharAt(caretOffset - 1) == '.')
+            {
+                Invalidate();
+                CloseWindow();
+                return false;
+            }
             if (ui.ProcessCompletionKey(ch)) return true;
             if (ch != '.' && ch != ' ') return false;
-            var area = document.TextEditor.ActiveTextAreaControl.TextArea;
             if (ch == ' ' && !FollowsNew(area.Document, area.Caret.Offset)) return false;
             string before = area.Document.TextContent;
             if (Net10PackageDirectiveContext.Parse(before, area.Caret.Offset) != null) return false;

@@ -14,6 +14,11 @@ namespace VisualPascalABCPlugins
 
         public void Handle(Net10CompilerEvent value, Action<string> message, Action<string> status)
         {
+            HandleLocalized(value, message, format => status(format()));
+        }
+
+        public void HandleLocalized(Net10CompilerEvent value, Action<string> message, Action<Func<string>> status)
+        {
             if (value.state == "CompilationStarting" || value.state == "Reloading")
                 UsesPT4 = false;
             else if (value.state == "ReadPCUFile" || value.state == "BeginCompileFile")
@@ -72,19 +77,18 @@ namespace VisualPascalABCPlugins
             if (key != null) message("[.NET 10]" + string.Format(resource(key), file));
             switch (value.state)
             {
-                case "BeginCompileFile": status(".NET 10: " + string.Format(resource("STATETEXT_BEGINCOMPILEFILE{0}"), file)); break;
-                case "CodeGeneration": status(".NET 10: " + string.Format(resource("STATETEXT_CODEGENERATION{0}"), file)); break;
-                case "Reloading": status(".NET 10: " + resource("STATETEXT_RELOADING")); break;
+                case "BeginCompileFile": status(() => ".NET 10: " + string.Format(resource("STATETEXT_BEGINCOMPILEFILE{0}"), file)); break;
+                case "CodeGeneration": status(() => ".NET 10: " + string.Format(resource("STATETEXT_CODEGENERATION{0}"), file)); break;
+                case "Reloading": status(() => ".NET 10: " + resource("STATETEXT_RELOADING")); break;
                 case "Ready":
                     // Initial/reload Ready is not a compilation result. Keep the
                     // platform or previous result until a real phase arrives.
                     if (!compiling) break;
-                    string text = value.errorCount > 0
+                    status(() => ".NET 10: " + (value.errorCount > 0
                         ? string.Format(resource("STATETEXT_{0}_ERROS"), value.errorCount)
                         : value.warningCount > 0
                             ? string.Format(resource("STATETEXT_COMPILATION_SUCCESS_{0}LINES_{1}WARNINGS"), value.linesCompiled, value.warningCount)
-                            : string.Format(resource("STATETEXT_COMPILATION_SUCCESS_{0}LINES"), value.linesCompiled);
-                    status(".NET 10: " + text);
+                            : string.Format(resource("STATETEXT_COMPILATION_SUCCESS_{0}LINES"), value.linesCompiled)));
                     HasResult = compiling;
                     compiling = false;
                     break;

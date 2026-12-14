@@ -68,26 +68,6 @@ function Assert-PreparedRelease {
 Push-Location $repositoryRoot
 try {
     if ($Stage -in @('All', 'Prepare')) {
-        Invoke-ReleaseStep 'Prepare installer samples' {
-            $samples = Join-Path $generators 'Samples'
-            foreach ($entry in @(
-                @{ Name = 'Pas'; Source = (Join-Path $repositoryRoot 'InstallerSamples'); Argument = '..\..\InstallerSamples' },
-                @{ Name = 'BF'; Source = (Join-Path $samples '_svn\BF'); Argument = '_svn\BF' },
-                @{ Name = 'PL0'; Source = (Join-Path $samples '_svn\PL0'); Argument = '_svn\PL0' }
-            )) {
-                if (-not (Test-Path -LiteralPath $entry.Source -PathType Container)) { throw "Missing samples: $($entry.Source)" }
-                $target = [IO.Path]::GetFullPath((Join-Path $samples $entry.Name))
-                if (-not $target.StartsWith($samples + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                    throw "Unsafe samples target: $target"
-                }
-                if (Test-Path -LiteralPath $target) {
-                    Get-ChildItem -LiteralPath $target -Recurse -File | Remove-Item -Force
-                }
-                # GetSamples prefixes BOTH arguments with its executable directory.
-                # Absolute arguments are therefore invalid for this historical tool.
-                Invoke-Checked (Join-Path $samples 'GetSamples.exe') @($entry.Argument, $entry.Name)
-            }
-        }
         Invoke-ReleaseStep 'Prepare version once' {
             New-Item -ItemType Directory -Path (Join-Path $repositoryRoot 'Release') -Force | Out-Null
             if (-not $NoVersionIncrement) {

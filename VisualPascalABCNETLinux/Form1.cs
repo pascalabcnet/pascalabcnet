@@ -480,11 +480,8 @@ namespace VisualPascalABC
             // _DocumentIconGapBottom сделать 5 вместо 2
             // _DocumentTabMaxWidth 600 сделать и в Win версии!!!
 
-            var tabFont = new Font(menuStrip1.Font.FontFamily,
-                9.5f, FontStyle.Regular, GraphicsUnit.Point);
-            MainDockPanel.Theme.Skin.DockPaneStripSkin.TextFont = tabFont;
-            BottomDockPanel.Theme.Skin.DockPaneStripSkin.TextFont = tabFont;
-            Disposed += (s, args) => tabFont.Dispose();
+            MainDockPanel.Theme.Skin.DockPaneStripSkin.TextFont = menuStrip1.Font;
+            BottomDockPanel.Theme.Skin.DockPaneStripSkin.TextFont = menuStrip1.Font;
             statusStrip1.Font = menuStrip1.Font;
             menuStrip1.Padding = new Padding(2, menuStrip1.Padding.Top,
                 menuStrip1.Padding.Right, menuStrip1.Padding.Bottom);

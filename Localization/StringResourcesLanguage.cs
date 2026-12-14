@@ -112,18 +112,39 @@ namespace PascalABCCompiler
                 }
         }
 
+        public static void SetCurrentLanguageByIso(string languageIso)
+        {
+            if (ConfigDirectory == null)
+                LoadDefaultConfig();
+
+            foreach (var language in AccessibleTwoLetterISOHashtable)
+            {
+                if (!string.Equals(language.Value, languageIso, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!string.Equals(CurrentLanguageName, language.Key, StringComparison.OrdinalIgnoreCase))
+                    CurrentLanguageName = language.Key;
+                break;
+            }
+
+            CurrentTwoLetterISO = languageIso;
+        }
+
         private static string currentLanguageName = null;
+        public static event Action LanguageChanged;
         public static string CurrentLanguageName
         {
             get{return currentLanguageName;}
             set
             {
                 if (!AccessibleLanguagesHashtable.ContainsKey(value)) return;
+                bool changed = currentLanguageName != value;
                 currentLanguageName = value;
                 currentTwoLetterISO = AccessibleTwoLetterISOHashtable[value];
                 currentLCID = AccessibleLCIDHashtable[currentTwoLetterISO];
                 StringResources.ResDirectoryName = AccessibleLanguagesHashtable[currentLanguageName];
                 StringResources.UpdateObjectsText();
+                if (changed) LanguageChanged?.Invoke();
             }
         }
 
