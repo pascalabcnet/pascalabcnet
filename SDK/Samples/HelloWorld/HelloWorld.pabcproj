@@ -1,0 +1,6 @@
+<PascalProject FormatVersion="1">
+  <MainFile>Program.pas</MainFile>
+  <TargetFramework>net10.0</TargetFramework>
+  <OutputType>Exe</OutputType>
+  <Platform>Core</Platform>
+</PascalProject>
