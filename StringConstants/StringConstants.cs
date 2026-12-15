@@ -9,6 +9,16 @@ namespace PascalABCCompiler
 {
     public static class StringConstants
     {
+        public const string tuple_type_name = "ValueTuple";
+        public const string tuple_full_type_name = "System." + tuple_type_name;
+        public const string reference_tuple_type_name = "Tuple";
+        public const string reference_tuple_full_type_name = "System." + reference_tuple_type_name;
+
+        public static bool IsTupleTypeName(string name) =>
+            name != null &&
+            (name.StartsWith(tuple_full_type_name + "`", StringComparison.Ordinal) ||
+             name.StartsWith(reference_tuple_full_type_name + "`", StringComparison.Ordinal));
+
         public static Dictionary<string, string> oper_names = new Dictionary<string, string>();
 
         static StringConstants()

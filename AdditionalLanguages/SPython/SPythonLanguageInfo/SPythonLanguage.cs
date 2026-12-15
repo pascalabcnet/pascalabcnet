@@ -1,4 +1,5 @@
 ﻿using Languages.Facade;
+using PascalABCCompiler;
 using PascalABCCompiler.SyntaxTreeConverters;
 using PascalABCCompiler.SystemLibrary;
 using PascalABCCompiler.TreeConverter;
@@ -32,6 +33,7 @@ namespace Languages.SPython
         /// </summary>
         public override void SetSemanticConstants()
         {
+            SemanticRulesConstants.TupleTypeName = StringConstants.tuple_type_name;
             SemanticRulesConstants.ClassBaseType = SystemLibrary.object_type;
             SemanticRulesConstants.StructBaseType = SystemLibrary.value_type;
             SemanticRulesConstants.AddResultVariable = true;

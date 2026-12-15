@@ -1475,7 +1475,7 @@ namespace PascalABCCompiler.Parsers
                 else
                     return "sequence of T";
             }
-            else if (scope.CompiledType.Name != null && scope.CompiledType.Name.Contains("Tuple`"))
+            else if (IsRuntimeTuple(scope.CompiledType))
             {
                 ITypeScope[] instances = scope.GenericInstances;
                 if (instances != null && instances.Length > 0)
@@ -1483,7 +1483,7 @@ namespace PascalABCCompiler.Parsers
                     return get_tuple_string(instances);
                 }
                 else
-                    return "(T1,...)";
+                    return scope.CompiledType.IsGenericTypeDefinition ? "(T1,...)" : get_tuple_string(scope.CompiledType);
             }
             else
             {
@@ -1614,6 +1614,9 @@ namespace PascalABCCompiler.Parsers
             return sb.ToString();
         }
 
+        protected static bool IsRuntimeTuple(Type type) =>
+            type.IsGenericType && StringConstants.IsTupleTypeName(type.GetGenericTypeDefinition().FullName);
+
         protected string get_tuple_string(ITypeScope[] generic_args)
         {
             StringBuilder sb = new StringBuilder();
@@ -1665,8 +1668,7 @@ namespace PascalABCCompiler.Parsers
             ICompiledTypeScope cts = scope as ICompiledTypeScope;
             if (cts == null)
                 return GetSimpleDescription(scope);
-            if (cts.CompiledType.Namespace == "System" &&
-                cts.CompiledType.Name.StartsWith("Tuple`", StringComparison.Ordinal))
+            if (IsRuntimeTuple(cts.CompiledType))
                 return GetSimpleDescriptionForCompiledType(cts, false);
             string s = GetShortName(cts);
             ITypeScope[] instances = scope.GenericInstances;
@@ -1981,6 +1983,9 @@ namespace PascalABCCompiler.Parsers
             }
             if (t.IsArray)
                 return "array of " + get_type_instance(t.GetElementType(), generic_args, generic_param_args, no_alias);
+            if (IsRuntimeTuple(t) && (!no_alias || !t.IsGenericTypeDefinition))
+                return "(" + string.Join(", ", t.GetGenericArguments().Select(
+                    argument => get_type_instance(argument, generic_args, generic_param_args))) + ")";
             if (t.ContainsGenericParameters)
             {
                 if (!no_alias)
@@ -2002,8 +2007,6 @@ namespace PascalABCCompiler.Parsers
                         return getLambdaRepresentation(t, true, generic_args, generic_param_args);
                     else if (t.Name.Contains("Action`"))
                         return getLambdaRepresentation(t, false, generic_args, generic_param_args);
-                    else if (t.Name.Contains("Tuple`"))
-                        return get_tuple_string(t);
                 }
                 string name = GetShortTypeName(t);
                 StringBuilder sb = new StringBuilder();

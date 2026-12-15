@@ -572,7 +572,7 @@ namespace CodeCompletion
                         TypeScope ts = es.sc as TypeScope;
                         if (es.IsIndexedProperty)
                             returned_scope = new ElementScope(ts);
-                        else if (ts.GetFullName() != null && (ts.GetFullName().IndexOf("System.Tuple") == 0 || ts.original_type != null && ts.original_type.GetFullName() != null && ts.original_type.GetFullName().IndexOf("(T1,") == 0))
+                        else if (TypeTable.IsTupleType(ts) || ts.original_type?.GetFullName()?.StartsWith("(T1,", StringComparison.Ordinal) == true)
                         {
                             if (_indexer.indexes.expressions[0] is int32_const)
                             {
@@ -2126,10 +2126,15 @@ namespace CodeCompletion
         }
         public override void visit(tuple_node _tuple_node)
         {
-            method_call mc = new method_call();
-            mc.parameters = _tuple_node.el;
-            mc.dereferencing_value = new dot_node(new ident("Tuple"), new ident(StringConstants.default_constructor_name));
-            mc.visit(this);
+            var elementScopes = new List<SymScope>();
+            foreach (var element in _tuple_node.el.expressions)
+            {
+                returned_scope = null;
+                element?.visit(this);
+                elementScopes.Add(returned_scope);
+            }
+            var tupleType = TypeTable.GetTupleLiteralType(elementScopes);
+            returned_scope = tupleType == null ? null : new ElementScope(tupleType);
         }
 
         public override void visit(diapason_expr_new _diapason_expr_new)

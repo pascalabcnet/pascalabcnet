@@ -1038,7 +1038,7 @@ namespace CodeCompletion
                 TypeScope ts = returned_scope as TypeScope;
                 if (ts is IndexedPropertyType)
                     returned_scope = (ts as IndexedPropertyType).propertyType;
-                else if (ts.GetFullName() != null && (ts.GetFullName().IndexOf("System.Tuple") == 0 || ts.original_type != null && ts.original_type.GetFullName() != null && ts.original_type.GetFullName().IndexOf("(T1,") == 0))
+                else if (TypeTable.IsTupleType(ts) || ts.original_type?.GetFullName()?.StartsWith("(T1,", StringComparison.Ordinal) == true)
                 {
                     if (_indexer.indexes.expressions[0] is int32_const)
                     {
@@ -1599,19 +1599,8 @@ namespace CodeCompletion
                     if (_procedure_header.proc_attributes != null && has_extensionmethod_attr(_procedure_header.proc_attributes.proc_attributes) && _procedure_header.parameters.params_list.Count > 0)
                     {
                         ps.is_extension = true;
-                        if (_procedure_header.parameters.params_list[0].vars_type is enum_type_definition)
-                        {
-                            template_type_reference tuple = new template_type_reference();
-                            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-                            template_param_list tpl = new template_param_list();
-                            enum_type_definition etd = _procedure_header.parameters.params_list[0].vars_type as enum_type_definition;
-                            foreach (enumerator en in etd.enumerators.enumerators)
-                            {
-                                tpl.Add(en.name);
-                            }
-                            tuple.params_list = tpl;
-                            tuple.visit(this);
-                        }
+                        if (_procedure_header.parameters.params_list[0].vars_type is enum_type_definition tupleType)
+                            VisitTupleType(tupleType);
                         else
                             _procedure_header.parameters.params_list[0].vars_type.visit(this);
                         topScope = returned_scope;
@@ -1963,19 +1952,8 @@ namespace CodeCompletion
                     if (_function_header.proc_attributes != null && has_extensionmethod_attr(_function_header.proc_attributes.proc_attributes) && _function_header.parameters.params_list.Count > 0)
                     {
                         ps.is_extension = true;
-                        if (_function_header.parameters.params_list[0].vars_type is enum_type_definition)
-                        {
-                            template_type_reference tuple = new template_type_reference();
-                            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-                            template_param_list tpl = new template_param_list();
-                            enum_type_definition etd = _function_header.parameters.params_list[0].vars_type as enum_type_definition;
-                            foreach (enumerator en in etd.enumerators.enumerators)
-                            {
-                                tpl.Add(en.name);
-                            }
-                            tuple.params_list = tpl;
-                            tuple.visit(this);
-                        }
+                        if (_function_header.parameters.params_list[0].vars_type is enum_type_definition tupleType)
+                            VisitTupleType(tupleType);
                         else
                             _function_header.parameters.params_list[0].vars_type.visit(this);
                         topScope = returned_scope;
@@ -4862,13 +4840,24 @@ namespace CodeCompletion
             cur_scope = tmp;
         }
 
+        private void VisitTupleType(enum_type_definition tupleType)
+        {
+            // Сохраняем типы элементов, в том числе вложенных кортежей и параметров типа.
+            var elementTypes = new List<TypeScope>();
+            foreach (var element in tupleType.enumerators.enumerators)
+            {
+                returned_scope = null;
+                element.name.visit(this);
+                elementTypes.Add(returned_scope is ProcScope procedure
+                    ? new ProcType(procedure)
+                    : returned_scope as TypeScope ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
+            }
+            returned_scope = TypeTable.GetTupleType(elementTypes);
+        }
+
         public override void visit(enum_type_definition _enum_type_definition)
         {
             bool is_tuple = false;
-            template_type_reference tuple = new template_type_reference();
-            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-            template_param_list tpl = new template_param_list();
-            tuple.params_list = tpl;
             if (_enum_type_definition.enumerators != null)
                 foreach (enumerator en in _enum_type_definition.enumerators.enumerators)
                 {
@@ -4892,11 +4881,10 @@ namespace CodeCompletion
                             }
                         }
                     }
-                    tpl.Add(en.name);
                 }
             if (is_tuple)
             {
-                tuple.visit(this);
+                VisitTupleType(_enum_type_definition);
                 return;
             }
             //throw new Exception("The method or operation is not implemented.");
@@ -6235,10 +6223,14 @@ namespace CodeCompletion
         }
         public override void visit(tuple_node _tuple_node)
         {
-            method_call mc = new method_call();
-            mc.parameters = _tuple_node.el;
-            mc.dereferencing_value = new dot_node(new ident("Tuple"), new ident(StringConstants.default_constructor_name));
-            mc.visit(this);
+            var elementScopes = new List<SymScope>();
+            foreach (var element in _tuple_node.el.expressions)
+            {
+                returned_scope = null;
+                element?.visit(this);
+                elementScopes.Add(returned_scope);
+            }
+            returned_scope = TypeTable.GetTupleLiteralType(elementScopes);
         }
 		
 		public override void visit(slice_expr _slice_expr)

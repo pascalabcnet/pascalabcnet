@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using PascalABCCompiler;
 using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.SyntaxTree;
 
 namespace CodeCompletion
 {
@@ -28,6 +29,45 @@ namespace CodeCompletion
         private static Dictionary<Type, CompiledScope> type_cache = new Dictionary<Type, CompiledScope>();
 
         private static readonly CompiledScope[] standardTypes;
+
+        internal static bool IsTupleType(TypeScope scope)
+        {
+            var compiled = scope as ICompiledTypeScope ?? scope?.original_type as ICompiledTypeScope;
+            var type = compiled?.CompiledType;
+            return type != null && type.IsGenericType &&
+                   StringConstants.IsTupleTypeName(type.GetGenericTypeDefinition().FullName);
+        }
+
+        internal static TypeScope GetTupleLiteralType(List<SymScope> elementScopes)
+        {
+            var elementTypes = new List<TypeScope>(elementScopes.Count);
+            foreach (var elementScope in elementScopes)
+            {
+                var scope = elementScope is ElementScope element ? element.sc : elementScope;
+                if (scope is ProcScope procedure)
+                {
+                    bool canCallWithoutArguments = procedure.parameters != null &&
+                        procedure.parameters.TrueForAll(parameter =>
+                            parameter.param_kind == parametr_kind.params_parametr || parameter.cnst_val != null);
+                    scope = canCallWithoutArguments && procedure.return_type != null
+                        ? procedure.return_type : new ProcType(procedure);
+                }
+
+                elementTypes.Add(scope as TypeScope ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
+            }
+            return GetTupleType(elementTypes);
+        }
+
+        internal static TypeScope GetTupleType(List<TypeScope> elementTypes)
+        {
+            // Синтаксис Pascal пока поддерживает кортежи не более чем из семи элементов.
+            if (elementTypes.Count < 2 || elementTypes.Count > 7)
+                return null;
+
+            var definition = typeof(ValueTuple).Assembly.GetType(
+                StringConstants.tuple_full_type_name + "`" + elementTypes.Count);
+            return definition == null ? null : CompiledScope.get_type_instance(definition, elementTypes);
+        }
 
         private static ProcScope int_plus;
         private static ProcScope int_minus;

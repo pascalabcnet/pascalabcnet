@@ -3718,10 +3718,10 @@ namespace PascalABCCompiler.TreeConverter
 
                 var l = new List<ident>();
                 l.Add(new ident("?System")); // System не должно быть найдено в пользовательском коде
-                l.Add(new ident("Tuple"));
+                l.Add(new ident(SemanticRulesConstants.TupleTypeName));
 
                 var tp = new template_param_list(lt);
-                // значит, это Tuple - создать его, обойти и выйти
+                // Построить тип кортежа, выбранный для текущего языка.
                 var ttr = new SyntaxTree.template_type_reference(new named_type_reference(l), tp, _enum_type_definition.source_context);
                 visit(ttr);
                 return;
@@ -17452,11 +17452,14 @@ namespace PascalABCCompiler.TreeConverter
             {
                 if (tn == null)
                     return expr;
-                if (expr is SyntaxTree.array_const && tn.BaseFullName != null && tn.BaseFullName.StartsWith("System.Tuple") && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
+                if (expr is SyntaxTree.array_const && StringConstants.IsTupleTypeName(tn.BaseFullName) && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
                 {
                     method_call mc = new method_call();
                     mc.parameters = (expr as SyntaxTree.array_const).elements;
-                    mc.dereferencing_value = new dot_node(new ident("Tuple", expr.source_context), new ident("Create", expr.source_context), expr.source_context);
+                    var tupleTypeName = tn.BaseFullName.StartsWith(StringConstants.tuple_full_type_name, StringComparison.Ordinal)
+                        ? StringConstants.tuple_type_name : StringConstants.reference_tuple_type_name;
+                    mc.dereferencing_value = new dot_node(new dot_node(new ident("?System", expr.source_context),
+                        new ident(tupleTypeName, expr.source_context)), new ident("Create", expr.source_context), expr.source_context);
                     return mc;
                 }
                 else if (expr is SyntaxTree.bracket_expr && (tn.type_special_kind == SemanticTree.type_special_kind.array_kind || tn.type_special_kind == SemanticTree.type_special_kind.array_wrapper))
@@ -17567,7 +17570,7 @@ namespace PascalABCCompiler.TreeConverter
 
                 if (tn.type_special_kind != SemanticTree.type_special_kind.array_kind &&
                     tn.type_special_kind != SemanticTree.type_special_kind.array_wrapper && 
-                    !tn.BaseFullName.StartsWith("System.Tuple") &&
+                    !StringConstants.IsTupleTypeName(tn.BaseFullName) &&
                     _var_def_statement.inital_value is SyntaxTree.array_const ac)
                 {
                     AddError(get_location(_var_def_statement), "IMPOSSIBLE_TO_CONVERT_ARRAY_CONST_TO_{0}", tn);
@@ -22462,7 +22465,7 @@ namespace PascalABCCompiler.TreeConverter
 
         public bool IsTupleType(Type t)
         {
-            return !t.IsArray && (t.FullName.StartsWith("System.Tuple") || t.FullName.StartsWith("System.ValueTuple"));
+            return t.IsGenericType && StringConstants.IsTupleTypeName(t.GetGenericTypeDefinition().FullName);
         }
 
         public bool IsKeyValuePairType(Type t)
