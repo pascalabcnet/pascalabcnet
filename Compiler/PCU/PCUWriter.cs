@@ -72,6 +72,7 @@ namespace PascalABCCompiler.PCU
         public int base_class_off;
         public int interf_impl_off;
         public NameRef[] names;
+        internal List<NameRef> hashed_methods;
 
         public ClassInfo(int names_pos, int def_prop_off, int base_class_off, int interf_impl_off, NameRef[] names)
         {
@@ -90,7 +91,8 @@ namespace PascalABCCompiler.PCU
         NamespaceFunctionHash,
         NamespaceVariableHash,
         NamespaceConstantHash,
-        NamespaceTypeHash
+        NamespaceTypeHash,
+        ClassMethodHash
 	}
 
     //
@@ -235,6 +237,8 @@ namespace PascalABCCompiler.PCU
         private readonly Dictionary<ImportedEntity, definition_node> namedImports = new Dictionary<ImportedEntity, definition_node>();
         private readonly Dictionary<common_type_node, ImportedEntity> namedTypeImports = new Dictionary<common_type_node, ImportedEntity>();
         private static readonly Dictionary<definition_node, ulong> namespaceDeclarationHashes = new Dictionary<definition_node, ulong>();
+        private readonly Dictionary<ImportedEntity, common_method_node> classMethodImports = new Dictionary<ImportedEntity, common_method_node>();
+        private static readonly Dictionary<common_method_node, ulong> classMethodHashes = new Dictionary<common_method_node, ulong>();
 		private List<string> ref_assemblies = new List<string>();//список подключаемых сборок, заполняется в процессе
 		private Dictionary<Assembly,int> assm_refs = new Dictionary<Assembly,int>();//таблица для привязывания сборки
         private Dictionary<definition_node, int> func_codes = new Dictionary<definition_node, int>();//таблица, хранящая смещения тел методов в PCU
@@ -293,6 +297,7 @@ namespace PascalABCCompiler.PCU
         {
             gl_members.Clear();
             namespaceDeclarationHashes.Clear();
+            classMethodHashes.Clear();
             not_comp_members.Clear();
             foreach (PCUWriter pw in AllWriters)
                 if (pw.ext_offsets.Count > 0)
@@ -535,7 +540,18 @@ namespace PascalABCCompiler.PCU
             fbw.Write(pcu_file.imp_entitles.Length);
             foreach (var import in pcu_file.imp_entitles)
             {
-                if (namedImports.TryGetValue(import, out var declaration) &&
+                if (classMethodImports.TryGetValue(import, out var method) &&
+                    classMethodHashes.TryGetValue(method, out var methodHash) &&
+                    namespaceDeclarationHashes.TryGetValue(method.cont_type, out var typeHash))
+                {
+                    // Два ключа: класс в модуле и метод внутри класса.
+                    fbw.Write((byte)ImportKind.ClassMethodHash);
+                    fbw.Write(GetUnitToken(method.cont_type.comprehensive_namespace));
+                    fbw.Write(importHashes.Count);
+                    importHashes.Add(typeHash);
+                    importHashes.Add(methodHash);
+                }
+                else if (namedImports.TryGetValue(import, out var declaration) &&
                     namespaceDeclarationHashes.TryGetValue(declaration, out var hash))
                 {
                     var kind = declaration is namespace_variable ? ImportKind.NamespaceVariableHash
@@ -783,6 +799,11 @@ namespace PascalABCCompiler.PCU
         internal static void RecordNamespaceDeclarationHash(definition_node declaration, ulong hash)
         {
             namespaceDeclarationHashes[declaration] = hash;
+        }
+
+        internal static void RecordClassMethodHash(common_method_node method, ulong hash)
+        {
+            classMethodHashes[method] = hash;
         }
 
         public static void AddExternalMember(definition_node dn, int offset)
@@ -2277,8 +2298,13 @@ namespace PascalABCCompiler.PCU
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
 			ext_members[meth] = ie;
+            if (CanHashMethod(meth) && meth.cont_type.comprehensive_namespace.cont_unit != cun)
+                classMethodImports.Add(ie, meth);
 			return offset;
 		}
+
+        private static bool CanHashMethod(common_method_node method) =>
+            !method.is_constructor && !method.is_generic_function && !method.is_generic_function_instance;
 
         private void WriteEventReference(event_node ev)
         {
@@ -2925,6 +2951,33 @@ namespace PascalABCCompiler.PCU
                 name_pool[type.events[i - j]] = names[i];
                 size += names[i].Size;
             }
+            List<NameRef> hashedMethods = null;
+            if (type.methods.Count != 0 && type.is_class && !type.IsInterface && !type.IsDelegate && PcuSymbolKey.IsNamedPascalType(type))
+            {
+                var methodsByHash = new Dictionary<ulong, common_method_node>();
+                using (var symbolKeys = new PcuSymbolKey(unit.Language.CaseSensitive))
+                {
+                    foreach (var method in type.methods)
+                    {
+                        if (!CanHashMethod(method))
+                            continue;
+                        ulong hash = symbolKeys.GetMethodHash(method);
+                        // При совпадении ключей оставляем этим методам ссылки по смещению.
+                        methodsByHash[hash] = methodsByHash.ContainsKey(hash) ? null : method;
+                    }
+                }
+                foreach (var pair in methodsByHash)
+                {
+                    if (pair.Value == null)
+                        continue;
+                    var entry = name_pool[pair.Value];
+                    entry.DeclarationHash = pair.Key;
+                    RecordClassMethodHash(pair.Value, pair.Key);
+                    (hashedMethods ?? (hashedMethods = new List<NameRef>())).Add(entry);
+                }
+            }
+            // Разреженная таблица хешей после основной таблицы членов класса.
+            size += sizeof(int) + (hashedMethods?.Count ?? 0) * (sizeof(ulong) + sizeof(int));
             bw.BaseStream.Seek(size, SeekOrigin.Current);
             /*VisitConstantInTypeDefinitions(type);
 			VisitFieldDefinitions(type);
@@ -2945,7 +2998,7 @@ namespace PascalABCCompiler.PCU
 				bw.Write(names[i].offset);
 			}
 			bw.BaseStream.Seek(tmp,SeekOrigin.Begin);*/
-            ClassInfo ci = new ClassInfo(pos, def_prop_off, base_class_off, interface_impl_off, names);
+            ClassInfo ci = new ClassInfo(pos, def_prop_off, base_class_off, interface_impl_off, names) { hashed_methods = hashedMethods };
             class_info[type] = ci;
         }
 
@@ -3100,6 +3153,13 @@ namespace PascalABCCompiler.PCU
                 bw.Write(names[i].always_restore);
                 bw.Write(names[i].is_static);
             }
+            bw.Write(ci.hashed_methods?.Count ?? 0);
+            if (ci.hashed_methods != null)
+                foreach (var method in ci.hashed_methods)
+                {
+                    bw.Write(method.DeclarationHash);
+                    bw.Write(method.offset);
+                }
             bw.BaseStream.Seek(tmp, SeekOrigin.Begin);
         }
 

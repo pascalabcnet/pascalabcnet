@@ -84,13 +84,31 @@ namespace PascalABCCompiler.PCU
                     writer.Write((node as common_type_node)?.generic_params?.Count ?? 0);
 
                 writer.Flush();
-                var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
-                // Первые восемь байт SHA-256 в фиксированном порядке, независимо от архитектуры.
-                ulong value = 0;
-                for (int i = 0; i < sizeof(ulong); i++)
-                    value |= (ulong)bytes[i] << (8 * i);
-                return new NameRef(name, index) { DeclarationKind = kind, DeclarationHash = value };
+                return new NameRef(name, index) { DeclarationKind = kind, DeclarationHash = ComputeHash(data) };
             }
+        }
+
+        internal ulong GetMethodHash(common_method_node method)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+            {
+                writer.Write(caseSensitive ? method.name : method.name.ToUpperInvariant());
+                writer.Write(method.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                WriteSignature(writer, method);
+                writer.Flush();
+                return ComputeHash(data);
+            }
+        }
+
+        private ulong ComputeHash(MemoryStream data)
+        {
+            var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
+            // Первые восемь байт SHA-256 в фиксированном порядке, независимо от архитектуры.
+            ulong value = 0;
+            for (int i = 0; i < sizeof(ulong); i++)
+                value |= (ulong)bytes[i] << (8 * i);
+            return value;
         }
 
         private static void WriteSignature(BinaryWriter writer, function_node function)

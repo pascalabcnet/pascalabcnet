@@ -47,6 +47,8 @@ namespace PascalABCCompiler.PCU
         private ulong[] importedDeclarationHashes;
         private Dictionary<int, ulong> namespaceDeclarationHashesByOffset;
         private Dictionary<(ImportKind, ulong), NameRef> namespaceDeclarationsByHash;
+        private readonly Dictionary<(int, ulong), int> classMethodsByHash = new Dictionary<(int, ulong), int>();
+        private readonly Dictionary<int, ulong> classMethodHashesByOffset = new Dictionary<int, ulong>();
         private Dictionary<int, definition_node> members = new Dictionary<int, definition_node>(64);//таблица<int,definition_node> для связывания смещений с сущностями
         private List<definition_node> impl_members = new List<definition_node>(64);//список, хранящий десериализованные имплементационные сущности
         private List<definition_node> int_members = new List<definition_node>(64);//список, хранящий десериализованные интерфейсные сущности
@@ -734,7 +736,7 @@ namespace PascalABCCompiler.PCU
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
 			br.BaseStream.Seek(num_imp_entity*ImportedEntity.GetClassSize(),SeekOrigin.Current);
             int hashCount = br.ReadInt32();
-            if (hashCount < 0 || hashCount > num_imp_entity ||
+            if (hashCount < 0 || hashCount > 2L * num_imp_entity ||
                 hashCount > (br.BaseStream.Length - br.BaseStream.Position) / sizeof(ulong))
                 InvalidUnitDetected();
             importedDeclarationHashes = new ulong[hashCount];
@@ -1360,12 +1362,16 @@ namespace PascalABCCompiler.PCU
                 throw new InvalidPCUFile(unit_name);
 
             var pr = GetPCUReaderForUnitId(unitId);
-            pr.EnsureNamespaceDeclarationIndex();
-            if (!pr.namespaceDeclarationsByHash.TryGetValue((kind, importedDeclarationHashes[token]), out var entry) || entry == null)
-                throw new InvalidPCUFile(unit_name);
-
-            offset = entry.offset;
+            offset = FindNamespaceDeclaration(pr, kind, importedDeclarationHashes[token]);
             return pr;
+        }
+
+        private int FindNamespaceDeclaration(PCUReader pr, ImportKind kind, ulong hash)
+        {
+            pr.EnsureNamespaceDeclarationIndex();
+            if (!pr.namespaceDeclarationsByHash.TryGetValue((kind, hash), out var entry) || entry == null)
+                throw new InvalidPCUFile(unit_name);
+            return entry.offset;
         }
 
         private common_namespace_function_node ReadCommonExtNamespaceFunc()
@@ -1424,7 +1430,20 @@ namespace PascalABCCompiler.PCU
 
         private common_method_node ReadCommonExtMethod()
         {
-            br.ReadByte();
+            var kind = (ImportKind)br.ReadByte();
+            if (kind == ImportKind.ClassMethodHash)
+            {
+                int unitId = br.ReadInt32();
+                int token = br.ReadInt32();
+                if (unitId < 0 || unitId >= pcu_file.incl_modules.Length ||
+                    token < 0 || token >= importedDeclarationHashes.Length - 1)
+                    throw new InvalidPCUFile(unit_name);
+
+                var reader = GetPCUReaderForUnitId(unitId);
+                int typeOffset = FindNamespaceDeclaration(reader, ImportKind.NamespaceTypeHash, importedDeclarationHashes[token]);
+                return reader.GetClassMethodByHash(typeOffset, importedDeclarationHashes[token + 1]);
+            }
+
             int offset = br.ReadInt32();
             int tmp = (int)br.BaseStream.Position;
             br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
@@ -1948,6 +1967,8 @@ namespace PascalABCCompiler.PCU
             for (int i = 0; i < num_par; i++)
                 cmn.parameters.AddElement(GetParameter(cmn));
             cmn.cont_type = (common_type_node)GetTypeReference(br.ReadInt32());
+            if (classMethodHashesByOffset.TryGetValue(offset, out var methodHash))
+                PCUWriter.RecordClassMethodHash(cmn, methodHash);
             if (name==null || true)
                 cmn.SetName(GetStringInClass(cmn.cont_type, name_ref));
             cmn.attributes.AddRange(GetAttributes());
@@ -2050,6 +2071,21 @@ namespace PascalABCCompiler.PCU
 
             br.BaseStream.Seek(tmp, SeekOrigin.Begin);
             return cmn;
+        }
+
+        private common_method_node GetClassMethodByHash(int typeOffset, ulong hash)
+        {
+            var key = (typeOffset, hash);
+            if (!classMethodsByHash.TryGetValue(key, out int methodOffset))
+            {
+                // Чтение класса восстанавливает его оглавление, но не требует разбора всех методов.
+                GetTypeReference(typeOffset);
+                if (!classMethodsByHash.TryGetValue(key, out methodOffset))
+                    throw new InvalidPCUFile(unit_name);
+            }
+            if (methodOffset < 0)
+                throw new InvalidPCUFile(unit_name);
+            return GetClassMethod(methodOffset);
         }
 
         private definition_node CreateInterfaceEvent(string name, int offset)
@@ -2451,6 +2487,7 @@ namespace PascalABCCompiler.PCU
             }
 
             class_names[ctn] = AddClassMemberNames(scope);
+            ReadClassMethodHashes(offset);
             if (flag == 1) ctn.default_property = GetPropertyNode(def_prop_off);
             //ivan
             if (ctn.IsEnum)
@@ -2825,6 +2862,25 @@ namespace PascalABCCompiler.PCU
                 names[i] = name;
             }
             return names;
+        }
+
+        private void ReadClassMethodHashes(int typeOffset)
+        {
+            int count = br.ReadInt32();
+            if (count < 0 || count > (br.BaseStream.Length - br.BaseStream.Position) / (sizeof(ulong) + sizeof(int)))
+                throw new InvalidPCUFile(unit_name);
+            for (int i = 0; i < count; i++)
+            {
+                ulong hash = br.ReadUInt64();
+                int offset = br.ReadInt32();
+                classMethodHashesByOffset[offset] = hash;
+                var key = (typeOffset, hash);
+                // При коллизии не выбираем произвольно одну из перегрузок.
+                if (classMethodsByHash.TryGetValue(key, out int previous) && previous != offset)
+                    classMethodsByHash[key] = -1;
+                else
+                    classMethodsByHash[key] = offset;
+            }
         }
 
 
@@ -4528,14 +4584,18 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as common_method_node;
-            common_method_node meth = null;
+            long position = br.BaseStream.Position;
+            try
             {
-                int tmp = (int)br.BaseStream.Position;
                 br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-                meth = ReadCommonExtMethod();
-                br.BaseStream.Seek(tmp, SeekOrigin.Begin);
+                var method = ReadCommonExtMethod();
+                ext_members[offset] = method;
+                return method;
             }
-            return meth;
+            finally
+            {
+                br.BaseStream.Seek(position, SeekOrigin.Begin);
+            }
         }
 
         private common_method_node GetMethodByOffset(int offset)

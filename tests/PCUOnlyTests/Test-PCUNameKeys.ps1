@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 138 } else { 139 }
+        $expectedVersion = if ($Target -eq 'net472') { 142 } else { 143 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -663,3 +663,102 @@ try {
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old PCUs find relocated type A directly and through a type synonym"
 Write-Host "PASS [$Target]: old PCU finds relocated generic class TBox<T>"
+
+# Сдвигаем и класс, и обе целочисленные перегрузки. В зависимом PCU нет вызова конструктора.
+$methodsBeforeDir = Join-Path $work 'methods-before'
+$methodsAfterDir = Join-Path $work 'methods-after'
+$methodsConsumerDir = Join-Path $work 'methods-consumer'
+$methodsSource = @'
+unit MethodOrigin;
+
+interface
+
+type
+  TNumbers = class
+    public
+    static function StaticValue(x: integer): integer := x + 10;
+    static function StaticValue(x: real): integer := 1000;
+    function InstanceValue(x: integer): integer := x + 20;
+    function InstanceValue(x: real): integer := 2000;
+  end;
+  TPadding = class end;
+
+implementation
+
+end.
+'@
+
+foreach ($directory in @($methodsBeforeDir, $methodsAfterDir, $methodsConsumerDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+foreach ($directory in @($methodsBeforeDir, $methodsAfterDir)) {
+    $text = $methodsSource
+    if ($directory -eq $methodsAfterDir) {
+        $text = $text -replace '(?m)^  TPadding = class end;\r?\n', ''
+        $text = $text -replace '(  TNumbers = class)', ('  TPadding = class end;' + [Environment]::NewLine + '$1')
+        $text = $text -replace '(    static function StaticValue\(x: integer\).*;)(\r?\n)(    static function StaticValue\(x: real\).*;)', '$3$2$1'
+        $text = $text -replace '(    function InstanceValue\(x: integer\).*;)(\r?\n)(    function InstanceValue\(x: real\).*;)', '$3$2$1'
+    }
+    Set-Content -LiteralPath (Join-Path $directory 'MethodOrigin.pas') -Value $text -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $directory 'BuildMethods.pas') -Value 'uses MethodOrigin; begin end.' -Encoding ASCII
+    Push-Location $directory
+    try { Invoke-PcuCompiler @('/pcuonly', 'BuildMethods.pas', $directory) }
+    finally { Pop-Location }
+}
+
+$beforeClass = @(Read-PcuNames (Join-Path $methodsBeforeDir 'MethodOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 -and $_.Name -eq 'TNumbers' })
+$afterClass = @(Read-PcuNames (Join-Path $methodsAfterDir 'MethodOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 -and $_.Name -eq 'TNumbers' })
+if ($beforeClass.Count -ne 1 -or $afterClass.Count -ne 1 -or
+    $beforeClass[0].Hash -ne $afterClass[0].Hash -or $beforeClass[0].Offset -eq $afterClass[0].Offset) {
+    throw "Expected a stable hash and a different offset for TNumbers; files: $work"
+}
+
+Set-Content -LiteralPath (Join-Path $methodsBeforeDir 'MethodCalc.pas') -Encoding ASCII -Value @'
+unit MethodCalc;
+
+interface
+
+uses MethodOrigin;
+
+function CallStatic(x: integer): integer;
+function CallInstance(a: TNumbers; x: integer): integer;
+
+implementation
+
+function CallStatic(x: integer): integer := TNumbers.StaticValue(x);
+function CallInstance(a: TNumbers; x: integer): integer := a.InstanceValue(x);
+
+end.
+'@
+Set-Content -LiteralPath (Join-Path $methodsBeforeDir 'BuildMethodCalc.pas') -Value 'uses MethodCalc; begin end.' -Encoding ASCII
+Push-Location $methodsBeforeDir
+try {
+    Move-Item -LiteralPath 'MethodOrigin.pas' -Destination 'MethodOrigin.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildMethodCalc.pas', $methodsBeforeDir)
+}
+finally { Pop-Location }
+
+Copy-Item -LiteralPath (Join-Path $methodsBeforeDir 'MethodCalc.pcu') -Destination $methodsConsumerDir
+Copy-Item -LiteralPath (Join-Path $methodsAfterDir 'MethodOrigin.pcu') -Destination $methodsConsumerDir
+Set-Content -LiteralPath (Join-Path $methodsConsumerDir 'CheckMethods.pas') -Encoding ASCII -Value @'
+uses MethodCalc, MethodOrigin;
+
+begin
+  var a := new TNumbers;
+  if CallStatic(7) <> 17 then Halt(1);
+  if CallInstance(a, 7) <> 27 then Halt(2);
+  Println('METHODS_OK');
+end.
+'@
+Push-Location $methodsConsumerDir
+try {
+    $calcHash = (Get-FileHash -LiteralPath 'MethodCalc.pcu').Hash
+    Invoke-PcuCompiler @('CheckMethods.pas', $methodsConsumerDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckMethods.exe' } else { & dotnet '.\CheckMethods.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'METHODS_OK') {
+        throw "Old MethodCalc.pcu failed to resolve relocated methods (exit $LASTEXITCODE); files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'MethodCalc.pcu').Hash -ne $calcHash) { throw 'MethodCalc.pcu was rewritten' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old PCU calls relocated static and instance method overloads"
