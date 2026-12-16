@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -32,14 +33,28 @@ namespace PascalABCCompiler.PCU
         internal static bool IsNamedPascalType(common_type_node type)
         {
             if (type.semantic_node_type != semantic_node_type.common_type_node || type.comprehensive_namespace == null ||
-                type.original_template != null || type.is_generic_type_definition || type.is_generic_type_instance ||
+                type.original_template != null || type.is_generic_type_instance ||
                 type.is_generic_parameter)
                 return false;
 
             string name = type.name;
             if (string.IsNullOrEmpty(name) || !(char.IsLetter(name[0]) || name[0] == '_'))
                 return false;
-            for (int i = 1; i < name.Length; i++)
+
+            int identifierLength = name.Length;
+            if (type.is_generic_type_definition)
+            {
+                if (!type.is_class || type.IsInterface || type.IsDelegate || type.generic_params == null || type.generic_params.Count == 0)
+                    return false;
+
+                // В оглавлении имя обычного generic-класса записано с арностью: TBox`1.
+                string suffix = StringConstants.generic_params_infix + type.generic_params.Count.ToString(CultureInfo.InvariantCulture);
+                if (!name.EndsWith(suffix, StringComparison.Ordinal))
+                    return false;
+                identifierLength -= suffix.Length;
+            }
+
+            for (int i = 1; i < identifierLength; i++)
                 if (!(char.IsLetterOrDigit(name[i]) || name[i] == '_'))
                     return false;
             return true;

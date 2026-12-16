@@ -539,6 +539,8 @@ interface
 type
   A = class end;
   B = class end;
+  TBox<T> = class end;
+  TAlt<T> = class end;
 
 implementation
 
@@ -564,6 +566,7 @@ interface
 
 function DirectType: System.Type;
 function AliasedType: System.Type;
+function GenericBoxType: System.Type;
 
 implementation
 
@@ -571,6 +574,7 @@ uses TypesOrigin, TypeAliases;
 
 function DirectType: System.Type := typeof(TypesOrigin.A);
 function AliasedType: System.Type := typeof(TypeAliases.AliasA);
+function GenericBoxType: System.Type := typeof(TBox<integer>);
 
 end.
 '@
@@ -579,6 +583,7 @@ foreach ($directory in @($typeBeforeDir, $typeAfterDir)) {
     if ($directory -eq $typeAfterDir) {
         $text = $text -replace '(  A = class end;)(\r?\n)(  B = class end;)', '$3$2$1'
         if ($text -eq $typeSource) { throw 'Fixture did not reorder types' }
+        $text = $text -replace '(  TBox<T> = class end;)(\r?\n)(  TAlt<T> = class end;)', '$3$2$1'
     }
 
     Set-Content -LiteralPath (Join-Path $directory 'TypesOrigin.pas') -Value $text -Encoding ASCII
@@ -608,6 +613,19 @@ if ($beforeType.Count -ne 1 -or $afterType.Count -ne 1 -or
     throw 'Expected a stable hash and a different offset for type A'
 }
 
+# Старое смещение открытого generic-класса должно теперь указывать на другой класс той же арности.
+$oldBox = @(Read-PcuNames (Join-Path $typeBeforeDir 'TypesOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 -and $_.Name -eq 'TBox`1' })
+$newTypes = @(Read-PcuNames (Join-Path $typeAfterDir 'TypesOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 })
+$newBox = @($newTypes | Where-Object Name -eq 'TBox`1')
+$newAlt = @($newTypes | Where-Object Name -eq 'TAlt`1')
+if ($oldBox.Count -ne 1 -or $newBox.Count -ne 1 -or $newAlt.Count -ne 1) {
+    throw "Missing generic classes in TypesOrigin.pcu; files: $work"
+}
+if ($oldBox[0].Hash -ne $newBox[0].Hash -or $newBox[0].Hash -eq $newAlt[0].Hash -or
+    $oldBox[0].Offset -eq $newBox[0].Offset -or $oldBox[0].Offset -ne $newAlt[0].Offset) {
+    throw "Expected a stable hash for TBox<T> and TAlt<T> at its old offset; files: $work"
+}
+
 foreach ($file in @('TypeAliases.pcu', 'TypeCalc.pcu')) {
     Copy-Item -LiteralPath (Join-Path $typeBeforeDir $file) -Destination $typeConsumerDir
 }
@@ -620,6 +638,8 @@ begin
   if AliasedType <> DirectType then Halt(2);
   if typeof(AliasA) <> DirectType then Halt(3);
   Println('TYPES_OK');
+  if GenericBoxType <> typeof(TBox<integer>) then Halt(4);
+  Println('GENERIC_TYPES_OK');
 end.
 '@
 Set-Content -LiteralPath (Join-Path $typeConsumerDir 'CheckTypes.pas') -Value $checkTypes -Encoding ASCII
@@ -629,8 +649,11 @@ try {
     $aliasHash = (Get-FileHash -LiteralPath 'TypeAliases.pcu').Hash
     Invoke-PcuCompiler @('CheckTypes.pas', $typeConsumerDir)
     $output = if ($Target -eq 'net472') { & '.\CheckTypes.exe' } else { & dotnet '.\CheckTypes.exe' }
-    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'TYPES_OK') {
+    if ($output -notcontains 'TYPES_OK') {
         throw "Old PCUs failed to resolve relocated type A and its synonym; files: $work"
+    }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'GENERIC_TYPES_OK') {
+        throw "Old TypeCalc.pcu failed to resolve relocated TBox<T> (exit $LASTEXITCODE); files: $work"
     }
     if ((Get-FileHash -LiteralPath 'TypeCalc.pcu').Hash -ne $calcHash -or
         (Get-FileHash -LiteralPath 'TypeAliases.pcu').Hash -ne $aliasHash) {
@@ -639,3 +662,4 @@ try {
 }
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old PCUs find relocated type A directly and through a type synonym"
+Write-Host "PASS [$Target]: old PCU finds relocated generic class TBox<T>"
