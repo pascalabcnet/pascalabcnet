@@ -1,4 +1,4 @@
-﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
+// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.IO;
@@ -86,7 +86,8 @@ namespace PascalABCCompiler.PCU
     //вид импортируемой сущности
 	public enum ImportKind {
 		Common,
-		DotNet
+		DotNet,
+        NamespaceFunctionHash
 	}
 
     //
@@ -116,7 +117,7 @@ namespace PascalABCCompiler.PCU
 	public class ImportedEntity {
 		public ImportKind flag; //откуда импортируется сущность (сборка или PCU)
 		public int num_unit;//
-		public int offset;//для PCU - смещение в модуле, содержащем сущность, для .NET - MetadataToken сущности
+		public int offset;//смещение в PCU, MetadataToken .NET или номер хеша функции
 		
         public int index;//индекс записи в списке импортируемых сущностей (не сериализуется)
 		
@@ -185,6 +186,8 @@ namespace PascalABCCompiler.PCU
         
         public NameRef[] names; //список имен интерфейсной части модуля
 		public string[] incl_modules; //список подключаемых модулей
+        // NUL не может быть частью пути. Такие зависимости нужны только для чтения ссылок.
+        internal const char LinkOnlyUnitPrefix = '\0';
 		public string[] used_namespaces;
 		public string[] ref_assemblies; //список подключаемых сборок
         public DotNetNameRef[] dotnet_names;
@@ -226,6 +229,8 @@ namespace PascalABCCompiler.PCU
         private Dictionary<definition_node, NameRef> impl_name_pool = new Dictionary<definition_node, NameRef>();//то же для implementation - части
         //\ssyy
         private List<ImportedEntity> imp_entitles = new List<ImportedEntity>();//список импортируемых сущностей, заполняется в процессе
+        private readonly Dictionary<ImportedEntity, common_namespace_function_node> importedFunctions = new Dictionary<ImportedEntity, common_namespace_function_node>();
+        private static readonly Dictionary<common_namespace_function_node, ulong> namespaceFunctionHashes = new Dictionary<common_namespace_function_node, ulong>();
 		private List<string> ref_assemblies = new List<string>();//список подключаемых сборок, заполняется в процессе
 		private Dictionary<Assembly,int> assm_refs = new Dictionary<Assembly,int>();//таблица для привязывания сборки
         private Dictionary<definition_node, int> func_codes = new Dictionary<definition_node, int>();//таблица, хранящая смещения тел методов в PCU
@@ -283,6 +288,7 @@ namespace PascalABCCompiler.PCU
         public static void Clear()
         {
             gl_members.Clear();
+            namespaceFunctionHashes.Clear();
             not_comp_members.Clear();
             foreach (PCUWriter pw in AllWriters)
                 if (pw.ext_offsets.Count > 0)
@@ -519,13 +525,31 @@ namespace PascalABCCompiler.PCU
                 WriteDebugInfo(fbw,pcu_file.compiler_directives[i].location);
             }
 
+            // Размер записи импорта не меняется: у функции вместо смещения
+            // в другом PCU пишем индекс в списке хешей.
+            var functionHashes = new List<ulong>();
             fbw.Write(pcu_file.imp_entitles.Length);
-			for (int i=0; i<pcu_file.imp_entitles.Length; i++)
-			{
-				fbw.Write((byte)pcu_file.imp_entitles[i].flag);
-				fbw.Write(pcu_file.imp_entitles[i].num_unit);
-				fbw.Write(pcu_file.imp_entitles[i].offset);
-			}
+            foreach (var import in pcu_file.imp_entitles)
+            {
+                if (importedFunctions.TryGetValue(import, out var function) &&
+                    namespaceFunctionHashes.TryGetValue(function, out var hash))
+                {
+                    fbw.Write((byte)ImportKind.NamespaceFunctionHash);
+                    fbw.Write(import.num_unit);
+                    fbw.Write(functionHashes.Count);
+                    functionHashes.Add(hash);
+                }
+                else
+                {
+                    // Без оглавления модуля (например, {$savepcu false}) сохраняем прежний импорт.
+                    fbw.Write((byte)import.flag);
+                    fbw.Write(import.num_unit);
+                    fbw.Write(import.offset);
+                }
+            }
+            fbw.Write(functionHashes.Count);
+            foreach (var hash in functionHashes)
+                fbw.Write(hash);
 
             //ssyy
             fbw.Write(pcu_file.interface_synonyms_offset);
@@ -748,6 +772,11 @@ namespace PascalABCCompiler.PCU
 		}
 		
         //добавить внешнюю сущность
+        internal static void RecordNamespaceFunctionHash(common_namespace_function_node function, ulong hash)
+        {
+            namespaceFunctionHashes[function] = hash;
+        }
+
         public static void AddExternalMember(definition_node dn, int offset)
         {
             gl_members[dn] = offset;
@@ -889,6 +918,7 @@ namespace PascalABCCompiler.PCU
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.functions[i - j].name, i,
                     cur_cnn.functions[i - j].return_value_type == null ? PcuDeclarationKind.Procedure : PcuDeclarationKind.Function,
                     cur_cnn.functions[i - j]);
+                RecordNamespaceFunctionHash(cur_cnn.functions[i - j], name_array[i].DeclarationHash);
                 if (cur_cnn.functions[i - j].ConnectedToType != null)
                 {
                     name_array[i].special_scope = 1;
@@ -1244,6 +1274,26 @@ namespace PascalABCCompiler.PCU
             return used_units[ns.cont_unit as common_unit_node];
 		}
 		
+        private int GetFunctionUnitToken(common_namespace_function_node function)
+        {
+            var owner = (common_unit_node)function.namespace_node.cont_unit;
+            if (used_units.TryGetValue(owner, out int token))
+                return token;
+
+            // При реэкспорте имя доступно через посредника, но узел функции
+            // по-прежнему принадлежит исходному модулю. Не добавляем его в uses.
+            var ownerUnit = compiler.UnitsTopologicallySortedList.Find(candidate => candidate.SemanticTree == owner);
+            if (ownerUnit == null)
+                throw new InvalidOperationException($"Cannot find the module '{owner.unit_name}' of the imported function '{function.name}'");
+
+            string path = Compiler.GetUnitPath(unit, ownerUnit);
+            token = pcu_file.incl_modules.Length;
+            Array.Resize(ref pcu_file.incl_modules, token + 1);
+            pcu_file.incl_modules[token] = PCUFile.LinkOnlyUnitPrefix + path;
+            used_units.Add(owner, token);
+            return token;
+        }
+
         private int GetTokenForNetEntity(FieldInfo val)
         {
             int off=0;
@@ -1747,8 +1797,10 @@ namespace PascalABCCompiler.PCU
             }
 			ie = new ImportedEntity();
 			ie.flag = ImportKind.Common;
-			ie.num_unit = GetUnitToken(fn.namespace_node);
+			ie.num_unit = GetFunctionUnitToken(fn);
 			ie.offset = GetExternalOffset(fn);
+            if (ie.num_unit >= 0)
+                importedFunctions.Add(ie, fn);
 			int offset = imp_entitles.Count*ie.GetSize();
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);

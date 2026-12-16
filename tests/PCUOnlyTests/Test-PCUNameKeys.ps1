@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 126 } else { 127 }
+        $expectedVersion = if ($Target -eq 'net472') { 132 } else { 133 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -121,3 +121,217 @@ foreach ($name in $expected.Keys) {
 }
 if (-not $moved) { throw 'Fixture did not change any declaration offsets' }
 Write-Host "PASS [$Target]: PCU name kinds, stable hashes, distinct overloads and reading saved PCU"
+
+# Готовый Calc.pcu должен пережить замену MathOps.pcu без исходника Calc.
+$callerDir = Join-Path $work 'caller'
+$replacementDir = Join-Path $work 'replacement'
+$consumerDir = Join-Path $work 'consumer'
+$incompatibleDir = Join-Path $work 'incompatible'
+foreach ($directory in @($callerDir, $replacementDir, $consumerDir, $incompatibleDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+$mathSource = @'
+unit MathOps;
+
+interface
+
+const Marker = 1;
+
+function Square(x: integer): integer; overload;
+function Square(x: real): real; overload;
+procedure Advance(var value: integer);
+function Constrained<T>(value: T): integer; where T: class;
+function InterfaceOrder<T>(value: T): integer; where T: System.IComparable, System.IConvertible;
+
+implementation
+
+function Square(x: integer): integer := x * x;
+function Square(x: real): real := x * x;
+procedure Advance(var value: integer) := Inc(value);
+function Constrained<T>(value: T): integer; where T: class;
+begin
+  Result := 100;
+end;
+
+function InterfaceOrder<T>(value: T): integer; where T: System.IComparable, System.IConvertible;
+begin
+  Result := 0;
+end;
+
+function Square(Self: real): real; extensionmethod := -1;
+
+end.
+'@
+$calcSource = @'
+unit Calc;
+
+interface
+
+function Compute: integer;
+
+implementation
+
+uses MathOps;
+
+function Compute: integer;
+begin
+  var value := Square(4);
+  Advance(value);
+  Result := value + Round(Square(2.5) * 4) + Constrained('text');
+end;
+
+end.
+'@
+Set-Content -LiteralPath (Join-Path $callerDir 'MathOps.pas') -Value $mathSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $callerDir 'Calc.pas') -Value $calcSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $callerDir 'BuildMath.pas') -Value 'uses MathOps; begin end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $callerDir 'BuildCalc.pas') -Value 'uses Calc; begin end.' -Encoding ASCII
+Push-Location $callerDir
+try {
+    Invoke-PcuCompiler @('/pcuonly', 'BuildMath.pas', $callerDir)
+    Move-Item -LiteralPath 'MathOps.pas' -Destination 'MathOps.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildCalc.pas', $callerDir)
+}
+finally { Pop-Location }
+
+# Новая константа сдвигает записи в теле; изменённые результаты доказывают, что вызывается новый MathOps.
+$replacement = $mathSource.Replace('const Marker', ('const Padding = 123456;' + [Environment]::NewLine + 'const Marker'))
+$replacement = $replacement.Replace('integer := x * x;', 'integer := x * x + 10;').Replace('real := x * x;', 'real := x * x + 1;')
+$replacement = $replacement.Replace('Inc(value);', 'Inc(value, 2);')
+$replacement = $replacement.Replace('System.IComparable, System.IConvertible', 'System.IConvertible, System.IComparable')
+Set-Content -LiteralPath (Join-Path $replacementDir 'MathOps.pas') -Value $replacement -Encoding ASCII
+Copy-Item -LiteralPath (Join-Path $callerDir 'BuildMath.pas') -Destination $replacementDir
+Push-Location $replacementDir
+try { Invoke-PcuCompiler @('/pcuonly', 'BuildMath.pas', $replacementDir) }
+finally { Pop-Location }
+
+$oldMath = @(Read-PcuNames (Join-Path $callerDir 'MathOps.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Name -in @('Square', 'Advance') })
+$newMath = @(Read-PcuNames (Join-Path $replacementDir 'MathOps.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Name -in @('Square', 'Advance') })
+if ($oldMath.Count -ne 3 -or $newMath.Count -ne 3) { throw 'Expected two overloads and one procedure in MathOps' }
+$extension = @(Read-PcuNames (Join-Path $replacementDir 'MathOps.pcu') |
+    Where-Object { $_.Scope -eq 'implementation' -and $_.Name -eq 'Square' })
+if ($extension.Count -ne 1 -or $newMath.Hash -contains $extension[0].Hash) {
+    throw 'The free function and its same-signature extension must have distinct hashes'
+}
+
+foreach ($entry in $oldMath) {
+    $match = @($newMath | Where-Object Hash -eq $entry.Hash)
+    if ($match.Count -ne 1 -or $match[0].Offset -eq $entry.Offset) {
+        throw "Expected a stable hash and a different offset for $($entry.Name); files: $work"
+    }
+}
+
+function Get-InterfaceFunctionHash([string]$path, [string]$name) {
+    $entry = @(Read-PcuNames $path | Where-Object { $_.Scope -eq 'interface' -and $_.Name -eq $name })
+    if ($entry.Count -ne 1 -or $entry[0].Kind -ne 2) { throw "Expected one function $name in $path" }
+    return $entry[0].Hash
+}
+$originalMathPath = Join-Path $callerDir 'MathOps.pcu'
+$newMathPath = Join-Path $replacementDir 'MathOps.pcu'
+if ((Get-InterfaceFunctionHash $originalMathPath 'InterfaceOrder') -ne (Get-InterfaceFunctionHash $newMathPath 'InterfaceOrder')) {
+    throw 'Changing the order of interface constraints changed the hash'
+}
+
+Copy-Item -LiteralPath (Join-Path $callerDir 'Calc.pcu') -Destination $consumerDir
+Copy-Item -LiteralPath (Join-Path $replacementDir 'MathOps.pcu') -Destination $consumerDir
+Set-Content -LiteralPath (Join-Path $consumerDir 'CheckCalc.pas') -Value 'uses Calc; begin if Compute <> 157 then Halt(1); Println(''CALC_OK'') end.' -Encoding ASCII
+Push-Location $consumerDir
+try {
+    $calcHash = (Get-FileHash -LiteralPath 'Calc.pcu').Hash
+    Invoke-PcuCompiler @('CheckCalc.pas', $consumerDir)
+    if ((Get-FileHash -LiteralPath 'Calc.pcu').Hash -ne $calcHash) { throw 'Calc.pcu was rewritten' }
+    $output = if ($Target -eq 'net472') { & '.\CheckCalc.exe' } else { & dotnet '.\CheckCalc.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'CALC_OK') { throw "Old Calc.pcu failed to use new MathOps.pcu; files: $work" }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old Calc.pcu calls relocated declarations in new MathOps.pcu; constraint order is ignored"
+
+# У старого Calc исходника нет, а прежний Constrained<string> больше не допустим.
+$incompatibleSource = $replacement.Replace('where T: class;', 'where T: record;')
+Set-Content -LiteralPath (Join-Path $incompatibleDir 'MathOps.pas') -Value $incompatibleSource -Encoding ASCII
+Copy-Item -LiteralPath (Join-Path $callerDir 'BuildMath.pas') -Destination $incompatibleDir
+Push-Location $incompatibleDir
+try { Invoke-PcuCompiler @('/pcuonly', 'BuildMath.pas', $incompatibleDir) }
+finally { Pop-Location }
+
+$oldHash = Get-InterfaceFunctionHash $originalMathPath 'Constrained'
+$incompatiblePcu = Join-Path $incompatibleDir 'MathOps.pcu'
+if ($oldHash -eq (Get-InterfaceFunctionHash $incompatiblePcu 'Constrained')) {
+    throw 'Changing where T: class to where T: record did not change the hash'
+}
+Copy-Item -LiteralPath $incompatiblePcu -Destination $consumerDir -Force
+Set-Content -LiteralPath (Join-Path $consumerDir 'RejectCalc.pas') -Value 'uses Calc; begin Println(Compute) end.' -Encoding ASCII
+Push-Location $consumerDir
+try {
+    $rejected = $false
+    try { Invoke-PcuCompiler @('RejectCalc.pas', $consumerDir) }
+    catch {
+        if ($_.Exception.Message -notmatch 'Invalid unit Calc') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'Old Calc.pcu was accepted after changing the generic constraint' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old Calc.pcu is rejected after changing where T: class to where T: record"
+
+
+# MathOps заменяется новым PCU, а посредник и Calc остаются в старом виде.
+$reexportDir = Join-Path $work 'reexport'
+New-Item -ItemType Directory -Path $reexportDir -Force | Out-Null
+Copy-Item -LiteralPath $originalMathPath -Destination $reexportDir
+$relaySource = @'
+unit MathRelay;
+
+interface
+
+uses MathOps;
+
+export MathOps.Square as Sqr;
+
+implementation
+
+end.
+'@
+$aliasCalcSource = @'
+unit Calc;
+
+interface
+
+function CheckReexport: boolean;
+
+implementation
+
+uses MathRelay;
+
+function CheckReexport: boolean := (Sqr(4) = 26) and (Sqr(2.5) = 7.25);
+
+end.
+'@
+Set-Content -LiteralPath (Join-Path $reexportDir 'MathRelay.pas') -Value $relaySource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $reexportDir 'Calc.pas') -Value $aliasCalcSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $reexportDir 'BuildRelay.pas') -Value 'uses MathRelay; begin end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $reexportDir 'BuildCalc.pas') -Value 'uses Calc; begin end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $reexportDir 'CheckAlias.pas') -Value 'uses Calc; begin if not CheckReexport then Halt(1); Println(''REEXPORT_OK'') end.' -Encoding ASCII
+Push-Location $reexportDir
+try {
+    Invoke-PcuCompiler @('/pcuonly', 'BuildRelay.pas', $reexportDir)
+    Move-Item -LiteralPath 'MathRelay.pas' -Destination 'MathRelay.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildCalc.pas', $reexportDir)
+    Move-Item -LiteralPath 'Calc.pas' -Destination 'Calc.pas.hidden'
+
+    $relayHash = (Get-FileHash -LiteralPath 'MathRelay.pcu').Hash
+    $calcHash = (Get-FileHash -LiteralPath 'Calc.pcu').Hash
+    Copy-Item -LiteralPath $newMathPath -Destination (Join-Path $reexportDir 'MathOps.pcu') -Force
+
+    Invoke-PcuCompiler @('CheckAlias.pas', $reexportDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckAlias.exe' } else { & dotnet '.\CheckAlias.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'REEXPORT_OK') {
+        throw "Old PCUs failed to call relocated overloads through reexport; files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'MathRelay.pcu').Hash -ne $relayHash -or
+        (Get-FileHash -LiteralPath 'Calc.pcu').Hash -ne $calcHash) {
+        throw 'A dependent PCU was rewritten'
+    }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old MathRelay.pcu and Calc.pcu work with relocated overloads through reexport as"

@@ -43,6 +43,10 @@ namespace PascalABCCompiler.PCU
 		private string dir;
         private int start_pos;//смещение относительно начала PCU-файла, по которому находятся описание всех сущностей модуля
 		private int ext_pos;//смещение относительно начала PCU-файла, по которому находится список импорт. сущностей
+        private int scopeUnitCount;
+        private ulong[] importedFunctionHashes;
+        private Dictionary<int, ulong> namespaceFunctionHashesByOffset;
+        private Dictionary<ulong, NameRef> namespaceFunctionsByHash;
         private Dictionary<int, definition_node> members = new Dictionary<int, definition_node>(64);//таблица<int,definition_node> для связывания смещений с сущностями
         private List<definition_node> impl_members = new List<definition_node>(64);//список, хранящий десериализованные имплементационные сущности
         private List<definition_node> int_members = new List<definition_node>(64);//список, хранящий десериализованные интерфейсные сущности
@@ -73,6 +77,12 @@ namespace PascalABCCompiler.PCU
         {
             members[offset] = dn;
             AddReadOrWritedDefinitionNode(dn, offset);
+            if (dn is common_namespace_function_node function)
+            {
+                EnsureNamespaceFunctionIndex();
+                if (namespaceFunctionHashesByOffset.TryGetValue(offset, out var hash))
+                    PCUWriter.RecordNamespaceFunctionHash(function, hash);
+            }
         }
 
         internal void RemoveMember(int offset, definition_node dn)
@@ -413,8 +423,11 @@ namespace PascalABCCompiler.PCU
                     {
                         var sub_u = pr.GetCompilationUnit(used_unit_fname, this.readDebugInfo, currentUnitLanguage);
                         if (sub_u == null) return true;
-                        this.unit.InterfaceUsedDirectUnits.Add(sub_u.SemanticTree, sub_u);
-                        this.unit.InterfaceUsedUnits.AddElement(sub_u.SemanticTree, pcu_file.incl_modules[i]);
+                        if (i < scopeUnitCount)
+                        {
+                            this.unit.InterfaceUsedDirectUnits.Add(sub_u.SemanticTree, sub_u);
+                            this.unit.InterfaceUsedUnits.AddElement(sub_u.SemanticTree, pcu_file.incl_modules[i]);
+                        }
                     }
                 }
                 if (need == false) need = pr.need;
@@ -663,9 +676,19 @@ namespace PascalABCCompiler.PCU
             //\ssyy
 			int num_incl = br.ReadInt32();
 			pcu_file.incl_modules = new string[num_incl];
+            scopeUnitCount = num_incl;
 			for (int i=0; i<num_incl; i++)
 			{
-				pcu_file.incl_modules[i] = br.ReadString();
+                string dependency = br.ReadString();
+                if (dependency.Length != 0 && dependency[0] == PCUFile.LinkOnlyUnitPrefix)
+                {
+                    scopeUnitCount = Math.Min(scopeUnitCount, i);
+                    dependency = dependency.Substring(1);
+                }
+                else if (i >= scopeUnitCount)
+                    InvalidUnitDetected(); // Служебные зависимости всегда стоят в конце.
+
+                pcu_file.incl_modules[i] = dependency;
 			}
 			int num_used_ns = br.ReadInt32();
 			pcu_file.used_namespaces = new string[num_used_ns];
@@ -710,6 +733,13 @@ namespace PascalABCCompiler.PCU
 			ext_pos = (int)br.BaseStream.Position;
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
 			br.BaseStream.Seek(num_imp_entity*ImportedEntity.GetClassSize(),SeekOrigin.Current);
+            int hashCount = br.ReadInt32();
+            if (hashCount < 0 || hashCount > num_imp_entity ||
+                hashCount > (br.BaseStream.Length - br.BaseStream.Position) / sizeof(ulong))
+                InvalidUnitDetected();
+            importedFunctionHashes = new ulong[hashCount];
+            for (int i = 0; i < hashCount; i++)
+                importedFunctionHashes[i] = br.ReadUInt64();
 
             //ssyy
             /*int num_int_syn = br.ReadInt32();
@@ -1266,13 +1296,56 @@ namespace PascalABCCompiler.PCU
 			return ctn;
 		}
 
-        //получение импортируемой функции
+        private void EnsureNamespaceFunctionIndex()
+        {
+            if (namespaceFunctionsByHash != null)
+                return;
+
+            namespaceFunctionsByHash = new Dictionary<ulong, NameRef>();
+            namespaceFunctionHashesByOffset = new Dictionary<int, ulong>();
+            IndexNamespaceFunctions(pcu_file.names);
+            IndexNamespaceFunctions(pcu_file.implementation_names);
+        }
+
+        private void IndexNamespaceFunctions(NameRef[] entries)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.DeclarationKind != PcuDeclarationKind.Function &&
+                    entry.DeclarationKind != PcuDeclarationKind.Procedure)
+                    continue;
+                namespaceFunctionHashesByOffset[entry.offset] = entry.DeclarationHash;
+                if (namespaceFunctionsByHash.TryGetValue(entry.DeclarationHash, out var existing))
+                {
+                    // Не выбираем произвольно одну из записей при коллизии.
+                    if (existing != null && existing.offset != entry.offset)
+                        namespaceFunctionsByHash[entry.DeclarationHash] = null;
+                }
+                else
+                    namespaceFunctionsByHash.Add(entry.DeclarationHash, entry);
+            }
+        }
+
+        // Получение импортируемой функции или процедуры.
         private common_namespace_function_node ReadCommonExtNamespaceFunc()
-		{
-			br.ReadByte();
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetNamespaceFunction(br.ReadInt32());
-		}
+        {
+            var kind = (ImportKind)br.ReadByte();
+            int unitId = br.ReadInt32();
+            int token = br.ReadInt32();
+            if (kind == ImportKind.Common)
+                return GetPCUReaderForUnitId(unitId).GetNamespaceFunction(token);
+
+            if (kind != ImportKind.NamespaceFunctionHash || unitId < 0 || unitId >= pcu_file.incl_modules.Length ||
+                (uint)token >= (uint)importedFunctionHashes.Length)
+                throw new InvalidPCUFile(unit_name);
+
+            var pr = GetPCUReaderForUnitId(unitId);
+            pr.EnsureNamespaceFunctionIndex();
+            if (!pr.namespaceFunctionsByHash.TryGetValue(importedFunctionHashes[token], out var entry) || entry == null)
+                throw new InvalidPCUFile(unit_name);
+
+            return pr.GetNamespaceFunction(entry.offset);
+        }
 
 		private namespace_variable ReadExtNamespaceVariable()
 		{
@@ -2531,7 +2604,7 @@ namespace PascalABCCompiler.PCU
             if (cun.implementation_scope.TopScopeArray.Length == 0 && unl2 != null)
             {
                 //формируем implementation - область
-                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(unl2, pcu_file.incl_modules.Length);
+                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(unl2, scopeUnitCount);
             }
 
             tc = new template_class(t_d, name, cun.namespaces[0], doc, unl);
@@ -4268,14 +4341,22 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as common_namespace_function_node;
-            common_namespace_function_node cnf = null;
-			{
-				int tmp = (int)br.BaseStream.Position;
-				br.BaseStream.Seek(ext_pos+offset,SeekOrigin.Begin);
-				cnf = ReadCommonExtNamespaceFunc();
-				br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-			}
-			return cnf;
+            var stream = br.BaseStream;
+            long position = stream.Position;
+            try
+            {
+                stream.Seek(ext_pos + offset, SeekOrigin.Begin);
+                var function = ReadCommonExtNamespaceFunc();
+                if (function == null)
+                    throw new InvalidPCUFile(unit_name);
+                ext_members[offset] = function;
+                return function;
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                    stream.Seek(position, SeekOrigin.Begin);
+            }
 		}
 
         private common_method_node GetMethodByOffset()

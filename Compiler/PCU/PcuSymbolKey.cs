@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -36,7 +37,12 @@ namespace PascalABCCompiler.PCU
                 writer.Write((byte)kind);
                 writer.Write(caseSensitive ? name : name.ToUpperInvariant());
                 if (node is common_namespace_function_node function)
+                {
+                    // Обычная функция и расширение могут иметь одинаковые параметры.
+                    WriteType(writer, function.ConnectedToType);
                     WriteSignature(writer, function);
+                    WriteGenericConstraints(writer, function);
+                }
                 else if (node is template_class template)
                     writer.Write((template.type_dec?.type_name as template_type_name)?.template_args?.idents.Count ?? 0);
                 else if (kind == PcuDeclarationKind.Type)
@@ -64,6 +70,37 @@ namespace PascalABCCompiler.PCU
                 WriteType(writer, parameter.type);
             }
             WriteType(writer, function.return_value_type);
+        }
+
+        private static void WriteGenericConstraints(BinaryWriter writer, common_namespace_function_node function)
+        {
+            // Число параметров уже записано в сигнатуре. Ограничения идут по позиции параметра.
+            if (function.generic_params == null)
+                return;
+
+            foreach (common_type_node parameter in function.generic_params)
+            {
+                writer.Write(parameter.is_class);
+                writer.Write(parameter.is_value);
+                writer.Write(parameter.has_explicit_default_constructor);
+                WriteType(writer, parameter.base_type);
+
+                // Сравниваем сериализованные ключи типов, а не имена из исходника.
+                var interfaceKeys = new SortedSet<string>(StringComparer.Ordinal);
+                foreach (type_node constraint in parameter.ImplementingInterfacesOrEmpty)
+                {
+                    using (var data = new MemoryStream())
+                    using (var key = new BinaryWriter(data, Encoding.UTF8, true))
+                    {
+                        WriteType(key, constraint);
+                        key.Flush();
+                        interfaceKeys.Add(Convert.ToBase64String(data.GetBuffer(), 0, (int)data.Length));
+                    }
+                }
+                writer.Write(interfaceKeys.Count);
+                foreach (var key in interfaceKeys)
+                    writer.Write(key);
+            }
         }
 
         private static void WriteType(BinaryWriter writer, type_node type)
