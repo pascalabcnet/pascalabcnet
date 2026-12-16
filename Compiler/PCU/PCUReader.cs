@@ -2624,20 +2624,7 @@ namespace PascalABCCompiler.PCU
                 pdi_list.Add(new procedure_definition_info(c_m_n, p_d));
             }
 
-            //(ssyy) Далее формируем список областей видимости, которые
-            //подключаются к модулю. Вообще-то шаблоны классов этим
-            //заниматься не должны, но кроме них этот список
-            //никому не нужен (по состоянию на 01.06.2007).
-            if (cun.scope.TopScopeArray.Length == 0)
-            {
-                cun.scope.TopScopeArray = MakeTopScopeArray(unl, pcu_file.interface_uses_count);
-            }
-
-            if (cun.implementation_scope.TopScopeArray.Length == 0 && unl2 != null)
-            {
-                //формируем implementation - область
-                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(unl2, scopeUnitCount);
-            }
+            EnsureTemplateModuleScopes(unl, unl2);
 
             tc = new template_class(t_d, name, cun.namespaces[0], doc, unl);
             tc.external_methods = pdi_list;
@@ -2650,6 +2637,16 @@ namespace PascalABCCompiler.PCU
             cun.namespaces[0].scope.AddSymbol(name, new SymbolInfo(tc));
 
             return tc;
+        }
+
+        private void EnsureTemplateModuleScopes(using_namespace_list interfaceUsings, using_namespace_list implementationUsings)
+        {
+            // Синтаксическое дерево шаблона разбирается в контексте модуля, где он объявлен.
+            if (cun.scope.TopScopeArray.Length == 0)
+                cun.scope.TopScopeArray = MakeTopScopeArray(interfaceUsings, pcu_file.interface_uses_count);
+
+            if (cun.implementation_scope.TopScopeArray.Length == 0 && implementationUsings != null)
+                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(implementationUsings, scopeUnitCount);
         }
 
         /*private type_synonym CreateTypeSynonym()
