@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 142 } else { 143 }
+        $expectedVersion = if ($Target -eq 'net472') { 144 } else { 145 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -664,9 +664,10 @@ finally { Pop-Location }
 Write-Host "PASS [$Target]: old PCUs find relocated type A directly and through a type synonym"
 Write-Host "PASS [$Target]: old PCU finds relocated generic class TBox<T>"
 
-# Сдвигаем и класс, и обе целочисленные перегрузки. В зависимом PCU нет вызова конструктора.
+# Сдвигаем класс, обычные методы, конструктор и generic-метод. Порядок ограничений несущественен.
 $methodsBeforeDir = Join-Path $work 'methods-before'
 $methodsAfterDir = Join-Path $work 'methods-after'
+$methodsChangedDir = Join-Path $work 'methods-changed'
 $methodsConsumerDir = Join-Path $work 'methods-consumer'
 $methodsSource = @'
 unit MethodOrigin;
@@ -676,10 +677,15 @@ interface
 type
   TNumbers = class
     public
+    Stored: integer;
     static function StaticValue(x: integer): integer := x + 10;
     static function StaticValue(x: real): integer := 1000;
     function InstanceValue(x: integer): integer := x + 20;
     function InstanceValue(x: real): integer := 2000;
+    constructor Create(x: integer); begin Stored := x + 30 end;
+    constructor Create(x: real); begin Stored := 3000 end;
+    function GenericValue<T>(x: T): integer; where T: System.IComparable, System.IConvertible; begin Result := 40 end;
+    function GenericOther<T>(x: T): integer; where T: System.IComparable; begin Result := 4000 end;
   end;
   TPadding = class end;
 
@@ -688,16 +694,25 @@ implementation
 end.
 '@
 
-foreach ($directory in @($methodsBeforeDir, $methodsAfterDir, $methodsConsumerDir)) {
+foreach ($directory in @($methodsBeforeDir, $methodsAfterDir, $methodsChangedDir, $methodsConsumerDir)) {
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
 }
-foreach ($directory in @($methodsBeforeDir, $methodsAfterDir)) {
+foreach ($directory in @($methodsBeforeDir, $methodsAfterDir, $methodsChangedDir)) {
     $text = $methodsSource
-    if ($directory -eq $methodsAfterDir) {
+    if ($directory -ne $methodsBeforeDir) {
         $text = $text -replace '(?m)^  TPadding = class end;\r?\n', ''
         $text = $text -replace '(  TNumbers = class)', ('  TPadding = class end;' + [Environment]::NewLine + '$1')
         $text = $text -replace '(    static function StaticValue\(x: integer\).*;)(\r?\n)(    static function StaticValue\(x: real\).*;)', '$3$2$1'
         $text = $text -replace '(    function InstanceValue\(x: integer\).*;)(\r?\n)(    function InstanceValue\(x: real\).*;)', '$3$2$1'
+        $text = $text -replace '(    constructor Create\(x: integer\).*;)(\r?\n)(    constructor Create\(x: real\).*;)', '$3$2$1'
+        $text = $text -replace '(    function GenericValue<T>.*;)(\r?\n)(    function GenericOther<T>.*;)', '$3$2$1'
+        if ($directory -eq $methodsChangedDir) {
+            # string остаётся допустимым аргументом. Отклонить старую ссылку должен именно хеш.
+            $text = $text.Replace('System.IComparable, System.IConvertible', 'System.IComparable')
+        }
+        else {
+            $text = $text.Replace('System.IComparable, System.IConvertible', 'System.IConvertible, System.IComparable')
+        }
     }
     Set-Content -LiteralPath (Join-Path $directory 'MethodOrigin.pas') -Value $text -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $directory 'BuildMethods.pas') -Value 'uses MethodOrigin; begin end.' -Encoding ASCII
@@ -722,11 +737,15 @@ uses MethodOrigin;
 
 function CallStatic(x: integer): integer;
 function CallInstance(a: TNumbers; x: integer): integer;
+function CallConstructor(x: integer): TNumbers;
+function CallGeneric(a: TNumbers; x: string): integer;
 
 implementation
 
 function CallStatic(x: integer): integer := TNumbers.StaticValue(x);
 function CallInstance(a: TNumbers; x: integer): integer := a.InstanceValue(x);
+function CallConstructor(x: integer): TNumbers := new TNumbers(x);
+function CallGeneric(a: TNumbers; x: string): integer := a.GenericValue(x);
 
 end.
 '@
@@ -744,9 +763,11 @@ Set-Content -LiteralPath (Join-Path $methodsConsumerDir 'CheckMethods.pas') -Enc
 uses MethodCalc, MethodOrigin;
 
 begin
-  var a := new TNumbers;
+  var a := CallConstructor(7);
   if CallStatic(7) <> 17 then Halt(1);
   if CallInstance(a, 7) <> 27 then Halt(2);
+  if a.Stored <> 37 then Halt(3);
+  if CallGeneric(a, 'abc') <> 40 then Halt(4);
   Println('METHODS_OK');
 end.
 '@
@@ -761,4 +782,26 @@ try {
     if ((Get-FileHash -LiteralPath 'MethodCalc.pcu').Hash -ne $calcHash) { throw 'MethodCalc.pcu was rewritten' }
 }
 finally { Pop-Location }
-Write-Host "PASS [$Target]: old PCU calls relocated static and instance method overloads"
+Write-Host "PASS [$Target]: old PCU calls relocated methods, constructor and generic method; constraint order is ignored"
+
+Copy-Item -LiteralPath (Join-Path $methodsChangedDir 'MethodOrigin.pcu') -Destination $methodsConsumerDir -Force
+Set-Content -LiteralPath (Join-Path $methodsConsumerDir 'CheckNewConstraint.pas') -Encoding ASCII -Value @'
+uses MethodOrigin;
+begin
+  var a := new TNumbers(7);
+  Println(a.GenericValue('abc'));
+end.
+'@
+Push-Location $methodsConsumerDir
+try {
+    Invoke-PcuCompiler @('CheckNewConstraint.pas', $methodsConsumerDir)
+    $rejected = $false
+    try { Invoke-PcuCompiler @('CheckMethods.pas', $methodsConsumerDir) }
+    catch {
+        if ($_.Exception.Message -notmatch 'Invalid unit MethodCalc') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'Old MethodCalc.pcu was accepted after changing the generic method constraint' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old PCU is rejected after changing a generic method constraint"

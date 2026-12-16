@@ -94,8 +94,10 @@ namespace PascalABCCompiler.PCU
             using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
             {
                 writer.Write(caseSensitive ? method.name : method.name.ToUpperInvariant());
+                writer.Write(method.is_constructor);
                 writer.Write(method.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
                 WriteSignature(writer, method);
+                WriteGenericConstraints(writer, method);
                 writer.Flush();
                 return ComputeHash(data);
             }
@@ -125,7 +127,7 @@ namespace PascalABCCompiler.PCU
             WriteType(writer, function.return_value_type);
         }
 
-        private static void WriteGenericConstraints(BinaryWriter writer, common_namespace_function_node function)
+        private static void WriteGenericConstraints(BinaryWriter writer, common_function_node function)
         {
             // Число параметров уже записано в сигнатуре. Ограничения идут по позиции параметра.
             if (function.generic_params == null)

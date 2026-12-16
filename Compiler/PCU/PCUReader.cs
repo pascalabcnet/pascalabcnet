@@ -1441,7 +1441,7 @@ namespace PascalABCCompiler.PCU
 
                 var reader = GetPCUReaderForUnitId(unitId);
                 int typeOffset = FindNamespaceDeclaration(reader, ImportKind.NamespaceTypeHash, importedDeclarationHashes[token]);
-                return reader.GetClassMethodByHash(typeOffset, importedDeclarationHashes[token + 1]);
+                return reader.GetClassMethodByHash(typeOffset, importedDeclarationHashes[token + 1], unit_name);
             }
 
             int offset = br.ReadInt32();
@@ -2073,7 +2073,7 @@ namespace PascalABCCompiler.PCU
             return cmn;
         }
 
-        private common_method_node GetClassMethodByHash(int typeOffset, ulong hash)
+        private common_method_node GetClassMethodByHash(int typeOffset, ulong hash, string importingUnit)
         {
             var key = (typeOffset, hash);
             if (!classMethodsByHash.TryGetValue(key, out int methodOffset))
@@ -2081,10 +2081,10 @@ namespace PascalABCCompiler.PCU
                 // Чтение класса восстанавливает его оглавление, но не требует разбора всех методов.
                 GetTypeReference(typeOffset);
                 if (!classMethodsByHash.TryGetValue(key, out methodOffset))
-                    throw new InvalidPCUFile(unit_name);
+                    throw new InvalidPCUFile(importingUnit);
             }
             if (methodOffset < 0)
-                throw new InvalidPCUFile(unit_name);
+                throw new InvalidPCUFile(importingUnit);
             return GetClassMethod(methodOffset);
         }
 

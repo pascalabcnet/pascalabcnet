@@ -2304,7 +2304,7 @@ namespace PascalABCCompiler.PCU
 		}
 
         private static bool CanHashMethod(common_method_node method) =>
-            !method.is_constructor && !method.is_generic_function && !method.is_generic_function_instance;
+            !method.is_generic_function_instance;
 
         private void WriteEventReference(event_node ev)
         {
