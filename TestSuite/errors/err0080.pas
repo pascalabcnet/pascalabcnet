@@ -1,10 +1,11 @@
-  	 type TRec = record
-              a : integer;
-              b : real;
-            end;
+﻿//!Операции над размерными типами и nil недопустимы
+type TRec = record
+          a : integer;
+          b : real;
+        end;
             
 type
-  Node = class<T>
+  Node<T> = class
   a : T;
   procedure Test;
   begin
