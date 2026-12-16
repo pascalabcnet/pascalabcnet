@@ -77,7 +77,7 @@ namespace PascalABCCompiler.PCU
         {
             members[offset] = dn;
             AddReadOrWritedDefinitionNode(dn, offset);
-            if (dn is common_namespace_function_node || dn is namespace_variable || dn is namespace_constant_definition)
+            if (dn is common_namespace_function_node || dn is namespace_variable || dn is namespace_constant_definition || dn is common_type_node)
             {
                 EnsureNamespaceDeclarationIndex();
                 if (namespaceDeclarationHashesByOffset.TryGetValue(offset, out var hash))
@@ -1216,11 +1216,11 @@ namespace PascalABCCompiler.PCU
 		}
 
         //получение импорт. типа
-		private type_node ReadCommonExtType()
+        private type_node ReadCommonExtType()
         {
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetTypeReference(br.ReadInt32());
-		}
+            var pr = ReadNamespaceImport(ImportKind.NamespaceTypeHash, out int offset);
+            return pr.GetTypeReference(offset);
+        }
 
         //(ssyy) Получение шаблонного класса
         private template_class ReadTemplateExtClass()
@@ -1323,6 +1323,9 @@ namespace PascalABCCompiler.PCU
                         break;
                     case PcuDeclarationKind.Constant:
                         kind = ImportKind.NamespaceConstantHash;
+                        break;
+                    case PcuDeclarationKind.Type:
+                        kind = ImportKind.NamespaceTypeHash;
                         break;
                     default:
                         continue;
@@ -1522,20 +1525,27 @@ namespace PascalABCCompiler.PCU
 					int pos = br.ReadInt32();
                     if (ext_members.TryGetValue(pos, out dn))
                         return (type_node)dn;
-					int tmp = (int)br.BaseStream.Position;
-					br.BaseStream.Seek(ext_pos+pos,SeekOrigin.Begin);
-					if ((ImportKind)br.ReadByte() == ImportKind.Common)
-					{
-						tn = ReadCommonExtType();
-						ext_members[pos] = tn;
-					}
-					else // это нетовский тип
-					{
-						tn = ReadNetExtType();
-						ext_members[pos] = tn;
-					}
-					br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-					return tn;
+                    var stream = br.BaseStream;
+                    long position = stream.Position;
+                    try
+                    {
+                        long importPosition = ext_pos + (long)pos;
+                        stream.Seek(importPosition, SeekOrigin.Begin);
+                        if ((ImportKind)br.ReadByte() == ImportKind.DotNet)
+                            tn = ReadNetExtType();
+                        else
+                        {
+                            stream.Seek(importPosition, SeekOrigin.Begin);
+                            tn = ReadCommonExtType();
+                        }
+                        ext_members[pos] = tn;
+                        return tn;
+                    }
+                    finally
+                    {
+                        if (stream.CanSeek)
+                            stream.Seek(position, SeekOrigin.Begin);
+                    }
                 case 2://это массив
                 	simple_array type = new simple_array(GetTypeReference(),br.ReadInt32());
                 	return type;

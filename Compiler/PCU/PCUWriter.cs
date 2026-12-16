@@ -89,7 +89,8 @@ namespace PascalABCCompiler.PCU
 		DotNet,
         NamespaceFunctionHash,
         NamespaceVariableHash,
-        NamespaceConstantHash
+        NamespaceConstantHash,
+        NamespaceTypeHash
 	}
 
     //
@@ -232,6 +233,7 @@ namespace PascalABCCompiler.PCU
         //\ssyy
         private List<ImportedEntity> imp_entitles = new List<ImportedEntity>();//список импортируемых сущностей, заполняется в процессе
         private readonly Dictionary<ImportedEntity, definition_node> namedImports = new Dictionary<ImportedEntity, definition_node>();
+        private readonly Dictionary<common_type_node, ImportedEntity> namedTypeImports = new Dictionary<common_type_node, ImportedEntity>();
         private static readonly Dictionary<definition_node, ulong> namespaceDeclarationHashes = new Dictionary<definition_node, ulong>();
 		private List<string> ref_assemblies = new List<string>();//список подключаемых сборок, заполняется в процессе
 		private Dictionary<Assembly,int> assm_refs = new Dictionary<Assembly,int>();//таблица для привязывания сборки
@@ -538,6 +540,7 @@ namespace PascalABCCompiler.PCU
                 {
                     var kind = declaration is namespace_variable ? ImportKind.NamespaceVariableHash
                         : declaration is namespace_constant_definition ? ImportKind.NamespaceConstantHash
+                        : declaration is common_type_node ? ImportKind.NamespaceTypeHash
                         : ImportKind.NamespaceFunctionHash;
                     fbw.Write((byte)kind);
                     fbw.Write(import.num_unit);
@@ -941,6 +944,7 @@ namespace PascalABCCompiler.PCU
             for (i = j; i < cur_cnn.non_template_types.Count + j; i++)
             {
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.non_template_types[i - j].name, i, PcuDeclarationKind.Type, cur_cnn.non_template_types[i - j]);
+                RecordNamespaceDeclarationHash(cur_cnn.non_template_types[i - j], name_array[i].DeclarationHash);
                 if (HasPCUAlwaysRestoreAttribute(cur_cnn.non_template_types[i - j]))
                     name_array[i].always_restore = true;
                 pools[cur_cnn.non_template_types[i - j]] = name_array[i];
@@ -1503,12 +1507,16 @@ namespace PascalABCCompiler.PCU
 				}
                 //иначе он описан в другом модуле
 				is_def = 0;
+                var ctn = (common_type_node)tn;
+                if (PcuSymbolKey.IsNamedPascalType(ctn) &&
+                    TryGetLinkUnitToken(ctn.comprehensive_namespace, out int unitToken) && unitToken >= 0)
+                    return GetNamedTypeImport(ctn, unitToken);
+
                 ImportedEntity ie = null;
                 if (ext_members.TryGetValue(tn, out ie))
                 {
                     return ie.index * ie.GetSize();
                 }
-				common_type_node ctn = (common_type_node)tn;
 				ie = new ImportedEntity();
 				ie.flag = ImportKind.Common;
 				ie.num_unit = GetUnitToken(ctn.comprehensive_namespace);//получаем модуль
@@ -1520,6 +1528,26 @@ namespace PascalABCCompiler.PCU
 				return offset;
 			}
 		}
+
+        private int GetNamedTypeImport(common_type_node type, int unitToken)
+        {
+            if (!namedTypeImports.TryGetValue(type, out var import))
+            {
+                // Отдельная запись: импорты членов по-прежнему используют GetExtTypeReference.
+                import = new ImportedEntity
+                {
+                    flag = ImportKind.Common,
+                    num_unit = unitToken,
+                    offset = GetExternalOffset(type),
+                    index = imp_entitles.Count
+                };
+                imp_entitles.Add(import);
+                namedTypeImports.Add(type, import);
+                namedImports.Add(import, type);
+            }
+
+            return import.index * import.GetSize();
+        }
 
         //ssyy
         private int GetTemplateTypeReference(template_class tc, ref byte is_def)

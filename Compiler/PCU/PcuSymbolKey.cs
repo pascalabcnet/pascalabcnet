@@ -29,6 +29,22 @@ namespace PascalABCCompiler.PCU
             this.caseSensitive = caseSensitive;
         }
 
+        internal static bool IsNamedPascalType(common_type_node type)
+        {
+            if (type.semantic_node_type != semantic_node_type.common_type_node || type.comprehensive_namespace == null ||
+                type.original_template != null || type.is_generic_type_definition || type.is_generic_type_instance ||
+                type.is_generic_parameter)
+                return false;
+
+            string name = type.name;
+            if (string.IsNullOrEmpty(name) || !(char.IsLetter(name[0]) || name[0] == '_'))
+                return false;
+            for (int i = 1; i < name.Length; i++)
+                if (!(char.IsLetterOrDigit(name[i]) || name[i] == '_'))
+                    return false;
+            return true;
+        }
+
         internal NameRef CreateNameRef(string name, int index, PcuDeclarationKind kind, definition_node node)
         {
             using (var data = new MemoryStream())

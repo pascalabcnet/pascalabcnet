@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 136 } else { 137 }
+        $expectedVersion = if ($Target -eq 'net472') { 138 } else { 139 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -523,3 +523,119 @@ try {
 }
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old ConstCalc.pcu reads the relocated array constant"
+
+# Меняем порядок объявлений, не меняя сами типы или синоним.
+$typeBeforeDir = Join-Path $work 'types-before'
+$typeAfterDir = Join-Path $work 'types-after'
+$typeConsumerDir = Join-Path $work 'types-consumer'
+foreach ($directory in @($typeBeforeDir, $typeAfterDir, $typeConsumerDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+$typeSource = @'
+unit TypesOrigin;
+
+interface
+
+type
+  A = class end;
+  B = class end;
+
+implementation
+
+end.
+'@
+$typeAliasSource = @'
+unit TypeAliases;
+
+interface
+
+uses TypesOrigin;
+
+type AliasA = TypesOrigin.A;
+
+implementation
+
+end.
+'@
+$typeCalcSource = @'
+unit TypeCalc;
+
+interface
+
+function DirectType: System.Type;
+function AliasedType: System.Type;
+
+implementation
+
+uses TypesOrigin, TypeAliases;
+
+function DirectType: System.Type := typeof(TypesOrigin.A);
+function AliasedType: System.Type := typeof(TypeAliases.AliasA);
+
+end.
+'@
+foreach ($directory in @($typeBeforeDir, $typeAfterDir)) {
+    $text = $typeSource
+    if ($directory -eq $typeAfterDir) {
+        $text = $text -replace '(  A = class end;)(\r?\n)(  B = class end;)', '$3$2$1'
+        if ($text -eq $typeSource) { throw 'Fixture did not reorder types' }
+    }
+
+    Set-Content -LiteralPath (Join-Path $directory 'TypesOrigin.pas') -Value $text -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $directory 'BuildTypes.pas') -Value 'uses TypesOrigin; begin end.' -Encoding ASCII
+    Push-Location $directory
+    try { Invoke-PcuCompiler @('/pcuonly', 'BuildTypes.pas', $directory) }
+    finally { Pop-Location }
+}
+
+Set-Content -LiteralPath (Join-Path $typeBeforeDir 'TypeAliases.pas') -Value $typeAliasSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $typeBeforeDir 'TypeCalc.pas') -Value $typeCalcSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $typeBeforeDir 'BuildAliases.pas') -Value 'uses TypeAliases; begin end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $typeBeforeDir 'BuildTypeCalc.pas') -Value 'uses TypeCalc; begin end.' -Encoding ASCII
+Push-Location $typeBeforeDir
+try {
+    Move-Item -LiteralPath 'TypesOrigin.pas' -Destination 'TypesOrigin.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildAliases.pas', $typeBeforeDir)
+    Move-Item -LiteralPath 'TypeAliases.pas' -Destination 'TypeAliases.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildTypeCalc.pas', $typeBeforeDir)
+}
+finally { Pop-Location }
+
+$beforeType = @(Read-PcuNames (Join-Path $typeBeforeDir 'TypesOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 -and $_.Name -eq 'A' })
+$afterType = @(Read-PcuNames (Join-Path $typeAfterDir 'TypesOrigin.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 1 -and $_.Name -eq 'A' })
+if ($beforeType.Count -ne 1 -or $afterType.Count -ne 1 -or
+    $beforeType[0].Hash -ne $afterType[0].Hash -or $beforeType[0].Offset -eq $afterType[0].Offset) {
+    throw 'Expected a stable hash and a different offset for type A'
+}
+
+foreach ($file in @('TypeAliases.pcu', 'TypeCalc.pcu')) {
+    Copy-Item -LiteralPath (Join-Path $typeBeforeDir $file) -Destination $typeConsumerDir
+}
+Copy-Item -LiteralPath (Join-Path $typeAfterDir 'TypesOrigin.pcu') -Destination $typeConsumerDir
+$checkTypes = @'
+uses TypeCalc, TypeAliases, TypesOrigin;
+
+begin
+  if DirectType <> typeof(TypesOrigin.A) then Halt(1);
+  if AliasedType <> DirectType then Halt(2);
+  if typeof(AliasA) <> DirectType then Halt(3);
+  Println('TYPES_OK');
+end.
+'@
+Set-Content -LiteralPath (Join-Path $typeConsumerDir 'CheckTypes.pas') -Value $checkTypes -Encoding ASCII
+Push-Location $typeConsumerDir
+try {
+    $calcHash = (Get-FileHash -LiteralPath 'TypeCalc.pcu').Hash
+    $aliasHash = (Get-FileHash -LiteralPath 'TypeAliases.pcu').Hash
+    Invoke-PcuCompiler @('CheckTypes.pas', $typeConsumerDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckTypes.exe' } else { & dotnet '.\CheckTypes.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'TYPES_OK') {
+        throw "Old PCUs failed to resolve relocated type A and its synonym; files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'TypeCalc.pcu').Hash -ne $calcHash -or
+        (Get-FileHash -LiteralPath 'TypeAliases.pcu').Hash -ne $aliasHash) {
+        throw 'A dependent PCU was rewritten'
+    }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old PCUs find relocated type A directly and through a type synonym"
