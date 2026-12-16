@@ -36,6 +36,8 @@ namespace PascalABCCompiler.PCU
 		public string name;//имя сущности
         public TreeConverter.access_level access_level;//модификатор видимости
         public symbol_kind symbol_kind = symbol_kind.sk_none;
+        internal PcuDeclarationKind DeclarationKind;
+        internal ulong DeclarationHash;
 		public int offset;//смещение в модуле
         public byte special_scope=0;//говорит о том что этот символ добавляется не в пространсво имен модуля
 		public int index;//не сериализуется
@@ -461,6 +463,8 @@ namespace PascalABCCompiler.PCU
                 fbw.Write((byte)pcu_file.names[i].symbol_kind);
                 fbw.Write(pcu_file.names[i].special_scope);
                 fbw.Write(pcu_file.names[i].always_restore);
+                fbw.Write((byte)pcu_file.names[i].DeclarationKind);
+                fbw.Write(pcu_file.names[i].DeclarationHash);
 			}
 
             //ssyy
@@ -472,6 +476,8 @@ namespace PascalABCCompiler.PCU
                 fbw.Write((byte)pcu_file.implementation_names[i].symbol_kind);
                 fbw.Write(pcu_file.implementation_names[i].special_scope);
                 fbw.Write(pcu_file.implementation_names[i].always_restore);
+                fbw.Write((byte)pcu_file.implementation_names[i].DeclarationKind);
+                fbw.Write(pcu_file.implementation_names[i].DeclarationHash);
             }
             //\ssyy
 
@@ -859,22 +865,30 @@ namespace PascalABCCompiler.PCU
 
         private void FillNames(NameRef[] name_array, Dictionary<definition_node, NameRef> pools)
         {
+            using (var symbolKeys = new PcuSymbolKey(unit.Language.CaseSensitive))
+                FillNames(name_array, pools, symbolKeys);
+        }
+
+        private void FillNames(NameRef[] name_array, Dictionary<definition_node, NameRef> pools, PcuSymbolKey symbolKeys)
+        {
             int j = 0, i = 0;
             for (i = j; i < cur_cnn.constants.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.constants[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.constants[i - j].name, i, PcuDeclarationKind.Constant, cur_cnn.constants[i - j]);
                 pools[cur_cnn.constants[i - j]] = name_array[i];
             }
             j = i;
             for (i = j; i < cur_cnn.templates.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.templates[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.templates[i - j].name, i, PcuDeclarationKind.Type, cur_cnn.templates[i - j]);
                 pools[cur_cnn.templates[i - j]] = name_array[i];
             }
             j = i;
             for (i = j; i < cur_cnn.functions.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.functions[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.functions[i - j].name, i,
+                    cur_cnn.functions[i - j].return_value_type == null ? PcuDeclarationKind.Procedure : PcuDeclarationKind.Function,
+                    cur_cnn.functions[i - j]);
                 if (cur_cnn.functions[i - j].ConnectedToType != null)
                 {
                     name_array[i].special_scope = 1;
@@ -890,7 +904,7 @@ namespace PascalABCCompiler.PCU
             j = i;
             for (i = j; i < cur_cnn.non_template_types.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.non_template_types[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.non_template_types[i - j].name, i, PcuDeclarationKind.Type, cur_cnn.non_template_types[i - j]);
                 if (HasPCUAlwaysRestoreAttribute(cur_cnn.non_template_types[i - j]))
                     name_array[i].always_restore = true;
                 pools[cur_cnn.non_template_types[i - j]] = name_array[i];
@@ -898,7 +912,7 @@ namespace PascalABCCompiler.PCU
             j = i;
             for (i = j; i < cur_cnn.runtime_types.Count + j; i++)
             {
-                name_array[i] = new NameRef(GetSynonimName(cur_cnn,cur_cnn.runtime_types[i - j]), i);
+                name_array[i] = symbolKeys.CreateNameRef(GetSynonimName(cur_cnn,cur_cnn.runtime_types[i - j]), i, PcuDeclarationKind.Type, cur_cnn.runtime_types[i - j]);
                 //name_array[i] = new NameRef(cur_cnn.runtime_types[i - j].name, i);
                 pools[cur_cnn.runtime_types[i - j]] = name_array[i];
             }
@@ -906,13 +920,13 @@ namespace PascalABCCompiler.PCU
             j = i;
             for (i = j; i < cur_cnn.ref_types.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.ref_types[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.ref_types[i - j].name, i, PcuDeclarationKind.Type, cur_cnn.ref_types[i - j]);
                 pools[cur_cnn.ref_types[i - j]] = name_array[i];
             }
             j = i;
             for (i = j; i < cur_cnn.variables.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.variables[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.variables[i - j].name, i, PcuDeclarationKind.Variable, cur_cnn.variables[i - j]);
                 if (HasPCUAlwaysRestoreAttribute(cur_cnn.variables[i - j]))
                     name_array[i].always_restore = true;
                 pools[cur_cnn.variables[i - j]] = name_array[i];
@@ -920,7 +934,7 @@ namespace PascalABCCompiler.PCU
             j = i;
             for (i = j; i < cur_cnn.events.Count + j; i++)
             {
-                name_array[i] = new NameRef(cur_cnn.events[i - j].name, i);
+                name_array[i] = symbolKeys.CreateNameRef(cur_cnn.events[i - j].name, i, PcuDeclarationKind.Event, cur_cnn.events[i - j]);
                 pools[cur_cnn.events[i - j]] = name_array[i];
             }
         }

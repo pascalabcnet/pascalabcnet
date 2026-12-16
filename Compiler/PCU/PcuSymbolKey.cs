@@ -1,0 +1,145 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using PascalABCCompiler.SyntaxTree;
+using PascalABCCompiler.TreeRealization;
+
+namespace PascalABCCompiler.PCU
+{
+    internal enum PcuDeclarationKind : byte
+    {
+        Type = 1,
+        Function = 2,
+        Procedure = 3,
+        Variable = 4,
+        Constant = 5,
+        Event = 6
+    }
+
+    // Ключ не зависит от позиции объявления, порядка записи и имён параметров.
+    internal sealed class PcuSymbolKey : IDisposable
+    {
+        private readonly bool caseSensitive;
+        private readonly SHA256 hash = SHA256.Create();
+
+        internal PcuSymbolKey(bool caseSensitive)
+        {
+            this.caseSensitive = caseSensitive;
+        }
+
+        internal NameRef CreateNameRef(string name, int index, PcuDeclarationKind kind, definition_node node)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+            {
+                writer.Write((byte)kind);
+                writer.Write(caseSensitive ? name : name.ToUpperInvariant());
+                if (node is common_namespace_function_node function)
+                    WriteSignature(writer, function);
+                else if (node is template_class template)
+                    writer.Write((template.type_dec?.type_name as template_type_name)?.template_args?.idents.Count ?? 0);
+                else if (kind == PcuDeclarationKind.Type)
+                    writer.Write((node as common_type_node)?.generic_params?.Count ?? 0);
+
+                writer.Flush();
+                var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
+                // Первые восемь байт SHA-256 в фиксированном порядке, независимо от архитектуры.
+                ulong value = 0;
+                for (int i = 0; i < sizeof(ulong); i++)
+                    value |= (ulong)bytes[i] << (8 * i);
+                return new NameRef(name, index) { DeclarationKind = kind, DeclarationHash = value };
+            }
+        }
+
+        private static void WriteSignature(BinaryWriter writer, function_node function)
+        {
+            writer.Write(function.generic_parameters_count);
+            writer.Write(function.parameters.Count);
+            foreach (parameter parameter in function.parameters)
+            {
+                writer.Write((byte)parameter.parameter_type);
+                writer.Write(parameter.is_const);
+                writer.Write(parameter.is_params);
+                WriteType(writer, parameter.type);
+            }
+            WriteType(writer, function.return_value_type);
+        }
+
+        private static void WriteType(BinaryWriter writer, type_node type)
+        {
+            if (type == null)
+                writer.Write((byte)0);
+            else if (type is compiled_type_node compiled)
+            {
+                writer.Write((byte)1);
+                WriteClrType(writer, compiled.compiled_type);
+            }
+            else if (type.is_generic_parameter)
+            {
+                writer.Write((byte)2);
+                writer.Write(type.generic_function_container != null);
+                writer.Write(type.generic_param_index);
+            }
+            else if (type.is_generic_type_instance && type.original_generic != null && type.instance_params != null)
+            {
+                writer.Write((byte)3);
+                WriteType(writer, type.original_generic);
+                writer.Write(type.instance_params.Count);
+                foreach (var argument in type.instance_params)
+                    WriteType(writer, argument);
+            }
+            else if (type is ref_type_node pointer)
+            {
+                writer.Write((byte)4);
+                WriteType(writer, pointer.pointed_type);
+            }
+            else if (type.type_special_kind == SemanticTree.type_special_kind.array_kind &&
+                type.get_internal_interface(internal_interface_kind.unsized_array_interface) is array_internal_interface array)
+            {
+                writer.Write((byte)5);
+                writer.Write(array.rank);
+                WriteType(writer, array.element_type);
+            }
+            else if (type is short_string_type_node shortString)
+            {
+                writer.Write((byte)6);
+                writer.Write(shortString.Length);
+            }
+            else
+            {
+                writer.Write((byte)7);
+                writer.Write(type.BaseFullName ?? type.full_name ?? "");
+            }
+        }
+
+        private static void WriteClrType(BinaryWriter writer, Type type)
+        {
+            if (type.IsGenericParameter)
+            {
+                writer.Write((byte)0);
+                writer.Write(type.DeclaringMethod != null);
+                writer.Write(type.GenericParameterPosition);
+            }
+            else if (type.HasElementType)
+            {
+                writer.Write((byte)1);
+                writer.Write(type.IsArray ? type.GetArrayRank() : type.IsByRef ? -1 : -2);
+                WriteClrType(writer, type.GetElementType());
+            }
+            else
+            {
+                writer.Write((byte)2);
+                var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
+                writer.Write(definition.Assembly.GetName().Name);
+                writer.Write(definition.FullName ?? definition.Name);
+                var arguments = type.IsGenericType && !type.IsGenericTypeDefinition ? type.GetGenericArguments() : Type.EmptyTypes;
+                writer.Write(arguments.Length);
+                foreach (var argument in arguments)
+                    WriteClrType(writer, argument);
+            }
+        }
+
+        public void Dispose() => hash.Dispose();
+    }
+}

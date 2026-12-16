@@ -643,6 +643,8 @@ namespace PascalABCCompiler.PCU
                 pcu_file.names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.names[i].special_scope = br.ReadByte();
                 pcu_file.names[i].always_restore = br.ReadBoolean();
+                pcu_file.names[i].DeclarationKind = (PcuDeclarationKind)br.ReadByte();
+                pcu_file.names[i].DeclarationHash = br.ReadUInt64();
             }
 
             //ssyy
@@ -655,6 +657,8 @@ namespace PascalABCCompiler.PCU
                 pcu_file.implementation_names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.implementation_names[i].special_scope = br.ReadByte();
                 pcu_file.implementation_names[i].always_restore = br.ReadBoolean();
+                pcu_file.implementation_names[i].DeclarationKind = (PcuDeclarationKind)br.ReadByte();
+                pcu_file.implementation_names[i].DeclarationHash = br.ReadUInt64();
             }
             //\ssyy
 			int num_incl = br.ReadInt32();
