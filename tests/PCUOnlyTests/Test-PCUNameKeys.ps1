@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 132 } else { 133 }
+        $expectedVersion = if ($Target -eq 'net472') { 134 } else { 135 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -335,3 +335,105 @@ try {
 }
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old MathRelay.pcu and Calc.pcu work with relocated overloads through reexport as"
+
+# Глобальная переменная с тем же ключом должна читаться и записываться по новому смещению.
+$globalsBeforeDir = Join-Path $work 'globals-before'
+$globalsAfterDir = Join-Path $work 'globals-after'
+$globalsConsumerDir = Join-Path $work 'globals-consumer'
+$globalsIncompatibleDir = Join-Path $work 'globals-incompatible'
+foreach ($directory in @($globalsBeforeDir, $globalsAfterDir, $globalsConsumerDir, $globalsIncompatibleDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+$globalsSource = @'
+unit Globals;
+
+interface
+
+var SharedValue: integer := 7;
+
+implementation
+
+end.
+'@
+$varCalcSource = @'
+unit VarCalc;
+
+interface
+
+function AddAndRead: integer;
+
+implementation
+
+uses Globals;
+
+function AddAndRead: integer;
+begin
+  SharedValue := SharedValue + 2;
+  Result := SharedValue;
+end;
+
+end.
+'@
+Set-Content -LiteralPath (Join-Path $globalsBeforeDir 'Globals.pas') -Value $globalsSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $globalsBeforeDir 'BuildGlobals.pas') -Value 'uses Globals; begin end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $globalsBeforeDir 'VarCalc.pas') -Value $varCalcSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $globalsBeforeDir 'BuildVarCalc.pas') -Value 'uses VarCalc; begin end.' -Encoding ASCII
+Push-Location $globalsBeforeDir
+try {
+    Invoke-PcuCompiler @('/pcuonly', 'BuildGlobals.pas', $globalsBeforeDir)
+    Move-Item -LiteralPath 'Globals.pas' -Destination 'Globals.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildVarCalc.pas', $globalsBeforeDir)
+}
+finally { Pop-Location }
+
+$shiftedGlobals = $globalsSource.Replace('var SharedValue: integer := 7;', ('var Padding: integer := 123;' + [Environment]::NewLine + 'var SharedValue: integer := 40;'))
+foreach ($directory in @($globalsAfterDir, $globalsIncompatibleDir)) {
+    $text = if ($directory -eq $globalsAfterDir) { $shiftedGlobals } else { $shiftedGlobals.Replace('SharedValue: integer', 'SharedValue: int64') }
+    Set-Content -LiteralPath (Join-Path $directory 'Globals.pas') -Value $text -Encoding ASCII
+    Copy-Item -LiteralPath (Join-Path $globalsBeforeDir 'BuildGlobals.pas') -Destination $directory
+    Push-Location $directory
+    try { Invoke-PcuCompiler @('/pcuonly', 'BuildGlobals.pas', $directory) }
+    finally { Pop-Location }
+}
+
+function Get-SharedValueEntry([string]$directory) {
+    $entries = @(Read-PcuNames (Join-Path $directory 'Globals.pcu') |
+        Where-Object { $_.Scope -eq 'interface' -and $_.Name -eq 'SharedValue' -and $_.Kind -eq 4 })
+    if ($entries.Count -ne 1) { throw "Expected one SharedValue in $directory" }
+    return $entries[0]
+}
+$oldVariable = Get-SharedValueEntry $globalsBeforeDir
+$newVariable = Get-SharedValueEntry $globalsAfterDir
+if ($oldVariable.Hash -ne $newVariable.Hash -or $oldVariable.Offset -eq $newVariable.Offset) {
+    throw 'Expected a stable hash and a different offset for SharedValue'
+}
+$incompatibleVariable = Get-SharedValueEntry $globalsIncompatibleDir
+if ($oldVariable.Hash -eq $incompatibleVariable.Hash) {
+    throw 'Changing the type of SharedValue did not change its hash'
+}
+
+Copy-Item -LiteralPath (Join-Path $globalsBeforeDir 'VarCalc.pcu') -Destination $globalsConsumerDir
+Copy-Item -LiteralPath (Join-Path $globalsAfterDir 'Globals.pcu') -Destination $globalsConsumerDir
+Set-Content -LiteralPath (Join-Path $globalsConsumerDir 'CheckGlobals.pas') -Value 'uses VarCalc; begin if AddAndRead <> 42 then Halt(1); if AddAndRead <> 44 then Halt(2); Println(''GLOBALS_OK'') end.' -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $globalsConsumerDir 'RejectGlobals.pas') -Value 'uses VarCalc; begin Println(AddAndRead) end.' -Encoding ASCII
+Push-Location $globalsConsumerDir
+try {
+    $varCalcHash = (Get-FileHash -LiteralPath 'VarCalc.pcu').Hash
+    Invoke-PcuCompiler @('CheckGlobals.pas', $globalsConsumerDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckGlobals.exe' } else { & dotnet '.\CheckGlobals.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'GLOBALS_OK') {
+        throw "Old VarCalc.pcu failed to use relocated SharedValue; files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'VarCalc.pcu').Hash -ne $varCalcHash) { throw 'VarCalc.pcu was rewritten' }
+
+    Copy-Item -LiteralPath (Join-Path $globalsIncompatibleDir 'Globals.pcu') -Destination $globalsConsumerDir -Force
+    $rejected = $false
+    try { Invoke-PcuCompiler @('RejectGlobals.pas', $globalsConsumerDir) }
+    catch {
+        if ($_.Exception.Message -notmatch 'Invalid unit VarCalc') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'Old VarCalc.pcu was accepted after changing the variable type' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old VarCalc.pcu reads and writes relocated SharedValue and rejects a changed type"

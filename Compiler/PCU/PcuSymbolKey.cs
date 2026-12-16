@@ -43,6 +43,8 @@ namespace PascalABCCompiler.PCU
                     WriteSignature(writer, function);
                     WriteGenericConstraints(writer, function);
                 }
+                else if (node is namespace_variable variable)
+                    WriteType(writer, variable.type);
                 else if (node is template_class template)
                     writer.Write((template.type_dec?.type_name as template_type_name)?.template_args?.idents.Count ?? 0);
                 else if (kind == PcuDeclarationKind.Type)
