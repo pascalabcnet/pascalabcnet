@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 134 } else { 135 }
+        $expectedVersion = if ($Target -eq 'net472') { 136 } else { 137 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -437,3 +437,89 @@ try {
 }
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old VarCalc.pcu reads and writes relocated SharedValue and rejects a changed type"
+
+# Две одинаковые сборки по смыслу: отличаются только позиции двух массивов.
+$constBeforeDir = Join-Path $work 'constants-before'
+$constAfterDir = Join-Path $work 'constants-after'
+$constConsumerDir = Join-Path $work 'constants-consumer'
+foreach ($directory in @($constBeforeDir, $constAfterDir, $constConsumerDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+$constSource = @'
+unit ValuesUnit;
+
+interface
+
+const
+  Limit = 7;
+  Data: array of integer = (20, 30);
+  Decoy: array of integer = (100, 200);
+
+implementation
+
+end.
+'@
+$constCalcSource = @'
+unit ConstCalc;
+
+interface
+
+function ReadValue: integer;
+
+implementation
+
+uses ValuesUnit;
+
+function ReadValue: integer := ValuesUnit.Data[0] + ValuesUnit.Limit;
+
+end.
+'@
+foreach ($directory in @($constBeforeDir, $constAfterDir)) {
+    $text = $constSource
+    if ($directory -eq $constAfterDir) {
+        $text = $text -replace '(  Data: array of integer = \(20, 30\);)(\r?\n)(  Decoy: array of integer = \(100, 200\);)', '$3$2$1'
+        if ($text -eq $constSource) { throw 'Fixture did not reorder constants' }
+    }
+
+    Set-Content -LiteralPath (Join-Path $directory 'ValuesUnit.pas') -Value $text -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $directory 'BuildValues.pas') -Value 'uses ValuesUnit; begin end.' -Encoding ASCII
+    Push-Location $directory
+    try { Invoke-PcuCompiler @('/pcuonly', 'BuildValues.pas', $directory) }
+    finally { Pop-Location }
+}
+
+Set-Content -LiteralPath (Join-Path $constBeforeDir 'ConstCalc.pas') -Value $constCalcSource -Encoding ASCII
+Set-Content -LiteralPath (Join-Path $constBeforeDir 'BuildConstCalc.pas') -Value 'uses ConstCalc; begin end.' -Encoding ASCII
+Move-Item -LiteralPath (Join-Path $constBeforeDir 'ValuesUnit.pas') -Destination (Join-Path $constBeforeDir 'ValuesUnit.pas.hidden')
+Push-Location $constBeforeDir
+try { Invoke-PcuCompiler @('/pcuonly', 'BuildConstCalc.pas', $constBeforeDir) }
+finally { Pop-Location }
+
+$oldConstants = @(Read-PcuNames (Join-Path $constBeforeDir 'ValuesUnit.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 5 })
+$newConstants = @(Read-PcuNames (Join-Path $constAfterDir 'ValuesUnit.pcu') | Where-Object { $_.Scope -eq 'interface' -and $_.Kind -eq 5 })
+$beforeData = @($oldConstants | Where-Object Name -eq 'Data')
+$afterData = @($newConstants | Where-Object Name -eq 'Data')
+$afterDecoy = @($newConstants | Where-Object Name -eq 'Decoy')
+if ($beforeData.Count -ne 1 -or $afterData.Count -ne 1 -or $afterDecoy.Count -ne 1) {
+    throw 'Expected both array constants in ValuesUnit.pcu'
+}
+if ($beforeData[0].Hash -ne $afterData[0].Hash -or $beforeData[0].Offset -eq $afterData[0].Offset -or
+    $beforeData[0].Offset -ne $afterDecoy[0].Offset) {
+    throw 'Expected a stable hash for Data and its old offset to point to Decoy'
+}
+
+Copy-Item -LiteralPath (Join-Path $constBeforeDir 'ConstCalc.pcu') -Destination $constConsumerDir
+Copy-Item -LiteralPath (Join-Path $constAfterDir 'ValuesUnit.pcu') -Destination $constConsumerDir
+Set-Content -LiteralPath (Join-Path $constConsumerDir 'CheckConstants.pas') -Value 'uses ConstCalc; begin if ReadValue <> 27 then Halt(1); Println(''CONSTANTS_OK'') end.' -Encoding ASCII
+Push-Location $constConsumerDir
+try {
+    $constCalcHash = (Get-FileHash -LiteralPath 'ConstCalc.pcu').Hash
+    Invoke-PcuCompiler @('CheckConstants.pas', $constConsumerDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckConstants.exe' } else { & dotnet '.\CheckConstants.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'CONSTANTS_OK') {
+        throw "Old ConstCalc.pcu failed to use relocated Data; files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'ConstCalc.pcu').Hash -ne $constCalcHash) { throw 'ConstCalc.pcu was rewritten' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old ConstCalc.pcu reads the relocated array constant"

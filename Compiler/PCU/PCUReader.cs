@@ -77,7 +77,7 @@ namespace PascalABCCompiler.PCU
         {
             members[offset] = dn;
             AddReadOrWritedDefinitionNode(dn, offset);
-            if (dn is common_namespace_function_node || dn is namespace_variable)
+            if (dn is common_namespace_function_node || dn is namespace_variable || dn is namespace_constant_definition)
             {
                 EnsureNamespaceDeclarationIndex();
                 if (namespaceDeclarationHashesByOffset.TryGetValue(offset, out var hash))
@@ -1321,6 +1321,9 @@ namespace PascalABCCompiler.PCU
                     case PcuDeclarationKind.Variable:
                         kind = ImportKind.NamespaceVariableHash;
                         break;
+                    case PcuDeclarationKind.Constant:
+                        kind = ImportKind.NamespaceConstantHash;
+                        break;
                     default:
                         continue;
                 }
@@ -1374,12 +1377,11 @@ namespace PascalABCCompiler.PCU
             return pr.GetNamespaceVariable(offset);
         }
 
-		private namespace_constant_definition ReadExtNamespaceConstant()
-		{
-			br.ReadByte();
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetConstantDefinition(br.ReadInt32());
-		}
+        private namespace_constant_definition ReadExtNamespaceConstant()
+        {
+            var pr = ReadNamespaceImport(ImportKind.NamespaceConstantHash, out int offset);
+            return pr.GetConstantDefinition(offset);
+        }
 
         private common_namespace_event ReadCommonNamespaceExtEvent()
         {
@@ -4345,14 +4347,22 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as namespace_constant_definition;
-            namespace_constant_definition nv = null;
-			{
-				int tmp = (int)br.BaseStream.Position;
-				br.BaseStream.Seek(ext_pos+offset,SeekOrigin.Begin);
-				nv = ReadExtNamespaceConstant();
-				br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-			}
-			return nv;
+            var stream = br.BaseStream;
+            long position = stream.Position;
+            try
+            {
+                stream.Seek(ext_pos + offset, SeekOrigin.Begin);
+                var constant = ReadExtNamespaceConstant();
+                if (constant == null)
+                    throw new InvalidPCUFile(unit_name);
+                ext_members[offset] = constant;
+                return constant;
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                    stream.Seek(position, SeekOrigin.Begin);
+            }
 		}
 
 		private common_namespace_function_node GetNamespaceFunctionByOffset(int offset)

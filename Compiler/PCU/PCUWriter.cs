@@ -88,7 +88,8 @@ namespace PascalABCCompiler.PCU
 		Common,
 		DotNet,
         NamespaceFunctionHash,
-        NamespaceVariableHash
+        NamespaceVariableHash,
+        NamespaceConstantHash
 	}
 
     //
@@ -535,8 +536,10 @@ namespace PascalABCCompiler.PCU
                 if (namedImports.TryGetValue(import, out var declaration) &&
                     namespaceDeclarationHashes.TryGetValue(declaration, out var hash))
                 {
-                    fbw.Write((byte)(declaration is namespace_variable
-                        ? ImportKind.NamespaceVariableHash : ImportKind.NamespaceFunctionHash));
+                    var kind = declaration is namespace_variable ? ImportKind.NamespaceVariableHash
+                        : declaration is namespace_constant_definition ? ImportKind.NamespaceConstantHash
+                        : ImportKind.NamespaceFunctionHash;
+                    fbw.Write((byte)kind);
                     fbw.Write(import.num_unit);
                     fbw.Write(importHashes.Count);
                     importHashes.Add(hash);
@@ -906,6 +909,7 @@ namespace PascalABCCompiler.PCU
             for (i = j; i < cur_cnn.constants.Count + j; i++)
             {
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.constants[i - j].name, i, PcuDeclarationKind.Constant, cur_cnn.constants[i - j]);
+                RecordNamespaceDeclarationHash(cur_cnn.constants[i - j], name_array[i].DeclarationHash);
                 pools[cur_cnn.constants[i - j]] = name_array[i];
             }
             j = i;
@@ -1969,7 +1973,7 @@ namespace PascalABCCompiler.PCU
                 is_def = 1;
                 return off;//возвращаем его смещение
             }
-            if (!used_units.ContainsKey(nv.comprehensive_namespace.cont_unit as common_unit_node))
+            if (!TryGetLinkUnitToken(nv.comprehensive_namespace, out int unitToken))
             {
                 is_def = 1;
                 return -1;
@@ -1982,8 +1986,10 @@ namespace PascalABCCompiler.PCU
             }
 			ie = new ImportedEntity();
 			ie.flag = ImportKind.Common;
-			ie.num_unit = GetUnitToken(nv.comprehensive_namespace);
+			ie.num_unit = unitToken;
 			ie.offset = GetExternalOffset(nv);
+            if (unitToken >= 0)
+                namedImports.Add(ie, nv);
 			int offset = imp_entitles.Count*ie.GetSize();
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
