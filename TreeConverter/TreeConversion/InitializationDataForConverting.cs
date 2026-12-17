@@ -34,6 +34,8 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
 
         public bool DisableStandardUnits { get; set; }
 
+        public bool UseFileNameForAssert { get; set; }
+
         public readonly GeneratedNamesManager generatedNamesManager;
 
         public InitializationDataForCompilingInterface(

@@ -2670,6 +2670,16 @@ namespace PascalABCCompiler
                 StandardLibraryLayout.SamePath(layout.GetCompiledPath(Path.ChangeExtension(source, CompilerOptions.CompiledUnitExtension)), pcu);
         }
 
+        private bool UseFileNameForAssert(CompilationUnit unit)
+        {
+            if (!(unit.SyntaxTree is SyntaxTree.unit_module))
+                return false;
+
+            string source = unit.SyntaxTree.file_name;
+            return CompilerOptions.LibraryLayout?.ContainsSource(source) == true ||
+                StandardLibraryLayout.IsBundledSource(source, CompilerOptions.SystemDirectory);
+        }
+
         private string FindFileWithExtensionInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
         {
             var layout = CompilerOptions.LibraryLayout;
@@ -4172,7 +4182,11 @@ namespace PascalABCCompiler
                         CompilerOptions.ForDebugging,
                         CompilerOptions.ForIntellisense,
                         currentUnit.GeneratedNamesManager
-                        ) { DisableStandardUnits = CompilerOptions.DisableStandardUnits };
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
 
                     SyntaxTreeToSemanticTreeConverter.CompileImplementation(currentUnit.Language, data, CompiledVariables);
                     CheckErrorsAndThrowTheFirstOne();
@@ -4270,7 +4284,11 @@ namespace PascalABCCompiler
                         CompilerOptions.ForDebugging,
                         CompilerOptions.ForIntellisense,
                         currentUnit.GeneratedNamesManager
-                        ) { DisableStandardUnits = CompilerOptions.DisableStandardUnits };
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
 
                     currentUnit.SemanticTree = SyntaxTreeToSemanticTreeConverter.CompileInterface(currentUnit.Language, data, CompiledVariables);
                     

@@ -111,6 +111,7 @@ namespace PascalABCCompiler.TreeConverter
         #endregion
 
         private GeneratedNamesManager generatedNamesManager;
+        private bool useFileNameForAssert;
 
         public GeneratedNamesManager GeneratedNamesManager => generatedNamesManager;
 
@@ -164,6 +165,7 @@ namespace PascalABCCompiler.TreeConverter
             this.debugging = initializationData.debugging;
             this.for_intellisense = initializationData.forIntellisense;
             disableStandardUnits = initializationData.DisableStandardUnits;
+            useFileNameForAssert = initializationData.UseFileNameForAssert;
             
             // Возможно, это тоже вызывает ошибки, если присваивается не паскалевский визитор, пока непонятно EVA
             SystemLibrary.SystemLibrary.syn_visitor = this;
@@ -7675,7 +7677,10 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 if (SystemLibrary.SystemLibInitializer.AssertProcedure != null && SystemLibrary.SystemLibInitializer.AssertProcedure.Equal(sil) && _method_call.source_context != null)
                 {
-                    exprs.AddElement(new string_const_node(_method_call.source_context.FileName, null));
+                    string sourceFile = _method_call.source_context.FileName;
+                    if (useFileNameForAssert)
+                        sourceFile = System.IO.Path.GetFileName(sourceFile);
+                    exprs.AddElement(new string_const_node(sourceFile, null));
                     exprs.AddElement(new int_const_node(_method_call.source_context.begin_position.line_num, null));
                 }
             }

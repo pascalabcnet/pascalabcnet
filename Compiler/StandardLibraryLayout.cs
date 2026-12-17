@@ -93,6 +93,9 @@ namespace PascalABCCompiler
 
         internal bool ContainsCompiledUnit(string path) => RelativeTo(path, compiledDirectory) != null;
 
+        internal static bool IsBundledSource(string path, string systemDirectory) =>
+            !string.IsNullOrEmpty(systemDirectory) && RelativeTo(path, Path.Combine(systemDirectory, "Lib")) != null;
+
         // Имя из заголовка PCU дополняем подпапкой самого PCU относительно Lib.
         internal string GetSharedSourcePath(string compiledPath, string sourceName) =>
             GetSharedSourcePath(compiledPath, sourceName, compiledDirectory, SourceDirectory);

@@ -62,13 +62,27 @@ procedure FailInProbe;
 implementation
 procedure FailInProbe;
 begin
+  Assert(ParamCount >= 0, 'X:\ExplicitPath\assert-message.pas');
   raise new System.Exception('portable source');
 end;
 end.
 '@
-    Set-Content -LiteralPath (Join-Path $case 'Main.pas') -Encoding ASCII -Value @'
-uses PortableSourceProbe;
+    $userSource = Join-Path $case 'UserAssertProbe.pas'
+    Set-Content -LiteralPath $userSource -Encoding ASCII -Value @'
+unit UserAssertProbe;
+interface
+procedure CheckUserAssert;
+implementation
+procedure CheckUserAssert;
 begin
+  Assert(ParamCount >= 0);
+end;
+end.
+'@
+    Set-Content -LiteralPath (Join-Path $case 'Main.pas') -Encoding ASCII -Value @'
+uses PortableSourceProbe, UserAssertProbe;
+begin
+  CheckUserAssert;
   try
     FailInProbe;
   except
@@ -81,7 +95,7 @@ end.
     Push-Location $case
     try {
         Set-Content -LiteralPath $ini -Encoding ASCII -Value 'SourceDirectory=build/LibSource'
-        $result = Invoke-Frontend $Runtime 'pabcnetcclear' @('/pcuonly', 'Main.pas', $case)
+        $result = Invoke-Frontend $Runtime 'pabcnetcclear' @('/Debug:1', '/pcuonly', 'Main.pas', $case)
         Check-Compilation $result "$($Runtime.Name): standard fixture compiles"
 
         $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($pcu))
@@ -95,6 +109,14 @@ end.
             Check ($reader.ReadBoolean() -and $reader.ReadString() -ceq "$name.pas") 'standard PCU records only the source file name'
         }
         finally { $reader.Dispose() }
+
+        # Одно вхождение имени — в заголовке, второе — в аргументе Assert.
+        $standardBytes = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($pcu))
+        Check (([regex]::Matches($standardBytes, [regex]::Escape("$name.pas")).Count -eq 2) -and
+            -not $standardBytes.Contains($firstSource)) 'Assert in a standard PCU records only the source file name'
+        Check ($standardBytes.Contains('X:\ExplicitPath\assert-message.pas')) 'explicit Assert message is preserved'
+        $userBytes = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $case 'UserAssertProbe.pcu')))
+        Check ($userBytes.Contains($userSource)) 'Assert in a user PCU keeps the full source path'
 
         $hash = (Get-FileHash -LiteralPath $pcu).Hash
         $written = [IO.File]::GetLastWriteTimeUtc($pcu)
