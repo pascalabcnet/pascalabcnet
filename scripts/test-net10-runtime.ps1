@@ -12,6 +12,13 @@ foreach ($ideAsset in @('Highlighting', 'Ico')) {
 }
 $destination = Join-Path $repositoryRoot ('.codex-build\runtime-export-tests\' + [Guid]::NewGuid().ToString('N'))
 & (Join-Path $PSScriptRoot 'export-net10-runtime.ps1') -Destination $destination
+& (Join-Path $PSScriptRoot 'assert-net10-runtime.ps1') -RuntimeDirectory $destination
+if (Test-Path -LiteralPath (Join-Path $source 'Lib\PABCSystem.pas')) {
+    throw 'Unexpected PABCSystem.pas copy in bin-net10\Lib.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $destination 'Lib\PABCSystem.pas'))) {
+    throw 'Missing PABCSystem.pas in standalone export.'
+}
 $manifest = Get-Content -LiteralPath (Join-Path $source 'net10-runtime.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach ($file in $manifest.files) {
     if ((Get-FileHash -LiteralPath (Join-Path $destination $file.path) -Algorithm SHA256).Hash -ne $file.sha256) {

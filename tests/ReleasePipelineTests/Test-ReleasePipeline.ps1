@@ -73,13 +73,19 @@ foreach ($entry in @('pabcnetc', 'pabcnetcclear', 'PABCCompilerController', 'PAB
     foreach ($suffix in @('.dll', '.deps.json', '.runtimeconfig.json')) { $paths += $entry + $suffix }
 }
 foreach ($path in $paths) {
-    Write-Fixture (Join-Path $runtime $path) "fixture $path"
-    $files += @{ path = $path; sha256 = (Hash (Join-Path $runtime $path)) }
+    $inputFile = if ($path.StartsWith('Lib\')) {
+        Join-Path $fixture ('LibSource\' + $path.Substring(4))
+    } else { Join-Path $runtime $path }
+    Write-Fixture $inputFile "fixture $path"
+    $files += @{ path = $path; sha256 = (Hash $inputFile) }
 }
 $manifestPath = Join-Path $runtime 'net10-runtime.manifest.json'
-Write-Fixture $manifestPath (@{ configuration = 'Release'; files = $files } | ConvertTo-Json -Depth 5)
+Write-Fixture $manifestPath (@{ configuration = 'Release'; sourcesInLibSource = $true; files = $files } | ConvertTo-Json -Depth 5)
 $assert = Join-Path $fixtureScripts 'assert-net10-runtime.ps1'
 & $assert -Configuration Release
+Write-Fixture (Join-Path $fixture 'LibSource\PABCSystem.pas') 'tampered'
+Expect-Failure { & $assert } 'Runtime changed'
+Write-Fixture (Join-Path $fixture 'LibSource\PABCSystem.pas') 'fixture Lib\PABCSystem.pas'
 Expect-Failure { & $assert -Configuration Debug } 'Expected Debug runtime'
 Expect-Failure { & $assert -RequireCompiledUnits } 'Missing standard PCU'
 Write-Fixture (Join-Path $runtime 'Lib\PABCSystem.pcu') 'compiled fixture'
@@ -108,6 +114,9 @@ $package = Join-Path $fixture 'Release\PascalABCNET-Console-net10'
 Check (Test-Path -LiteralPath (Join-Path $fixture 'Release\PascalABCNET-Console-net10.zip')) 'prepared packaging creates a ZIP without building'
 Check (-not (Test-Path -LiteralPath (Join-Path $package 'leftover-test.dll'))) 'package excludes unlisted leftovers'
 Check (Test-Path -LiteralPath (Join-Path $package 'Lib\PABCSystem.pcu')) 'package includes prepared modern PCUs'
+Check (Test-Path -LiteralPath (Join-Path $package 'Lib\PABCSystem.pas')) 'console package includes shared sources'
+Check (-not (Test-Path -LiteralPath (Join-Path $runtime 'Lib\PABCSystem.pas'))) 'export does not copy sources back into bin-net10'
+& $assert -RuntimeDirectory $package -RequireCompiledUnits
 foreach ($module in $taskModules) {
     Check (Test-Path -LiteralPath (Join-Path $package "Lib\$module.pcu")) "package includes precompiled $module"
 }
@@ -143,11 +152,6 @@ Write-Fixture (Join-Path $fixture 'bin\CompileNet10Plugin.dll') 'IDE plugin fixt
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\xpt4pabc2.dll') 'PT4 native fixture'
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\PT4Load.exe') 'PT4 tool fixture'
 Write-Fixture (Join-Path $fixture 'ReleaseGenerators\PT4\Lib\Graph\описание.txt') 'PT4 nested fixture'
-foreach ($path in $paths) {
-    if ($path.StartsWith('Lib\')) {
-        Write-Fixture (Join-Path $fixture ('LibSource\' + $path.Substring(4))) "fixture $path"
-    }
-}
 Write-Fixture (Join-Path $runtime 'Lib\SPython\itertools.pcu') 'modern SPython PCU fixture'
 $payloadOutput = (& (Join-Path $fixtureScripts 'build-net10-ide-installer.ps1') -StageOnly 6>&1 |
     ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
