@@ -3381,24 +3381,25 @@ namespace PascalABCCompiler
 #endif
         }
 
-        public unit_node_list GetReferences(CompilationUnit compilationUnit)
+        /// <summary>
+        /// Приводит директивы модуля к окончательному виду (разворачивает платформенные
+        /// ссылки и переименования сборок .NET 10) один раз при создании/загрузке модуля,
+        /// чтобы содержимое PCU не зависело от порядка обхода модулей.
+        /// </summary>
+        private void NormalizeUnitDirectives(CompilationUnit compilationUnit)
         {
-            unit_node_list dlls = new unit_node_list();
-            List<compiler_directive> directives;
-            if (compilationUnit.SemanticTree is common_unit_node)
-                directives = (compilationUnit.SemanticTree as common_unit_node).compiler_directives;
-            else
-                directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
-            
-            AddPlatformReferences(directives);
-            
-            DisablePABCRtlIfUsingDotnet5(directives);
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                NormalizeDirectives(unitNode.compiler_directives);
+        }
 
-            if (CompilerOptions.UseDllForSystemUnits)
-            {
-                directives.Add(new compiler_directive(StringConstants.compiler_directive_reference, "%GAC%\\PABCRtl.dll", null, "."));
-                AddReferencesToNetSystemLibraries(compilationUnit, directives);
-            }
+        /// <summary>
+        /// Разворачивает {$platform ...} в ссылки на сборки платформы и для .NET 10
+        /// заменяет mscorlib.dll/System.dll на System.Private.CoreLib.dll/System.Runtime.dll.
+        /// Возвращает директиву ядра (нужна GetReferences для расчёта ссылок).
+        /// </summary>
+        private compiler_directive NormalizeDirectives(List<compiler_directive> directives)
+        {
+            AddPlatformReferences(directives);
 
 #if PABCNET_MODERN
             compiler_directive coreLibraryDirective = null;
@@ -3415,7 +3416,53 @@ namespace PascalABCCompiler
                 else if (directive.directive.Equals("%GAC%\\System.dll", StringComparison.OrdinalIgnoreCase))
                     directive.directive = "%GAC%\\System.Runtime.dll";
             }
+            return coreLibraryDirective;
+#else
+            return null;
 #endif
+        }
+
+        /// <summary>
+        /// Копирует директивы модуля, чтобы GetReferences могла добавить к ним
+        /// контекстные ссылки, не изменяя список, сохранённый в семантическом дереве.
+        /// </summary>
+        private static List<compiler_directive> CopyDirectives(List<compiler_directive> directives)
+        {
+            var copy = new List<compiler_directive>(directives.Count);
+            foreach (compiler_directive directive in directives)
+            {
+#if PABCNET_MODERN
+                if (directive is ImplicitSystemReference implicitReference)
+                {
+                    copy.Add(new ImplicitSystemReference(implicitReference.directive, implicitReference.location, implicitReference.source_file));
+                    continue;
+                }
+#endif
+                copy.Add(new compiler_directive(directive.name, directive.directive, directive.location, directive.source_file));
+            }
+            return copy;
+        }
+
+        public unit_node_list GetReferences(CompilationUnit compilationUnit)
+        {
+            unit_node_list dlls = new unit_node_list();
+            // Работаем с копией директив семантического дерева: контекстные ссылки ниже
+            // (PABCRtl, системные библиотеки, проекты) не должны попадать в сохранённые директивы.
+            List<compiler_directive> directives;
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                directives = CopyDirectives(unitNode.compiler_directives);
+            else
+                directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
+            
+            compiler_directive coreLibraryDirective = NormalizeDirectives(directives);
+            
+            DisablePABCRtlIfUsingDotnet5(directives);
+
+            if (CompilerOptions.UseDllForSystemUnits)
+            {
+                directives.Add(new compiler_directive(StringConstants.compiler_directive_reference, "%GAC%\\PABCRtl.dll", null, "."));
+                AddReferencesToNetSystemLibraries(compilationUnit, directives);
+            }
 
             var referenceDirectives = new List<compiler_directive>();
             foreach (compiler_directive directive in directives)
@@ -3928,6 +3975,9 @@ namespace PascalABCCompiler
 
             // компилируем интерфейс текущего модуля EVA
             CompileCurrentUnitInterface(unitFileName, currentUnit, docs);
+            // фиксируем развёрнутые платформенные директивы в семантическом дереве,
+            // чтобы они не зависели от порядка обхода и одинаково попадали в PCU  EVA
+            NormalizeUnitDirectives(currentUnit);
 
             // интерфейс скомпилирован - переходим к секции реализации 
             currentUnit.State = UnitState.InterfaceCompiled;
@@ -4593,6 +4643,9 @@ namespace PascalABCCompiler
                     {
                         if ((currentUnit = ReadPCU(UnitFileName, previousUnitLanguage)) != null)
                         {
+                            // приводим директивы из PCU к тому же окончательному виду,
+                            // что и у модулей, скомпилированных из исходников  EVA
+                            NormalizeUnitDirectives(currentUnit);
                             AddCurrentUnitAndItsReferencesToUsesLists(unitsFromUsesSection, directUnitsFromUsesSection, 
                                                                       currentUnitNode, currentUnit, GetReferences(currentUnit));
 
