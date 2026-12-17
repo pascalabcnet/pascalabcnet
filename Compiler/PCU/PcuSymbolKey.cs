@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -29,6 +30,36 @@ namespace PascalABCCompiler.PCU
             this.caseSensitive = caseSensitive;
         }
 
+        internal static bool IsNamedPascalType(common_type_node type)
+        {
+            if (type.semantic_node_type != semantic_node_type.common_type_node || type.comprehensive_namespace == null ||
+                type.original_template != null || type.is_generic_type_instance ||
+                type.is_generic_parameter)
+                return false;
+
+            string name = type.name;
+            if (string.IsNullOrEmpty(name) || !(char.IsLetter(name[0]) || name[0] == '_'))
+                return false;
+
+            int identifierLength = name.Length;
+            if (type.is_generic_type_definition)
+            {
+                if (!type.is_class || type.IsInterface || type.IsDelegate || type.generic_params == null || type.generic_params.Count == 0)
+                    return false;
+
+                // В оглавлении имя обычного generic-класса записано с арностью: TBox`1.
+                string suffix = StringConstants.generic_params_infix + type.generic_params.Count.ToString(CultureInfo.InvariantCulture);
+                if (!name.EndsWith(suffix, StringComparison.Ordinal))
+                    return false;
+                identifierLength -= suffix.Length;
+            }
+
+            for (int i = 1; i < identifierLength; i++)
+                if (!(char.IsLetterOrDigit(name[i]) || name[i] == '_'))
+                    return false;
+            return true;
+        }
+
         internal NameRef CreateNameRef(string name, int index, PcuDeclarationKind kind, definition_node node)
         {
             using (var data = new MemoryStream())
@@ -43,36 +74,101 @@ namespace PascalABCCompiler.PCU
                     WriteSignature(writer, function);
                     WriteGenericConstraints(writer, function);
                 }
+                else if (node is namespace_variable variable)
+                    WriteType(writer, variable.type);
+                else if (node is namespace_constant_definition constant)
+                    WriteType(writer, constant.type);
                 else if (node is template_class template)
                     writer.Write((template.type_dec?.type_name as template_type_name)?.template_args?.idents.Count ?? 0);
                 else if (kind == PcuDeclarationKind.Type)
                     writer.Write((node as common_type_node)?.generic_params?.Count ?? 0);
 
                 writer.Flush();
-                var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
-                // Первые восемь байт SHA-256 в фиксированном порядке, независимо от архитектуры.
-                ulong value = 0;
-                for (int i = 0; i < sizeof(ulong); i++)
-                    value |= (ulong)bytes[i] << (8 * i);
-                return new NameRef(name, index) { DeclarationKind = kind, DeclarationHash = value };
+                return new NameRef(name, index) { DeclarationKind = kind, DeclarationHash = ComputeHash(data) };
             }
+        }
+
+        internal ulong GetMethodHash(common_method_node method)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+            {
+                writer.Write(caseSensitive ? method.name : method.name.ToUpperInvariant());
+                writer.Write(method.is_constructor);
+                writer.Write(method.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                WriteSignature(writer, method);
+                WriteGenericConstraints(writer, method);
+                writer.Flush();
+                return ComputeHash(data);
+            }
+        }
+
+        internal ulong GetDataMemberHash(definition_node member)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+            {
+                void WriteName(string name, bool isStatic)
+                {
+                    writer.Write(caseSensitive ? name : name.ToUpperInvariant());
+                    writer.Write(isStatic);
+                }
+
+                switch (member)
+                {
+                    case class_field field:
+                        WriteName(field.name, field.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                        WriteType(writer, field.type);
+                        break;
+                    case common_property_node property:
+                        WriteName(property.name, property.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                        WriteType(writer, property.property_type);
+                        WriteParameters(writer, property.parameters);
+                        writer.Write(property.get_function != null);
+                        writer.Write(property.set_function != null);
+                        break;
+                    case common_event ev:
+                        WriteName(ev.name, ev.is_static);
+                        WriteType(writer, ev.delegate_type);
+                        break;
+                    default:
+                        throw new ArgumentException("Expected a field, property or event", nameof(member));
+                }
+                writer.Flush();
+                return ComputeHash(data);
+            }
+        }
+
+        private ulong ComputeHash(MemoryStream data)
+        {
+            var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
+            // Первые восемь байт SHA-256 в фиксированном порядке, независимо от архитектуры.
+            ulong value = 0;
+            for (int i = 0; i < sizeof(ulong); i++)
+                value |= (ulong)bytes[i] << (8 * i);
+            return value;
         }
 
         private static void WriteSignature(BinaryWriter writer, function_node function)
         {
             writer.Write(function.generic_parameters_count);
-            writer.Write(function.parameters.Count);
-            foreach (parameter parameter in function.parameters)
+            WriteParameters(writer, function.parameters);
+            WriteType(writer, function.return_value_type);
+        }
+
+        private static void WriteParameters(BinaryWriter writer, parameter_list parameters)
+        {
+            writer.Write(parameters.Count);
+            foreach (parameter parameter in parameters)
             {
                 writer.Write((byte)parameter.parameter_type);
                 writer.Write(parameter.is_const);
                 writer.Write(parameter.is_params);
                 WriteType(writer, parameter.type);
             }
-            WriteType(writer, function.return_value_type);
         }
 
-        private static void WriteGenericConstraints(BinaryWriter writer, common_namespace_function_node function)
+        private static void WriteGenericConstraints(BinaryWriter writer, common_function_node function)
         {
             // Число параметров уже записано в сигнатуре. Ограничения идут по позиции параметра.
             if (function.generic_params == null)
@@ -142,6 +238,13 @@ namespace PascalABCCompiler.PCU
             {
                 writer.Write((byte)6);
                 writer.Write(shortString.Length);
+            }
+            else if (type.IsDelegate && type.name?.StartsWith(StringConstants.delegate_type_name_template, StringComparison.Ordinal) == true &&
+                type.get_internal_interface(internal_interface_kind.delegate_interface) is delegate_internal_interface anonymousDelegate)
+            {
+                // Номер сгенерированного делегата зависит от порядка обхода, его сигнатура — нет.
+                writer.Write((byte)8);
+                WriteSignature(writer, anonymousDelegate.invoke_method);
             }
             else
             {

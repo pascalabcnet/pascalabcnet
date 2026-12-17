@@ -44,9 +44,12 @@ namespace PascalABCCompiler.PCU
         private int start_pos;//смещение относительно начала PCU-файла, по которому находятся описание всех сущностей модуля
 		private int ext_pos;//смещение относительно начала PCU-файла, по которому находится список импорт. сущностей
         private int scopeUnitCount;
-        private ulong[] importedFunctionHashes;
-        private Dictionary<int, ulong> namespaceFunctionHashesByOffset;
-        private Dictionary<ulong, NameRef> namespaceFunctionsByHash;
+        private ulong[] importedDeclarationHashes;
+        private Dictionary<int, ulong> namespaceDeclarationHashesByOffset;
+        private Dictionary<(ImportKind, ulong), NameRef> namespaceDeclarationsByHash;
+        private readonly Dictionary<(int, semantic_node_type, ulong), int> classMembersByHash =
+            new Dictionary<(int, semantic_node_type, ulong), int>();
+        private readonly Dictionary<int, ulong> classMemberHashesByOffset = new Dictionary<int, ulong>();
         private Dictionary<int, definition_node> members = new Dictionary<int, definition_node>(64);//таблица<int,definition_node> для связывания смещений с сущностями
         private List<definition_node> impl_members = new List<definition_node>(64);//список, хранящий десериализованные имплементационные сущности
         private List<definition_node> int_members = new List<definition_node>(64);//список, хранящий десериализованные интерфейсные сущности
@@ -77,11 +80,11 @@ namespace PascalABCCompiler.PCU
         {
             members[offset] = dn;
             AddReadOrWritedDefinitionNode(dn, offset);
-            if (dn is common_namespace_function_node function)
+            if (dn is common_namespace_function_node || dn is namespace_variable || dn is namespace_constant_definition || dn is common_type_node)
             {
-                EnsureNamespaceFunctionIndex();
-                if (namespaceFunctionHashesByOffset.TryGetValue(offset, out var hash))
-                    PCUWriter.RecordNamespaceFunctionHash(function, hash);
+                EnsureNamespaceDeclarationIndex();
+                if (namespaceDeclarationHashesByOffset.TryGetValue(offset, out var hash))
+                    PCUWriter.RecordNamespaceDeclarationHash(dn, hash);
             }
         }
 
@@ -734,12 +737,12 @@ namespace PascalABCCompiler.PCU
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
 			br.BaseStream.Seek(num_imp_entity*ImportedEntity.GetClassSize(),SeekOrigin.Current);
             int hashCount = br.ReadInt32();
-            if (hashCount < 0 || hashCount > num_imp_entity ||
+            if (hashCount < 0 || hashCount > 2L * num_imp_entity ||
                 hashCount > (br.BaseStream.Length - br.BaseStream.Position) / sizeof(ulong))
                 InvalidUnitDetected();
-            importedFunctionHashes = new ulong[hashCount];
+            importedDeclarationHashes = new ulong[hashCount];
             for (int i = 0; i < hashCount; i++)
-                importedFunctionHashes[i] = br.ReadUInt64();
+                importedDeclarationHashes[i] = br.ReadUInt64();
 
             //ssyy
             /*int num_int_syn = br.ReadInt32();
@@ -1216,11 +1219,11 @@ namespace PascalABCCompiler.PCU
 		}
 
         //получение импорт. типа
-		private type_node ReadCommonExtType()
+        private type_node ReadCommonExtType()
         {
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetTypeReference(br.ReadInt32());
-		}
+            var pr = ReadNamespaceImport(ImportKind.NamespaceTypeHash, out int offset);
+            return pr.GetTypeReference(offset);
+        }
 
         //(ssyy) Получение шаблонного класса
         private template_class ReadTemplateExtClass()
@@ -1296,70 +1299,99 @@ namespace PascalABCCompiler.PCU
 			return ctn;
 		}
 
-        private void EnsureNamespaceFunctionIndex()
+        private void EnsureNamespaceDeclarationIndex()
         {
-            if (namespaceFunctionsByHash != null)
+            if (namespaceDeclarationsByHash != null)
                 return;
 
-            namespaceFunctionsByHash = new Dictionary<ulong, NameRef>();
-            namespaceFunctionHashesByOffset = new Dictionary<int, ulong>();
-            IndexNamespaceFunctions(pcu_file.names);
-            IndexNamespaceFunctions(pcu_file.implementation_names);
+            namespaceDeclarationsByHash = new Dictionary<(ImportKind, ulong), NameRef>();
+            namespaceDeclarationHashesByOffset = new Dictionary<int, ulong>();
+            IndexNamespaceDeclarations(pcu_file.names);
+            IndexNamespaceDeclarations(pcu_file.implementation_names);
         }
 
-        private void IndexNamespaceFunctions(NameRef[] entries)
+        private void IndexNamespaceDeclarations(NameRef[] entries)
         {
             foreach (var entry in entries)
             {
-                if (entry.DeclarationKind != PcuDeclarationKind.Function &&
-                    entry.DeclarationKind != PcuDeclarationKind.Procedure)
-                    continue;
-                namespaceFunctionHashesByOffset[entry.offset] = entry.DeclarationHash;
-                if (namespaceFunctionsByHash.TryGetValue(entry.DeclarationHash, out var existing))
+                ImportKind kind;
+                switch (entry.DeclarationKind)
+                {
+                    case PcuDeclarationKind.Function:
+                    case PcuDeclarationKind.Procedure:
+                        kind = ImportKind.NamespaceFunctionHash;
+                        break;
+                    case PcuDeclarationKind.Variable:
+                        kind = ImportKind.NamespaceVariableHash;
+                        break;
+                    case PcuDeclarationKind.Constant:
+                        kind = ImportKind.NamespaceConstantHash;
+                        break;
+                    case PcuDeclarationKind.Type:
+                        kind = ImportKind.NamespaceTypeHash;
+                        break;
+                    default:
+                        continue;
+                }
+
+                namespaceDeclarationHashesByOffset[entry.offset] = entry.DeclarationHash;
+                var key = (kind, entry.DeclarationHash);
+                if (namespaceDeclarationsByHash.TryGetValue(key, out var existing))
                 {
                     // Не выбираем произвольно одну из записей при коллизии.
                     if (existing != null && existing.offset != entry.offset)
-                        namespaceFunctionsByHash[entry.DeclarationHash] = null;
+                        namespaceDeclarationsByHash[key] = null;
                 }
                 else
-                    namespaceFunctionsByHash.Add(entry.DeclarationHash, entry);
+                    namespaceDeclarationsByHash.Add(key, entry);
             }
         }
 
-        // Получение импортируемой функции или процедуры.
-        private common_namespace_function_node ReadCommonExtNamespaceFunc()
+        private PCUReader ReadNamespaceImport(ImportKind expectedKind, out int offset)
         {
             var kind = (ImportKind)br.ReadByte();
             int unitId = br.ReadInt32();
             int token = br.ReadInt32();
             if (kind == ImportKind.Common)
-                return GetPCUReaderForUnitId(unitId).GetNamespaceFunction(token);
+            {
+                offset = token;
+                return GetPCUReaderForUnitId(unitId);
+            }
 
-            if (kind != ImportKind.NamespaceFunctionHash || unitId < 0 || unitId >= pcu_file.incl_modules.Length ||
-                (uint)token >= (uint)importedFunctionHashes.Length)
+            if (kind != expectedKind || unitId < 0 || unitId >= pcu_file.incl_modules.Length ||
+                (uint)token >= (uint)importedDeclarationHashes.Length)
                 throw new InvalidPCUFile(unit_name);
 
             var pr = GetPCUReaderForUnitId(unitId);
-            pr.EnsureNamespaceFunctionIndex();
-            if (!pr.namespaceFunctionsByHash.TryGetValue(importedFunctionHashes[token], out var entry) || entry == null)
-                throw new InvalidPCUFile(unit_name);
-
-            return pr.GetNamespaceFunction(entry.offset);
+            offset = FindNamespaceDeclaration(pr, kind, importedDeclarationHashes[token]);
+            return pr;
         }
 
-		private namespace_variable ReadExtNamespaceVariable()
-		{
-			br.ReadByte();
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetNamespaceVariable(br.ReadInt32());
-		}
+        private int FindNamespaceDeclaration(PCUReader pr, ImportKind kind, ulong hash)
+        {
+            pr.EnsureNamespaceDeclarationIndex();
+            if (!pr.namespaceDeclarationsByHash.TryGetValue((kind, hash), out var entry) || entry == null)
+                throw new InvalidPCUFile(unit_name);
+            return entry.offset;
+        }
 
-		private namespace_constant_definition ReadExtNamespaceConstant()
-		{
-			br.ReadByte();
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            return pr.GetConstantDefinition(br.ReadInt32());
-		}
+        private common_namespace_function_node ReadCommonExtNamespaceFunc()
+        {
+            var pr = ReadNamespaceImport(ImportKind.NamespaceFunctionHash, out int offset);
+            return pr.GetNamespaceFunction(offset);
+        }
+
+        private namespace_variable ReadExtNamespaceVariable()
+        {
+            var pr = ReadNamespaceImport(ImportKind.NamespaceVariableHash, out int offset);
+            return pr.GetNamespaceVariable(offset);
+        }
+
+        private namespace_constant_definition ReadExtNamespaceConstant()
+        {
+            var pr = ReadNamespaceImport(ImportKind.NamespaceConstantHash, out int offset);
+            return pr.GetConstantDefinition(offset);
+        }
 
         private common_namespace_event ReadCommonNamespaceExtEvent()
         {
@@ -1375,50 +1407,59 @@ namespace PascalABCCompiler.PCU
 
         private common_event ReadCommonExtEvent()
         {
-            br.ReadByte();
-            int offset = br.ReadInt32();
-            int tmp = (int)br.BaseStream.Position;
-            br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-            br.ReadByte();//DS Changed
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            br.BaseStream.Seek(tmp, SeekOrigin.Begin);
-            return pr.GetEventNode(br.ReadInt32());
+            var pr = ReadClassMemberImport(semantic_node_type.common_event, out int offset);
+            return pr.GetEventNode(offset);
         }
 
         private class_field ReadCommonExtField()
         {
-            br.ReadByte();
-            int offset = br.ReadInt32();
-            int tmp = (int)br.BaseStream.Position;
-            br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-            br.ReadByte();//DS Changed
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            br.BaseStream.Seek(tmp, SeekOrigin.Begin);
-            return pr.GetClassField(br.ReadInt32());
+            var pr = ReadClassMemberImport(semantic_node_type.class_field, out int offset);
+            return pr.GetClassField(offset);
         }
 
         private common_method_node ReadCommonExtMethod()
         {
-            br.ReadByte();
-            int offset = br.ReadInt32();
-            int tmp = (int)br.BaseStream.Position;
-            br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-            br.ReadByte();//DS Changed
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            br.BaseStream.Seek(tmp, SeekOrigin.Begin);
-            return pr.GetClassMethod(br.ReadInt32());
+            var pr = ReadClassMemberImport(semantic_node_type.common_method_node, out int offset);
+            return pr.GetClassMethod(offset);
         }
 
         private common_property_node ReadCommonExtProperty()
         {
-            br.ReadByte();
-            int offset = br.ReadInt32();
-            int tmp = (int)br.BaseStream.Position;
-            br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-            br.ReadByte();//DS Changed
-            var pr = GetPCUReaderForUnitId(br.ReadInt32());
-            br.BaseStream.Seek(tmp, SeekOrigin.Begin);
-            return pr.GetPropertyNode(br.ReadInt32());
+            var pr = ReadClassMemberImport(semantic_node_type.common_property_node, out int offset);
+            return pr.GetPropertyNode(offset);
+        }
+
+        private PCUReader ReadClassMemberImport(semantic_node_type memberKind, out int offset)
+        {
+            var kind = (ImportKind)br.ReadByte();
+            int owner = br.ReadInt32();
+            int token = br.ReadInt32();
+            if (kind == ImportKind.ClassMemberHash)
+            {
+                if (owner < 0 || owner >= pcu_file.incl_modules.Length ||
+                    token < 0 || token >= importedDeclarationHashes.Length - 1)
+                    throw new InvalidPCUFile(unit_name);
+
+                var reader = GetPCUReaderForUnitId(owner);
+                int typeOffset = FindNamespaceDeclaration(reader, ImportKind.NamespaceTypeHash, importedDeclarationHashes[token]);
+                offset = reader.FindClassMemberOffset(typeOffset, memberKind, importedDeclarationHashes[token + 1], unit_name);
+                return reader;
+            }
+            if (kind != ImportKind.Common)
+                throw new InvalidPCUFile(unit_name);
+
+            offset = token;
+            long position = br.BaseStream.Position;
+            try
+            {
+                br.BaseStream.Seek(ext_pos + (long)owner, SeekOrigin.Begin);
+                br.ReadByte();
+                return GetPCUReaderForUnitId(br.ReadInt32());
+            }
+            finally
+            {
+                br.BaseStream.Seek(position, SeekOrigin.Begin);
+            }
         }
 
         //получение типа, описанного в этом модуле (может вызываться извне)
@@ -1500,20 +1541,27 @@ namespace PascalABCCompiler.PCU
 					int pos = br.ReadInt32();
                     if (ext_members.TryGetValue(pos, out dn))
                         return (type_node)dn;
-					int tmp = (int)br.BaseStream.Position;
-					br.BaseStream.Seek(ext_pos+pos,SeekOrigin.Begin);
-					if ((ImportKind)br.ReadByte() == ImportKind.Common)
-					{
-						tn = ReadCommonExtType();
-						ext_members[pos] = tn;
-					}
-					else // это нетовский тип
-					{
-						tn = ReadNetExtType();
-						ext_members[pos] = tn;
-					}
-					br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-					return tn;
+                    var stream = br.BaseStream;
+                    long position = stream.Position;
+                    try
+                    {
+                        long importPosition = ext_pos + (long)pos;
+                        stream.Seek(importPosition, SeekOrigin.Begin);
+                        if ((ImportKind)br.ReadByte() == ImportKind.DotNet)
+                            tn = ReadNetExtType();
+                        else
+                        {
+                            stream.Seek(importPosition, SeekOrigin.Begin);
+                            tn = ReadCommonExtType();
+                        }
+                        ext_members[pos] = tn;
+                        return tn;
+                    }
+                    finally
+                    {
+                        if (stream.CanSeek)
+                            stream.Seek(position, SeekOrigin.Begin);
+                    }
                 case 2://это массив
                 	simple_array type = new simple_array(GetTypeReference(),br.ReadInt32());
                 	return type;
@@ -1916,6 +1964,7 @@ namespace PascalABCCompiler.PCU
             for (int i = 0; i < num_par; i++)
                 cmn.parameters.AddElement(GetParameter(cmn));
             cmn.cont_type = (common_type_node)GetTypeReference(br.ReadInt32());
+            RecordRestoredClassMemberHash(cmn, offset);
             if (name==null || true)
                 cmn.SetName(GetStringInClass(cmn.cont_type, name_ref));
             cmn.attributes.AddRange(GetAttributes());
@@ -2020,6 +2069,27 @@ namespace PascalABCCompiler.PCU
             return cmn;
         }
 
+        private int FindClassMemberOffset(int typeOffset, semantic_node_type memberKind, ulong hash, string importingUnit)
+        {
+            var key = (typeOffset, memberKind, hash);
+            if (!classMembersByHash.TryGetValue(key, out int memberOffset))
+            {
+                // Чтение класса восстанавливает его оглавление, но не требует разбора всех методов.
+                GetTypeReference(typeOffset);
+                if (!classMembersByHash.TryGetValue(key, out memberOffset))
+                    throw new InvalidPCUFile(importingUnit);
+            }
+            if (memberOffset < 0)
+                throw new InvalidPCUFile(importingUnit);
+            return memberOffset;
+        }
+
+        private void RecordRestoredClassMemberHash(definition_node member, int offset)
+        {
+            if (classMemberHashesByOffset.TryGetValue(offset, out var hash))
+                PCUWriter.RecordClassMemberHash(member, hash);
+        }
+
         private definition_node CreateInterfaceEvent(string name, int offset)
         {
             definition_node dn = null;
@@ -2052,6 +2122,7 @@ namespace PascalABCCompiler.PCU
             ce.field = cf;
             ce.attributes.AddRange(attrs);
             cont.events.AddElement(ce);
+            RecordRestoredClassMemberHash(ce, offset);
             AddMember(ce, offset);
             return ce;
         }
@@ -2117,6 +2188,7 @@ namespace PascalABCCompiler.PCU
             prop.attributes.AddRange(attrs);
             prop.parameters.AddRange(pl);
             cont.properties.AddElement(prop);
+            RecordRestoredClassMemberHash(prop, offset);
             //members[offset] = prop;
             AddMember(prop, offset);
 
@@ -2162,6 +2234,7 @@ namespace PascalABCCompiler.PCU
             field.name = name;
             field.attributes.AddRange(attrs);
             field.cont_type = cont;
+            RecordRestoredClassMemberHash(field, offset);
             field.field_access_level = fal;
             field.polymorphic_state = ps;
             field.loc = loc;
@@ -2419,6 +2492,7 @@ namespace PascalABCCompiler.PCU
             }
 
             class_names[ctn] = AddClassMemberNames(scope);
+            ReadClassMemberHashes(offset, class_names[ctn].Length);
             if (flag == 1) ctn.default_property = GetPropertyNode(def_prop_off);
             //ivan
             if (ctn.IsEnum)
@@ -2592,20 +2666,7 @@ namespace PascalABCCompiler.PCU
                 pdi_list.Add(new procedure_definition_info(c_m_n, p_d));
             }
 
-            //(ssyy) Далее формируем список областей видимости, которые
-            //подключаются к модулю. Вообще-то шаблоны классов этим
-            //заниматься не должны, но кроме них этот список
-            //никому не нужен (по состоянию на 01.06.2007).
-            if (cun.scope.TopScopeArray.Length == 0)
-            {
-                cun.scope.TopScopeArray = MakeTopScopeArray(unl, pcu_file.interface_uses_count);
-            }
-
-            if (cun.implementation_scope.TopScopeArray.Length == 0 && unl2 != null)
-            {
-                //формируем implementation - область
-                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(unl2, scopeUnitCount);
-            }
+            EnsureTemplateModuleScopes(unl, unl2);
 
             tc = new template_class(t_d, name, cun.namespaces[0], doc, unl);
             tc.external_methods = pdi_list;
@@ -2618,6 +2679,16 @@ namespace PascalABCCompiler.PCU
             cun.namespaces[0].scope.AddSymbol(name, new SymbolInfo(tc));
 
             return tc;
+        }
+
+        private void EnsureTemplateModuleScopes(using_namespace_list interfaceUsings, using_namespace_list implementationUsings)
+        {
+            // Синтаксическое дерево шаблона разбирается в контексте модуля, где он объявлен.
+            if (cun.scope.TopScopeArray.Length == 0)
+                cun.scope.TopScopeArray = MakeTopScopeArray(interfaceUsings, pcu_file.interface_uses_count);
+
+            if (cun.implementation_scope.TopScopeArray.Length == 0 && implementationUsings != null)
+                cun.implementation_scope.TopScopeArray = MakeTopScopeArray(implementationUsings, scopeUnitCount);
         }
 
         /*private type_synonym CreateTypeSynonym()
@@ -2796,6 +2867,27 @@ namespace PascalABCCompiler.PCU
                 names[i] = name;
             }
             return names;
+        }
+
+        private void ReadClassMemberHashes(int typeOffset, int memberCount)
+        {
+            int count = br.ReadInt32();
+            if (count < 0 || count > memberCount ||
+                count > (br.BaseStream.Length - br.BaseStream.Position) / (sizeof(byte) + sizeof(ulong) + sizeof(int)))
+                throw new InvalidPCUFile(unit_name);
+            for (int i = 0; i < count; i++)
+            {
+                var kind = (semantic_node_type)br.ReadByte();
+                ulong hash = br.ReadUInt64();
+                int offset = br.ReadInt32();
+                classMemberHashesByOffset[offset] = hash;
+                var key = (typeOffset, kind, hash);
+                // При коллизии не выбираем произвольно одну из записей.
+                if (classMembersByHash.TryGetValue(key, out int previous) && previous != offset)
+                    classMembersByHash[key] = -1;
+                else
+                    classMembersByHash[key] = offset;
+            }
         }
 
 
@@ -4293,14 +4385,22 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as namespace_variable;
-            namespace_variable nv = null;
-			{
-				int tmp = (int)br.BaseStream.Position;
-				br.BaseStream.Seek(ext_pos+offset,SeekOrigin.Begin);
-				nv = ReadExtNamespaceVariable();
-				br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-			}
-			return nv;
+            var stream = br.BaseStream;
+            long position = stream.Position;
+            try
+            {
+                stream.Seek(ext_pos + offset, SeekOrigin.Begin);
+                var variable = ReadExtNamespaceVariable();
+                if (variable == null)
+                    throw new InvalidPCUFile(unit_name);
+                ext_members[offset] = variable;
+                return variable;
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                    stream.Seek(position, SeekOrigin.Begin);
+            }
 		}
 
 		private namespace_constant_definition GetNamespaceConstantByOffset(int offset)
@@ -4317,14 +4417,22 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as namespace_constant_definition;
-            namespace_constant_definition nv = null;
-			{
-				int tmp = (int)br.BaseStream.Position;
-				br.BaseStream.Seek(ext_pos+offset,SeekOrigin.Begin);
-				nv = ReadExtNamespaceConstant();
-				br.BaseStream.Seek(tmp,SeekOrigin.Begin);
-			}
-			return nv;
+            var stream = br.BaseStream;
+            long position = stream.Position;
+            try
+            {
+                stream.Seek(ext_pos + offset, SeekOrigin.Begin);
+                var constant = ReadExtNamespaceConstant();
+                if (constant == null)
+                    throw new InvalidPCUFile(unit_name);
+                ext_members[offset] = constant;
+                return constant;
+            }
+            finally
+            {
+                if (stream.CanSeek)
+                    stream.Seek(position, SeekOrigin.Begin);
+            }
 		}
 
 		private common_namespace_function_node GetNamespaceFunctionByOffset(int offset)
@@ -4483,14 +4591,18 @@ namespace PascalABCCompiler.PCU
             definition_node dn = null;
             if (ext_members.TryGetValue(offset, out dn))
                 return dn as common_method_node;
-            common_method_node meth = null;
+            long position = br.BaseStream.Position;
+            try
             {
-                int tmp = (int)br.BaseStream.Position;
                 br.BaseStream.Seek(ext_pos + offset, SeekOrigin.Begin);
-                meth = ReadCommonExtMethod();
-                br.BaseStream.Seek(tmp, SeekOrigin.Begin);
+                var method = ReadCommonExtMethod();
+                ext_members[offset] = method;
+                return method;
             }
-            return meth;
+            finally
+            {
+                br.BaseStream.Seek(position, SeekOrigin.Begin);
+            }
         }
 
         private common_method_node GetMethodByOffset(int offset)

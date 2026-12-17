@@ -72,6 +72,7 @@ namespace PascalABCCompiler.PCU
         public int base_class_off;
         public int interf_impl_off;
         public NameRef[] names;
+        internal List<NameRef> hashed_members;
 
         public ClassInfo(int names_pos, int def_prop_off, int base_class_off, int interf_impl_off, NameRef[] names)
         {
@@ -87,7 +88,11 @@ namespace PascalABCCompiler.PCU
 	public enum ImportKind {
 		Common,
 		DotNet,
-        NamespaceFunctionHash
+        NamespaceFunctionHash,
+        NamespaceVariableHash,
+        NamespaceConstantHash,
+        NamespaceTypeHash,
+        ClassMemberHash
 	}
 
     //
@@ -229,8 +234,12 @@ namespace PascalABCCompiler.PCU
         private Dictionary<definition_node, NameRef> impl_name_pool = new Dictionary<definition_node, NameRef>();//то же для implementation - части
         //\ssyy
         private List<ImportedEntity> imp_entitles = new List<ImportedEntity>();//список импортируемых сущностей, заполняется в процессе
-        private readonly Dictionary<ImportedEntity, common_namespace_function_node> importedFunctions = new Dictionary<ImportedEntity, common_namespace_function_node>();
-        private static readonly Dictionary<common_namespace_function_node, ulong> namespaceFunctionHashes = new Dictionary<common_namespace_function_node, ulong>();
+        private readonly Dictionary<ImportedEntity, definition_node> namedImports = new Dictionary<ImportedEntity, definition_node>();
+        private readonly Dictionary<common_type_node, ImportedEntity> namedTypeImports = new Dictionary<common_type_node, ImportedEntity>();
+        private static readonly Dictionary<definition_node, ulong> namespaceDeclarationHashes = new Dictionary<definition_node, ulong>();
+        private readonly Dictionary<ImportedEntity, (definition_node Member, common_type_node Owner)> classMemberImports =
+            new Dictionary<ImportedEntity, (definition_node, common_type_node)>();
+        private static readonly Dictionary<definition_node, ulong> classMemberHashes = new Dictionary<definition_node, ulong>();
 		private List<string> ref_assemblies = new List<string>();//список подключаемых сборок, заполняется в процессе
 		private Dictionary<Assembly,int> assm_refs = new Dictionary<Assembly,int>();//таблица для привязывания сборки
         private Dictionary<definition_node, int> func_codes = new Dictionary<definition_node, int>();//таблица, хранящая смещения тел методов в PCU
@@ -288,7 +297,8 @@ namespace PascalABCCompiler.PCU
         public static void Clear()
         {
             gl_members.Clear();
-            namespaceFunctionHashes.Clear();
+            namespaceDeclarationHashes.Clear();
+            classMemberHashes.Clear();
             not_comp_members.Clear();
             foreach (PCUWriter pw in AllWriters)
                 if (pw.ext_offsets.Count > 0)
@@ -525,19 +535,34 @@ namespace PascalABCCompiler.PCU
                 WriteDebugInfo(fbw,pcu_file.compiler_directives[i].location);
             }
 
-            // Размер записи импорта не меняется: у функции вместо смещения
+            // Размер записи импорта не меняется: вместо смещения объявления
             // в другом PCU пишем индекс в списке хешей.
-            var functionHashes = new List<ulong>();
+            var importHashes = new List<ulong>();
             fbw.Write(pcu_file.imp_entitles.Length);
             foreach (var import in pcu_file.imp_entitles)
             {
-                if (importedFunctions.TryGetValue(import, out var function) &&
-                    namespaceFunctionHashes.TryGetValue(function, out var hash))
+                if (classMemberImports.TryGetValue(import, out var member) &&
+                    classMemberHashes.TryGetValue(member.Member, out var memberHash) &&
+                    namespaceDeclarationHashes.TryGetValue(member.Owner, out var typeHash))
                 {
-                    fbw.Write((byte)ImportKind.NamespaceFunctionHash);
+                    // Два ключа: класс в модуле и член внутри класса.
+                    fbw.Write((byte)ImportKind.ClassMemberHash);
+                    fbw.Write(GetUnitToken(member.Owner.comprehensive_namespace));
+                    fbw.Write(importHashes.Count);
+                    importHashes.Add(typeHash);
+                    importHashes.Add(memberHash);
+                }
+                else if (namedImports.TryGetValue(import, out var declaration) &&
+                    namespaceDeclarationHashes.TryGetValue(declaration, out var hash))
+                {
+                    var kind = declaration is namespace_variable ? ImportKind.NamespaceVariableHash
+                        : declaration is namespace_constant_definition ? ImportKind.NamespaceConstantHash
+                        : declaration is common_type_node ? ImportKind.NamespaceTypeHash
+                        : ImportKind.NamespaceFunctionHash;
+                    fbw.Write((byte)kind);
                     fbw.Write(import.num_unit);
-                    fbw.Write(functionHashes.Count);
-                    functionHashes.Add(hash);
+                    fbw.Write(importHashes.Count);
+                    importHashes.Add(hash);
                 }
                 else
                 {
@@ -547,8 +572,8 @@ namespace PascalABCCompiler.PCU
                     fbw.Write(import.offset);
                 }
             }
-            fbw.Write(functionHashes.Count);
-            foreach (var hash in functionHashes)
+            fbw.Write(importHashes.Count);
+            foreach (var hash in importHashes)
                 fbw.Write(hash);
 
             //ssyy
@@ -772,9 +797,20 @@ namespace PascalABCCompiler.PCU
 		}
 		
         //добавить внешнюю сущность
-        internal static void RecordNamespaceFunctionHash(common_namespace_function_node function, ulong hash)
+        internal static void RecordNamespaceDeclarationHash(definition_node declaration, ulong hash)
         {
-            namespaceFunctionHashes[function] = hash;
+            namespaceDeclarationHashes[declaration] = hash;
+        }
+
+        internal static void RecordClassMemberHash(definition_node member, ulong hash)
+        {
+            classMemberHashes[member] = hash;
+        }
+
+        private void RegisterClassMemberImport(ImportedEntity import, definition_node member, common_type_node owner)
+        {
+            if (owner.comprehensive_namespace.cont_unit != cun)
+                classMemberImports.Add(import, (member, owner));
         }
 
         public static void AddExternalMember(definition_node dn, int offset)
@@ -904,6 +940,7 @@ namespace PascalABCCompiler.PCU
             for (i = j; i < cur_cnn.constants.Count + j; i++)
             {
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.constants[i - j].name, i, PcuDeclarationKind.Constant, cur_cnn.constants[i - j]);
+                RecordNamespaceDeclarationHash(cur_cnn.constants[i - j], name_array[i].DeclarationHash);
                 pools[cur_cnn.constants[i - j]] = name_array[i];
             }
             j = i;
@@ -918,7 +955,7 @@ namespace PascalABCCompiler.PCU
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.functions[i - j].name, i,
                     cur_cnn.functions[i - j].return_value_type == null ? PcuDeclarationKind.Procedure : PcuDeclarationKind.Function,
                     cur_cnn.functions[i - j]);
-                RecordNamespaceFunctionHash(cur_cnn.functions[i - j], name_array[i].DeclarationHash);
+                RecordNamespaceDeclarationHash(cur_cnn.functions[i - j], name_array[i].DeclarationHash);
                 if (cur_cnn.functions[i - j].ConnectedToType != null)
                 {
                     name_array[i].special_scope = 1;
@@ -935,6 +972,7 @@ namespace PascalABCCompiler.PCU
             for (i = j; i < cur_cnn.non_template_types.Count + j; i++)
             {
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.non_template_types[i - j].name, i, PcuDeclarationKind.Type, cur_cnn.non_template_types[i - j]);
+                RecordNamespaceDeclarationHash(cur_cnn.non_template_types[i - j], name_array[i].DeclarationHash);
                 if (HasPCUAlwaysRestoreAttribute(cur_cnn.non_template_types[i - j]))
                     name_array[i].always_restore = true;
                 pools[cur_cnn.non_template_types[i - j]] = name_array[i];
@@ -957,6 +995,7 @@ namespace PascalABCCompiler.PCU
             for (i = j; i < cur_cnn.variables.Count + j; i++)
             {
                 name_array[i] = symbolKeys.CreateNameRef(cur_cnn.variables[i - j].name, i, PcuDeclarationKind.Variable, cur_cnn.variables[i - j]);
+                RecordNamespaceDeclarationHash(cur_cnn.variables[i - j], name_array[i].DeclarationHash);
                 if (HasPCUAlwaysRestoreAttribute(cur_cnn.variables[i - j]))
                     name_array[i].always_restore = true;
                 pools[cur_cnn.variables[i - j]] = name_array[i];
@@ -1276,22 +1315,29 @@ namespace PascalABCCompiler.PCU
 		
         private int GetFunctionUnitToken(common_namespace_function_node function)
         {
-            var owner = (common_unit_node)function.namespace_node.cont_unit;
-            if (used_units.TryGetValue(owner, out int token))
+            if (TryGetLinkUnitToken(function.namespace_node, out int token))
                 return token;
+            throw new InvalidOperationException($"Cannot find the module of the imported function '{function.name}'");
+        }
 
-            // При реэкспорте имя доступно через посредника, но узел функции
+        private bool TryGetLinkUnitToken(common_namespace_node ns, out int token)
+        {
+            var owner = (common_unit_node)ns.cont_unit;
+            if (used_units.TryGetValue(owner, out token))
+                return true;
+
+            // При реэкспорте имя доступно через посредника, но объявление
             // по-прежнему принадлежит исходному модулю. Не добавляем его в uses.
             var ownerUnit = compiler.UnitsTopologicallySortedList.Find(candidate => candidate.SemanticTree == owner);
             if (ownerUnit == null)
-                throw new InvalidOperationException($"Cannot find the module '{owner.unit_name}' of the imported function '{function.name}'");
+                return false;
 
             string path = Compiler.GetUnitPath(unit, ownerUnit);
             token = pcu_file.incl_modules.Length;
             Array.Resize(ref pcu_file.incl_modules, token + 1);
             pcu_file.incl_modules[token] = PCUFile.LinkOnlyUnitPrefix + path;
             used_units.Add(owner, token);
-            return token;
+            return true;
         }
 
         private int GetTokenForNetEntity(FieldInfo val)
@@ -1489,12 +1535,16 @@ namespace PascalABCCompiler.PCU
 				}
                 //иначе он описан в другом модуле
 				is_def = 0;
+                var ctn = (common_type_node)tn;
+                if (PcuSymbolKey.IsNamedPascalType(ctn) &&
+                    TryGetLinkUnitToken(ctn.comprehensive_namespace, out int unitToken) && unitToken >= 0)
+                    return GetNamedTypeImport(ctn, unitToken);
+
                 ImportedEntity ie = null;
                 if (ext_members.TryGetValue(tn, out ie))
                 {
                     return ie.index * ie.GetSize();
                 }
-				common_type_node ctn = (common_type_node)tn;
 				ie = new ImportedEntity();
 				ie.flag = ImportKind.Common;
 				ie.num_unit = GetUnitToken(ctn.comprehensive_namespace);//получаем модуль
@@ -1506,6 +1556,26 @@ namespace PascalABCCompiler.PCU
 				return offset;
 			}
 		}
+
+        private int GetNamedTypeImport(common_type_node type, int unitToken)
+        {
+            if (!namedTypeImports.TryGetValue(type, out var import))
+            {
+                // Отдельная запись: импорты членов по-прежнему используют GetExtTypeReference.
+                import = new ImportedEntity
+                {
+                    flag = ImportKind.Common,
+                    num_unit = unitToken,
+                    offset = GetExternalOffset(type),
+                    index = imp_entitles.Count
+                };
+                imp_entitles.Add(import);
+                namedTypeImports.Add(type, import);
+                namedImports.Add(import, type);
+            }
+
+            return import.index * import.GetSize();
+        }
 
         //ssyy
         private int GetTemplateTypeReference(template_class tc, ref byte is_def)
@@ -1800,7 +1870,7 @@ namespace PascalABCCompiler.PCU
 			ie.num_unit = GetFunctionUnitToken(fn);
 			ie.offset = GetExternalOffset(fn);
             if (ie.num_unit >= 0)
-                importedFunctions.Add(ie, fn);
+                namedImports.Add(ie, fn);
 			int offset = imp_entitles.Count*ie.GetSize();
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
@@ -1927,7 +1997,7 @@ namespace PascalABCCompiler.PCU
                 is_def = 1;
                 return off;//возвращаем его смещение
             }
-            if (!used_units.ContainsKey(nv.namespace_node.cont_unit as common_unit_node))
+            if (!TryGetLinkUnitToken(nv.namespace_node, out int unitToken))
             {
                 is_def = 1;
                 return -1;
@@ -1940,8 +2010,10 @@ namespace PascalABCCompiler.PCU
             }
 			ie = new ImportedEntity();
 			ie.flag = ImportKind.Common;
-			ie.num_unit = GetUnitToken(nv.namespace_node);
+			ie.num_unit = unitToken;
 			ie.offset = GetExternalOffset(nv);
+            if (unitToken >= 0)
+                namedImports.Add(ie, nv);
 			int offset = imp_entitles.Count*ie.GetSize();
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
@@ -1957,7 +2029,7 @@ namespace PascalABCCompiler.PCU
                 is_def = 1;
                 return off;//возвращаем его смещение
             }
-            if (!used_units.ContainsKey(nv.comprehensive_namespace.cont_unit as common_unit_node))
+            if (!TryGetLinkUnitToken(nv.comprehensive_namespace, out int unitToken))
             {
                 is_def = 1;
                 return -1;
@@ -1970,8 +2042,10 @@ namespace PascalABCCompiler.PCU
             }
 			ie = new ImportedEntity();
 			ie.flag = ImportKind.Common;
-			ie.num_unit = GetUnitToken(nv.comprehensive_namespace);
+			ie.num_unit = unitToken;
 			ie.offset = GetExternalOffset(nv);
+            if (unitToken >= 0)
+                namedImports.Add(ie, nv);
 			int offset = imp_entitles.Count*ie.GetSize();
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
@@ -2146,6 +2220,7 @@ namespace PascalABCCompiler.PCU
                 ie.index = imp_entitles.Count;
                 imp_entitles.Add(ie);
                 ext_members[ev] = ie;
+                RegisterClassMemberImport(ie, ev, ((common_event)ev).cont_type);
                 return offset;
             }
         }
@@ -2172,6 +2247,7 @@ namespace PascalABCCompiler.PCU
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
 			ext_members[field] = ie;
+            RegisterClassMemberImport(ie, field, field.cont_type);
 			return offset;
 		}
 		
@@ -2231,8 +2307,13 @@ namespace PascalABCCompiler.PCU
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
 			ext_members[meth] = ie;
+            if (CanHashMethod(meth))
+                RegisterClassMemberImport(ie, meth, meth.cont_type);
 			return offset;
 		}
+
+        private static bool CanHashMethod(common_method_node method) =>
+            !method.is_generic_function_instance;
 
         private void WriteEventReference(event_node ev)
         {
@@ -2337,6 +2418,7 @@ namespace PascalABCCompiler.PCU
             ie.index = imp_entitles.Count;
             imp_entitles.Add(ie);
             ext_members[prop] = ie;
+            RegisterClassMemberImport(ie, prop, prop.common_comprehensive_type);
             return offset;
         }
 		
@@ -2879,6 +2961,41 @@ namespace PascalABCCompiler.PCU
                 name_pool[type.events[i - j]] = names[i];
                 size += names[i].Size;
             }
+            List<NameRef> hashedMembers = null;
+            if (type.is_class && !type.IsInterface && !type.IsDelegate && PcuSymbolKey.IsNamedPascalType(type) &&
+                (type.methods.Count != 0 || type.fields.Count != 0 || type.properties.Count != 0 || type.events.Count != 0))
+            {
+                var membersByHash = new Dictionary<(semantic_node_type, ulong), definition_node>();
+                void AddHash(definition_node member, ulong hash)
+                {
+                    var key = (member.semantic_node_type, hash);
+                    // При совпадении ключей оставляем этим членам ссылки по смещению.
+                    membersByHash[key] = membersByHash.ContainsKey(key) ? null : member;
+                }
+                using (var symbolKeys = new PcuSymbolKey(unit.Language.CaseSensitive))
+                {
+                    foreach (var method in type.methods)
+                        if (CanHashMethod(method))
+                            AddHash(method, symbolKeys.GetMethodHash(method));
+                    foreach (var field in type.fields)
+                        AddHash(field, symbolKeys.GetDataMemberHash(field));
+                    foreach (var property in type.properties)
+                        AddHash(property, symbolKeys.GetDataMemberHash(property));
+                    foreach (var ev in type.events)
+                        AddHash(ev, symbolKeys.GetDataMemberHash(ev));
+                }
+                foreach (var pair in membersByHash)
+                {
+                    if (pair.Value == null)
+                        continue;
+                    var entry = name_pool[pair.Value];
+                    entry.DeclarationHash = pair.Key.Item2;
+                    RecordClassMemberHash(pair.Value, entry.DeclarationHash);
+                    (hashedMembers ?? (hashedMembers = new List<NameRef>())).Add(entry);
+                }
+            }
+            // Разреженная таблица хешей после основной таблицы членов класса.
+            size += sizeof(int) + (hashedMembers?.Count ?? 0) * (sizeof(byte) + sizeof(ulong) + sizeof(int));
             bw.BaseStream.Seek(size, SeekOrigin.Current);
             /*VisitConstantInTypeDefinitions(type);
 			VisitFieldDefinitions(type);
@@ -2899,7 +3016,7 @@ namespace PascalABCCompiler.PCU
 				bw.Write(names[i].offset);
 			}
 			bw.BaseStream.Seek(tmp,SeekOrigin.Begin);*/
-            ClassInfo ci = new ClassInfo(pos, def_prop_off, base_class_off, interface_impl_off, names);
+            ClassInfo ci = new ClassInfo(pos, def_prop_off, base_class_off, interface_impl_off, names) { hashed_members = hashedMembers };
             class_info[type] = ci;
         }
 
@@ -3054,6 +3171,14 @@ namespace PascalABCCompiler.PCU
                 bw.Write(names[i].always_restore);
                 bw.Write(names[i].is_static);
             }
+            bw.Write(ci.hashed_members?.Count ?? 0);
+            if (ci.hashed_members != null)
+                foreach (var member in ci.hashed_members)
+                {
+                    bw.Write((byte)member.semantic_node_type);
+                    bw.Write(member.DeclarationHash);
+                    bw.Write(member.offset);
+                }
             bw.BaseStream.Seek(tmp, SeekOrigin.Begin);
         }
 
