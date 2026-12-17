@@ -1,0 +1,41 @@
+name: PCU tests
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pcu_tests:
+    name: Run pcu diff tests
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Install dependencies into Virtual Environment...
+      shell: cmd
+      run: _RegisterHelixNUnit.bat
+
+    - name: Run pcu diff tests (non-blocking)
+      shell: pwsh
+      timeout-minutes: 20
+      env:
+        PABCNET_BUILD_MODE: Release
+        PABCNET_RUN_TESTS: "false"
+        PABCNET_INC_BUILD: "false"
+        PABCNET_VERBOSE: "false"
+      run: |
+        cmd /c _RebuildReleaseAndRunPcuTestsForGithubActions.bat
+        $code = $LASTEXITCODE
+        if ($code -eq 0) {
+          "PCU tests: OK" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        } else {
+          "PCU tests: FAILED (exit $code). Некритичная проверка, на билд master не влияет." |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "::warning title=PCU tests failed::exit code $code, подробности в логе шага"
+        }
+        exit 0
