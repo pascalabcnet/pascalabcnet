@@ -93,6 +93,29 @@ namespace PascalABCCompiler
 
         internal bool ContainsCompiledUnit(string path) => RelativeTo(path, compiledDirectory) != null;
 
+        // Имя из заголовка PCU дополняем подпапкой самого PCU относительно Lib.
+        internal string GetSharedSourcePath(string compiledPath, string sourceName) =>
+            GetSharedSourcePath(compiledPath, sourceName, compiledDirectory, SourceDirectory);
+
+        internal static string GetDefaultSharedSourcePath(string systemDirectory, string compiledPath, string sourceName) =>
+            string.IsNullOrEmpty(systemDirectory) ? null :
+                GetSharedSourcePath(compiledPath, sourceName, Path.Combine(systemDirectory, "Lib"), Path.Combine(systemDirectory, "LibSource"));
+
+        private static string GetSharedSourcePath(string compiledPath, string sourceName, string compiledDirectory, string sourceDirectory)
+        {
+            if (string.IsNullOrEmpty(sourceName) || sourceName != Path.GetFileName(sourceName) ||
+                !Path.HasExtension(sourceName))
+                return null;
+
+            var relative = RelativeTo(compiledPath, compiledDirectory);
+            if (relative == null || !string.Equals(
+                Path.GetFileNameWithoutExtension(relative), Path.GetFileNameWithoutExtension(sourceName), PathComparison))
+                return null;
+
+            var source = Path.Combine(sourceDirectory, Path.GetDirectoryName(relative), sourceName);
+            return RelativeTo(source, Path.Combine(sourceDirectory, "Targets")) == null ? source : null;
+        }
+
         internal string GetCompiledPath(string path)
         {
             string relative = RelativeTo(path, TargetSourceDirectory);

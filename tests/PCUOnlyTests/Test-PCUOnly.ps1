@@ -3,7 +3,8 @@ param(
     [string]$LegacyRuntimeDirectory = '',
     [string]$ModernRuntimeDirectory = '',
     [ValidateSet('all', 'net472', 'net10')][string]$Target = 'all',
-    [switch]$StandardModules
+    [switch]$StandardModules,
+    [switch]$PortableStandardSources
 )
 
 Set-StrictMode -Version Latest
@@ -44,6 +45,84 @@ function Check-Compilation($Result, [string]$Message) {
     Check $true $Message
 }
 
+function Test-PortableStandardSources($Runtime) {
+    $case = Join-Path $stage "$($Runtime.Name)\portable-sources"
+    $first = Join-Path $case 'build\LibSource'
+    $second = Join-Path $case 'relocated\LibSource'
+    New-Item -ItemType Directory -Path $first, $second -Force | Out-Null
+    $name = 'PortableSourceProbe'
+    $firstSource = Join-Path $first "$name.pas"
+    $secondSource = Join-Path $second "$name.pas"
+    $pcu = Join-Path $Runtime.Path "Lib\$name.pcu"
+    $ini = Join-Path $case 'LibraryPaths.ini'
+    Set-Content -LiteralPath $firstSource -Encoding ASCII -Value @'
+unit PortableSourceProbe;
+interface
+procedure FailInProbe;
+implementation
+procedure FailInProbe;
+begin
+  raise new System.Exception('portable source');
+end;
+end.
+'@
+    Set-Content -LiteralPath (Join-Path $case 'Main.pas') -Encoding ASCII -Value @'
+uses PortableSourceProbe;
+begin
+  try
+    FailInProbe;
+  except
+    on e: System.Exception do Println(e.StackTrace);
+  end;
+end.
+'@
+    $previous = $env:PABC_LIBRARY_PATHS_FILE
+    $env:PABC_LIBRARY_PATHS_FILE = $ini
+    Push-Location $case
+    try {
+        Set-Content -LiteralPath $ini -Encoding ASCII -Value 'SourceDirectory=build/LibSource'
+        $result = Invoke-Frontend $Runtime 'pabcnetcclear' @('/pcuonly', 'Main.pas', $case)
+        Check-Compilation $result "$($Runtime.Name): standard fixture compiles"
+
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($pcu))
+        try {
+            # PCU, версия, номер сборки, CRC и флаг RTL.
+            Check ((-join $reader.ReadChars(3)) -eq 'PCU') 'standard fixture has a PCU header'
+            [void]$reader.ReadInt16()
+            [void]$reader.ReadInt32()
+            [void]$reader.ReadInt64()
+            [void]$reader.ReadBoolean()
+            Check ($reader.ReadBoolean() -and $reader.ReadString() -ceq "$name.pas") 'standard PCU records only the source file name'
+        }
+        finally { $reader.Dispose() }
+
+        $hash = (Get-FileHash -LiteralPath $pcu).Hash
+        $written = [IO.File]::GetLastWriteTimeUtc($pcu)
+        Copy-Item -LiteralPath $firstSource -Destination $secondSource
+        [IO.File]::SetLastWriteTimeUtc($secondSource, [IO.File]::GetLastWriteTimeUtc($firstSource))
+
+        foreach ($navigationOnly in @($false, $true)) {
+            Set-Content -LiteralPath $ini -Encoding ASCII -Value @(
+                'SourceDirectory=relocated/LibSource'
+                "NavigationSourcesOnly=$navigationOnly"
+            )
+            $exe = Join-Path $case "Probe-$navigationOnly.exe"
+            $arguments = @('/Debug:1', "/Output:$exe", 'Main.pas', $case)
+            if ($navigationOnly) { $arguments += '/rebuild' }
+            $result = Invoke-Frontend $Runtime 'pabcnetcclear' $arguments
+            Check-Compilation $result "PCU works with moved sources (NavigationSourcesOnly=$navigationOnly)"
+            Check (((Get-FileHash -LiteralPath $pcu).Hash -eq $hash) -and
+                ([IO.File]::GetLastWriteTimeUtc($pcu) -eq $written)) 'existing standard PCU was not rewritten'
+            $output = if ($Runtime.Modern) { & dotnet $exe } else { & $exe }
+            Check ($LASTEXITCODE -eq 0 -and ($output -join "`n").Contains($secondSource)) 'debug location points to the relocated source'
+        }
+    }
+    finally {
+        Pop-Location
+        $env:PABC_LIBRARY_PATHS_FILE = $previous
+    }
+}
+
 $runtimes = @(
     @{ Name = 'net472'; Path = [IO.Path]::GetFullPath($LegacyRuntimeDirectory); Modern = $false },
     @{ Name = 'net10'; Path = [IO.Path]::GetFullPath($ModernRuntimeDirectory); Modern = $true }
@@ -51,7 +130,7 @@ $runtimes = @(
 foreach ($runtime in $runtimes) {
     if ($Target -ne 'all' -and $Target -ne $runtime.Name) { continue }
     $isolatedRoot = [IO.Path]::GetFullPath((Join-Path $repositoryRoot '.codex-build')) + '\'
-    if (-not $runtime.Path.StartsWith($isolatedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($PortableStandardSources -or -not $runtime.Path.StartsWith($isolatedRoot, [StringComparison]::OrdinalIgnoreCase)) {
         # /rebuild must not rewrite PCUs in the working compiler or installation.
         $copy = Join-Path $stage $(if ($runtime.Modern) { 'runtime\bin-net10' } else { 'runtime\bin' })
         New-Item -ItemType Directory -Path $copy -Force | Out-Null
@@ -60,6 +139,10 @@ foreach ($runtime in $runtimes) {
             Copy-Item -LiteralPath (Join-Path $runtime.Path $directory) -Destination $copy -Recurse
         }
         $runtime.Path = $copy
+    }
+    if ($PortableStandardSources) {
+        Test-PortableStandardSources $runtime
+        continue
     }
     foreach ($frontend in @('pabcnetc', 'pabcnetcclear')) {
         foreach ($placement in @('first', 'middle', 'last', 'nodebug')) {

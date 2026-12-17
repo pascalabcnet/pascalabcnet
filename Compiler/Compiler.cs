@@ -5199,10 +5199,14 @@ namespace PascalABCCompiler
             string pas_name = FindSourceFileName(Path.ChangeExtension(pcu_name, null), null, out _, currentUnitLanguage);
             var dir = Path.GetDirectoryName(pcu_name);
 
-            if (IsLibraryPair(pas_name, pcu_name) &&
-                (!Path.IsPathRooted(pr.RecordedSourceFileName) ||
-                 !StandardLibraryLayout.SamePath(pas_name, pr.RecordedSourceFileName)))
-                return true;
+            if (IsLibraryPair(pas_name, pcu_name))
+            {
+                string recorded = pr.RecordedSourceFileName;
+                string recordedSource = Path.IsPathRooted(recorded) ? recorded :
+                    CompilerOptions.LibraryLayout.GetSharedSourcePath(pcu_name, recorded);
+                if (recordedSource == null || !StandardLibraryLayout.SamePath(pas_name, recordedSource))
+                    return true;
+            }
 
             if (UnitTable[GetCompilationUnitKey(pas_name)] != null)
                 return true;

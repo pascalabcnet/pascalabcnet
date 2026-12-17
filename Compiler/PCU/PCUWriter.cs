@@ -321,8 +321,11 @@ namespace PascalABCCompiler.PCU
             ChangeState(this, PCUReaderWriterState.BeginSaveTree, TargetFileName);
 
             pcu_file.compiler_directives = cun.compiler_directives;
-            if (Path.GetDirectoryName(TargetFileName).ToLower() == Path.GetDirectoryName(Unit.SyntaxTree.file_name).ToLower())
-                pcu_file.SourceFileName = Path.GetFileName(Unit.SyntaxTree.file_name);
+            string sourceName = Path.GetFileName(Unit.SyntaxTree.file_name);
+            var sharedSource = compiler.CompilerOptions.LibraryLayout?.GetSharedSourcePath(TargetFileName, sourceName);
+            if ((sharedSource != null && StandardLibraryLayout.SamePath(sharedSource, Unit.SyntaxTree.file_name)) ||
+                Path.GetDirectoryName(TargetFileName).ToLower() == Path.GetDirectoryName(Unit.SyntaxTree.file_name).ToLower())
+                pcu_file.SourceFileName = sourceName;
             else
                 pcu_file.SourceFileName = Unit.SyntaxTree.file_name;
 			ms = new MemoryStream();

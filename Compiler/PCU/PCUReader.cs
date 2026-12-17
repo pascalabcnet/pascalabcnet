@@ -316,23 +316,6 @@ namespace PascalABCCompiler.PCU
                 cun.implementation_scope = new WrappedUnitImplementationScope(this, cun.scope);
                 //\ssyy
 
-                string SourceFileName = pcu_file.SourceFileName;
-                if (Path.GetDirectoryName(SourceFileName) == "")
-                {
-                    SourceFileName = Path.Combine(Path.GetDirectoryName(FileName), SourceFileName);
-                    if (!File.Exists(SourceFileName))
-                        SourceFileName = Path.Combine(Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(FileName)),"LibSource"), pcu_file.SourceFileName);
-                }
-                var layout = comp.CompilerOptions.LibraryLayout;
-                if (layout?.NavigationSourcesOnly == true && layout.ContainsCompiledUnit(FileName))
-                    foreach (string candidate in layout.GetSourceCandidates(Path.ChangeExtension(FileName, Path.GetExtension(pcu_file.SourceFileName))))
-                        if (File.Exists(candidate))
-                        {
-                            SourceFileName = candidate;
-                            break;
-                        }
-                cur_doc_name = SourceFileName;
-
                 AddNamespaces();
                 AddInterfaceNames();
                 //ssyy
@@ -383,6 +366,38 @@ namespace PascalABCCompiler.PCU
         //так рекурсивно, пока не пройдем все модули. Если хотя бы один из них изменился
         //то модуль нужно перекомпилировать
         internal string RecordedSourceFileName => pcu_file.SourceFileName;
+
+        private string ResolveSourceFileName()
+        {
+            string recorded = pcu_file.SourceFileName;
+            var layout = comp.CompilerOptions.LibraryLayout;
+            string shared = layout?.GetSharedSourcePath(FileName, recorded);
+            if (File.Exists(shared))
+                return shared;
+
+            // Сохраняем навигацию по старым PCU в установленной библиотеке.
+            if (layout?.NavigationSourcesOnly == true && layout.ContainsCompiledUnit(FileName))
+                foreach (string candidate in layout.GetSourceCandidates(Path.ChangeExtension(FileName, Path.GetExtension(recorded))))
+                    if (File.Exists(candidate))
+                        return candidate;
+
+            if (Path.GetDirectoryName(recorded) != "")
+                return recorded;
+
+            string directory = Path.GetDirectoryName(FileName);
+            string adjacent = Path.Combine(directory, recorded);
+            if (File.Exists(adjacent))
+                return adjacent;
+            // В поставках без LibraryPaths.ini исходники могут лежать отдельно от Lib.
+            if (layout == null)
+            {
+                string defaultShared = StandardLibraryLayout.GetDefaultSharedSourcePath(comp.CompilerOptions.SystemDirectory, FileName, recorded);
+                if (File.Exists(defaultShared))
+                    return defaultShared;
+            }
+            string parent = Path.GetDirectoryName(directory);
+            return parent == null ? adjacent : Path.Combine(parent, "LibSource", recorded);
+        }
 
         public bool NeedRecompiled()
         {
@@ -643,10 +658,7 @@ namespace PascalABCCompiler.PCU
                 pcu_file.SourceFileName = br.ReadString();
             else
                 pcu_file.SourceFileName = Path.GetFileNameWithoutExtension(FileName);
-            if (Path.GetDirectoryName(pcu_file.SourceFileName) == "")
-                cur_doc_name = Path.Combine(Path.GetDirectoryName(FileName), pcu_file.SourceFileName);
-            else
-                cur_doc_name = pcu_file.SourceFileName;
+            cur_doc_name = ResolveSourceFileName();
 
             pcu_file.languageName = br.ReadString();
 
