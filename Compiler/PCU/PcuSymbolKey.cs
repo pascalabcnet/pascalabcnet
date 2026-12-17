@@ -103,6 +103,42 @@ namespace PascalABCCompiler.PCU
             }
         }
 
+        internal ulong GetDataMemberHash(definition_node member)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data, Encoding.UTF8, true))
+            {
+                void WriteName(string name, bool isStatic)
+                {
+                    writer.Write(caseSensitive ? name : name.ToUpperInvariant());
+                    writer.Write(isStatic);
+                }
+
+                switch (member)
+                {
+                    case class_field field:
+                        WriteName(field.name, field.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                        WriteType(writer, field.type);
+                        break;
+                    case common_property_node property:
+                        WriteName(property.name, property.polymorphic_state == SemanticTree.polymorphic_state.ps_static);
+                        WriteType(writer, property.property_type);
+                        WriteParameters(writer, property.parameters);
+                        writer.Write(property.get_function != null);
+                        writer.Write(property.set_function != null);
+                        break;
+                    case common_event ev:
+                        WriteName(ev.name, ev.is_static);
+                        WriteType(writer, ev.delegate_type);
+                        break;
+                    default:
+                        throw new ArgumentException("Expected a field, property or event", nameof(member));
+                }
+                writer.Flush();
+                return ComputeHash(data);
+            }
+        }
+
         private ulong ComputeHash(MemoryStream data)
         {
             var bytes = hash.ComputeHash(data.GetBuffer(), 0, (int)data.Length);
@@ -116,15 +152,20 @@ namespace PascalABCCompiler.PCU
         private static void WriteSignature(BinaryWriter writer, function_node function)
         {
             writer.Write(function.generic_parameters_count);
-            writer.Write(function.parameters.Count);
-            foreach (parameter parameter in function.parameters)
+            WriteParameters(writer, function.parameters);
+            WriteType(writer, function.return_value_type);
+        }
+
+        private static void WriteParameters(BinaryWriter writer, parameter_list parameters)
+        {
+            writer.Write(parameters.Count);
+            foreach (parameter parameter in parameters)
             {
                 writer.Write((byte)parameter.parameter_type);
                 writer.Write(parameter.is_const);
                 writer.Write(parameter.is_params);
                 WriteType(writer, parameter.type);
             }
-            WriteType(writer, function.return_value_type);
         }
 
         private static void WriteGenericConstraints(BinaryWriter writer, common_function_node function)
@@ -197,6 +238,13 @@ namespace PascalABCCompiler.PCU
             {
                 writer.Write((byte)6);
                 writer.Write(shortString.Length);
+            }
+            else if (type.IsDelegate && type.name?.StartsWith(StringConstants.delegate_type_name_template, StringComparison.Ordinal) == true &&
+                type.get_internal_interface(internal_interface_kind.delegate_interface) is delegate_internal_interface anonymousDelegate)
+            {
+                // Номер сгенерированного делегата зависит от порядка обхода, его сигнатура — нет.
+                writer.Write((byte)8);
+                WriteSignature(writer, anonymousDelegate.invoke_method);
             }
             else
             {

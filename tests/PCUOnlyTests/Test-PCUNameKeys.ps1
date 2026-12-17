@@ -12,7 +12,7 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 144 } else { 145 }
+        $expectedVersion = if ($Target -eq 'net472') { 146 } else { 147 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
@@ -805,3 +805,103 @@ try {
 }
 finally { Pop-Location }
 Write-Host "PASS [$Target]: old PCU is rejected after changing a generic method constraint"
+
+# Перед целевыми членами добавляем однотипные объявления; старый клиент не пересобираем.
+$membersBeforeDir = Join-Path $work 'members-before'
+$membersAfterDir = Join-Path $work 'members-after'
+$membersConsumerDir = Join-Path $work 'members-consumer'
+foreach ($directory in @($membersBeforeDir, $membersAfterDir, $membersConsumerDir)) {
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+}
+$membersSource = @'
+unit MemberOrigin;
+
+interface
+
+type TState = class
+  private
+    backing: integer;
+  public
+    Amount: integer;
+    event Changed: System.Action;
+    procedure Fire;
+    begin
+      if Changed <> nil then Changed();
+    end;
+    property Published: integer read backing write backing;
+end;
+
+implementation
+end.
+'@
+
+foreach ($directory in @($membersBeforeDir, $membersAfterDir)) {
+    $text = $membersSource
+    if ($directory -eq $membersAfterDir) {
+        $text = $text.Replace('    Amount: integer;', "    DecoyAmount: integer;`n    Amount: integer;")
+        $text = $text.Replace('    property Published:', "    property DecoyProperty: integer read DecoyAmount write DecoyAmount;`n    property Published:")
+        $text = $text.Replace('    event Changed:', "    event DecoyEvent: System.Action;`n    event Changed:")
+    }
+    Set-Content -LiteralPath (Join-Path $directory 'MemberOrigin.pas') -Value $text -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $directory 'BuildMembers.pas') -Value 'uses MemberOrigin; begin end.' -Encoding ASCII
+    Push-Location $directory
+    try { Invoke-PcuCompiler @('/pcuonly', 'BuildMembers.pas', $directory) }
+    finally { Pop-Location }
+}
+
+Set-Content -LiteralPath (Join-Path $membersBeforeDir 'MemberCalc.pas') -Encoding ASCII -Value @'
+unit MemberCalc;
+
+interface
+uses MemberOrigin;
+procedure UseMembers(a: TState);
+
+implementation
+var Hits: integer;
+
+procedure OnChanged := Inc(Hits);
+
+procedure UseMembers(a: TState);
+begin
+  a.Amount := 12;
+  a.Published := a.Amount + 3;
+  a.Changed += OnChanged;
+  a.Fire;
+  if a.Amount <> 12 then Halt(1);
+  if a.Published <> 15 then Halt(2);
+  if Hits <> 1 then Halt(3);
+end;
+
+end.
+'@
+Set-Content -LiteralPath (Join-Path $membersBeforeDir 'BuildMemberCalc.pas') -Value 'uses MemberCalc; begin end.' -Encoding ASCII
+Push-Location $membersBeforeDir
+try {
+    Move-Item -LiteralPath 'MemberOrigin.pas' -Destination 'MemberOrigin.pas.hidden'
+    Invoke-PcuCompiler @('/pcuonly', 'BuildMemberCalc.pas', $membersBeforeDir)
+}
+finally { Pop-Location }
+
+Copy-Item -LiteralPath (Join-Path $membersBeforeDir 'MemberCalc.pcu') -Destination $membersConsumerDir
+Copy-Item -LiteralPath (Join-Path $membersAfterDir 'MemberOrigin.pcu') -Destination $membersConsumerDir
+Set-Content -LiteralPath (Join-Path $membersConsumerDir 'CheckMembers.pas') -Encoding ASCII -Value @'
+uses MemberCalc, MemberOrigin;
+begin
+  var a := new TState;
+  UseMembers(a);
+  if (a.Amount <> 12) or (a.Published <> 15) or (a.DecoyAmount <> 0) then Halt(4);
+  Println('MEMBERS_OK');
+end.
+'@
+Push-Location $membersConsumerDir
+try {
+    $calcHash = (Get-FileHash -LiteralPath 'MemberCalc.pcu').Hash
+    Invoke-PcuCompiler @('CheckMembers.pas', $membersConsumerDir)
+    $output = if ($Target -eq 'net472') { & '.\CheckMembers.exe' } else { & dotnet '.\CheckMembers.exe' }
+    if ($LASTEXITCODE -ne 0 -or $output -notcontains 'MEMBERS_OK') {
+        throw "Old MemberCalc.pcu failed to use relocated class members (exit $LASTEXITCODE); files: $work"
+    }
+    if ((Get-FileHash -LiteralPath 'MemberCalc.pcu').Hash -ne $calcHash) { throw 'MemberCalc.pcu was rewritten' }
+}
+finally { Pop-Location }
+Write-Host "PASS [$Target]: old PCU reads and writes relocated field and property, subscribes and receives the event"
