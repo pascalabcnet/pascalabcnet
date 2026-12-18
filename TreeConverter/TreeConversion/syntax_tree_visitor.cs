@@ -3562,6 +3562,16 @@ namespace PascalABCCompiler.TreeConverter
             if (sn is base_function_call bfc && bfc.IsExplicitConversion)
                 AddError(get_location(_procedure_call), "STATEMENT_EXPECTED");
 
+            // Для многострочной цепочки вызовов отладочная позиция оператора
+            // начинается с выражения слева от точки, а не с последнего метода.
+            if (sn is base_function_call && mc.dereferencing_value is SyntaxTree.dot_node && sn.location != null)
+            {
+                var statementLocation = get_location(_procedure_call);
+                if (statementLocation != null && statementLocation.file_name == sn.location.file_name &&
+                    statementLocation.begin_line_num > 0 && statementLocation.begin_line_num < sn.location.begin_line_num)
+                    sn.location = statementLocation;
+            }
+
             return_value(sn);
             //_procedure_call.func_name.visit(this);
         }
