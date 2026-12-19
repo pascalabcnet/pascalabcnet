@@ -22,8 +22,25 @@ namespace CodeCompletion
             int line,
             int column)
         {
+            return GetDescriptionCore(language, domConverter, fileName, text, offset, line, column, out _);
+        }
+
+        internal static string GetDescriptionCore(ILanguage language, DomConverter domConverter,
+            string fileName, string text, int offset, int line, int column, out bool fromIndex)
+        {
+            fromIndex = false;
             if (language == null)
                 return null;
+
+            if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))
+            {
+                var signature = domConverter?.HoverSnapshot?.Find(fileName, text, offset);
+                if (signature != null)
+                {
+                    fromIndex = true;
+                    return signature;
+                }
+            }
 
             // Do not describe a routine or value as an expression when the parser
             // found its name in a type reference that did not resolve to a type.

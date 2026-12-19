@@ -1,0 +1,115 @@
+using System;
+using System.IO;
+using CodeCompletion;
+using Languages.Pascal;
+
+internal static class Program
+{
+    private const string Source = @"type C = class
+  function M(x: integer): integer := 1;
+  function M(s: string): integer := 2;
+end;
+function Pick(x: integer): integer := 1;
+function Pick(s: string): integer := 2;
+begin
+  var obj := new C;
+  var b := Pick('xx');
+  var i := Pick(12);
+  var j := obj.M('xx');
+  var k := obj.M(
+    12);
+  var z := Pick(
+    'yy');
+  obj.M('omitted');
+  Println(b);
+end.";
+    private static void Check(bool ok, string detail)
+    {
+        if (!ok) throw new Exception(detail);
+        Console.WriteLine("PASS " + detail);
+    }
+
+    private static int Main()
+    {
+        var language = PascalLanguageRegistration.RegisterPascalLanguage();
+        CodeCompletionBootstrap.Initialize("en");
+        DomSyntaxTreeVisitor.use_semantic_for_intellisense = true;
+        var controller = new CodeCompletionController();
+        var dir = Path.Combine(Path.GetTempPath(), "pabc-hover-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "Program1.pas");
+        try
+        {
+            void Hover(DomConverter model, string source, string marker, bool semantic, string expected = null, int delta = 0)
+            {
+                int offset = source.IndexOf(marker, StringComparison.Ordinal);
+                if (offset < 0) throw new Exception("Missing marker " + marker);
+                offset += delta;
+                var line = source.Substring(0, offset).Split('\n').Length - 1;
+                int col = offset - source.LastIndexOf('\n', offset) - 1;
+                long count = DomSyntaxTreeVisitor.SemanticCompilationCount;
+                var result = HoverService.GetDescriptionCore(language, model, file, source,
+                    offset, line, col, out var fromIndex);
+                Check(fromIndex == semantic && (expected == null || result?.Contains(expected) == true)
+                    && DomSyntaxTreeVisitor.SemanticCompilationCount == count,
+                    marker.Replace("\n"," ") + " index=" + fromIndex + " " + result);
+            }
+
+            var text = Source.Replace("\r", "");
+            var changed = text.Replace("'xx'", "1234");
+            File.WriteAllText(file, changed);
+            var first = controller.CompileOpenDocument(file, text, false);
+            Hover(first, text, "Pick('xx'", true, "Pick(s: string)", 2);
+            Hover(first, text, "Pick(12", true, "Pick(x: integer)");
+            Hover(first, text, "M('xx'", true, "C.M(s: string)");
+            Hover(first, text, "M(\n", true, "C.M(x: integer)");
+            Hover(first, text, "Pick(\n", true, "Pick(s: string)");
+            Hover(first, text, "Pick(12", false, null, 4);
+            Hover(first, text, "M('omitted'", false, "M(");
+            Hover(first, changed, "Pick(1234", false);
+            var delayedIndex = first.HoverSnapshot.Index;
+            var late = new SemanticHoverSnapshot(file, text);
+            var second = controller.CompileOpenDocument(file, changed, false);
+            Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
+            Hover(first, text, "Pick(12", false);
+            Check(delayedIndex != null && !late.Publish(delayedIndex) && late.Index == null, "late publication rejected");
+            Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
+            var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
+            var incomplete = controller.CompileOpenDocument(file, unfinished, false);
+            Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
+            Hover(second, changed, "Pick(1234", false);
+
+            var example = @"function Pick(x: integer): integer := 1;
+function Pick(s: string): string := 'ok';
+begin
+  var b := Pick('x');
+  Println(b);
+end.";
+            Hover(controller.CompileOpenDocument(file, example, false), example, "Pick('x'", true, "Pick(s: string): string");
+
+            string unit = Path.Combine(dir, "HoverUnit.pas");
+            File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
+            string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");
+            var dependent = controller.CompileOpenDocument(file, imported, false);
+            Hover(dependent, imported, "Pick(arg", true, "Pick(x: integer)");
+            File.WriteAllText(unit, "unit HoverUnit; interface const arg = 'str'; implementation end.");
+            File.SetLastWriteTimeUtc(unit, DateTime.UtcNow.AddSeconds(3));
+            Hover(dependent, imported, "Pick(arg", false);
+            var rebuilt = controller.CompileOpenDocument(file, imported, false);
+            Hover(rebuilt, imported, "Pick(arg", true, "Pick(s: string)");
+            CodeCompletionController.InvalidateSemanticHover(unit);
+            Hover(rebuilt, imported, "Pick(arg", false);
+            var restored = controller.CompileOpenDocument(file, text, false);
+            Hover(restored, text, "Pick(12", true);
+            CodeCompletionController.InvalidateSemanticHover();
+            Hover(restored, text, "Pick(12", false);
+            DomSyntaxTreeVisitor.use_semantic_for_intellisense = false;
+            Hover(controller.CompileOpenDocument(file, text, false), text, "Pick(12", false, "Pick(");
+            return 0;
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}

@@ -40,6 +40,7 @@ namespace CodeCompletion
         //TreeConverterSymbolTable tcst;
         public CodeCompletionController controller;
         internal bool PublishModule { get; set; } = true;
+        internal SemanticHoverSnapshot HoverSnapshot;
         public bool is_compiled = false;
         private Exception preparationError;
 #if PABCNET_MODERN

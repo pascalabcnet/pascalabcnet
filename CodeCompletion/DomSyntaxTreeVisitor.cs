@@ -39,7 +39,6 @@ namespace CodeCompletion
         internal bool parse_only_interface = false;
         private template_type_reference converted_template_type = null;
         private List<var_def_statement> pending_is_pattern_vars = new List<var_def_statement>();
-		private static Compiler compiler;
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
         private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
@@ -324,6 +323,8 @@ namespace CodeCompletion
         }
 
 
+        internal static long SemanticCompilationCount;
+
         private void CorrectTreeWithSemantic(compilation_unit cu)
         {
             var co = new CompilerOptions();
@@ -334,34 +335,39 @@ namespace CodeCompletion
             co.SourceFileName = cu.source_context.FileName;
             co.ForIntellisense = true;
             co.SaveDocumentation = false;
-            //if (compiler == null)
-#if PABCNET_MODERN
-            var semanticCompiler = new Compiler(CodeCompletionController.comp?.SourceFilesProvider, null);
+            var snapshot = converter.HoverSnapshot;
+            var provider = CodeCompletionController.comp?.SourceFilesProvider;
+            #if !PABCNET_MODERN
+            if (snapshot == null) provider = null;
+#endif
+            var semanticCompiler = new Compiler(snapshot?.Bind(provider) ?? provider, null);
             semanticCompiler.CompilerOptions = co;
             semanticCompiler.ClearAfterCompilation = false;
             try
             {
+                System.Threading.Interlocked.Increment(ref SemanticCompilationCount);
                 semanticCompiler.Compile();
                 foreach (var variable in semanticCompiler.CompiledVariables)
                     CorrectVariableType(variable);
+                if (snapshot != null && ConversionSucceeded && semanticCompiler.ErrorsList.Count == 0 &&
+                    semanticCompiler.SemanticTree != null)
+                {
+#if PABCNET_MODERN
+                    foreach (var path in converter.AnalysisReferencePaths) snapshot.Track(path);
+                    foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
+#endif
+                    snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
+                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys));
+                }
             }
             finally
             {
                 semanticCompiler.ClearAll();
-                // The language's semantic visitor outlives this temporary compiler.
-                // Drop its PABCSystem/PCU graph before a later request unloads DLLs.
+#if PABCNET_MODERN
+                // Drop the temporary compiler's PCU graph before a later request unloads DLLs.
                 semanticCompiler.SyntaxTreeToSemanticTreeConverter.Reset();
-            }
-#else
-                compiler = new Compiler();
-            compiler.CompilerOptions = co;
-            compiler.ClearAfterCompilation = false;
-            compiler.Compile();
-            foreach (var lv in compiler.CompiledVariables)
-                CorrectVariableType(lv);
-            
-            compiler.ClearAll(/*false*/);
 #endif
+            }
         }
 
 		public SymScope FindScopeByLocation(int line, int col)
@@ -2677,6 +2683,7 @@ namespace CodeCompletion
                         {
                             //System.Reflection.Assembly assm = System.Reflection.Assembly.LoadFrom(get_assembly_path(dir.Directive.text,_unit_module.file_name));
                             path = get_assembly_path(dir.Directive.text, _unit_module.file_name);
+                            converter.HoverSnapshot?.Track(path);
                             System.Reflection.Assembly assm = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
                             PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assm);
                             AssemblyDocCache.Load(assm, path);
@@ -3335,6 +3342,7 @@ namespace CodeCompletion
                         {
                             //System.Reflection.Assembly assm = System.Reflection.Assembly.LoadFrom(get_assembly_path(dir.Directive.text,_program_module.file_name));
                             path = get_assembly_path(dir.Directive.text, _program_module.file_name);
+                            converter.HoverSnapshot?.Track(path);
                             System.Reflection.Assembly assm = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
                             if (assm != null)
                             {

@@ -92,6 +92,7 @@ namespace VisualPascalABC.OptionsContent
 
         private void cbUseSemanticIntellisense_CheckedChanged(object sender, EventArgs e)
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover();
             CodeCompletion.DomSyntaxTreeVisitor.use_semantic_for_intellisense = cbUseSemanticIntellisense.Checked;
         }
     }
