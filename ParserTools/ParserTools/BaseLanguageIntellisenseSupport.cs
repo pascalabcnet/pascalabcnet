@@ -1028,7 +1028,10 @@ namespace PascalABCCompiler.Parsers
             Type arrayElementParameter = null;
             string arrayElementType = null;
             var genericArgs = scope.GenericArgs;
-            var receiverArguments = scope.DeclaringType?.GenericInstances;
+            // Arrays have an element type but no generic arguments of their own.
+            var receiverArguments = scope.IsExtension && genericArgs?.Count > 0 && !(scope.DeclaringType is IArrayScope)
+                ? scope.DeclaringType.GenericInstances
+                : Array.Empty<ITypeScope>();
             if (scope.IsExtension && scope.Parameters.Length > 0)
             {
                 Type receiver = pis[0].ParameterType;
