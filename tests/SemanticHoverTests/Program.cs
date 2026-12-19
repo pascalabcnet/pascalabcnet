@@ -129,6 +129,15 @@ end.";
             Hover(propertyModel, properties, "Current;", true, "property IEnumerator<byte>.Current: byte; readonly;");
             Hover(propertyModel, properties, "Count;", true, "property List<string>.Count: integer;");
             Hover(propertyModel, properties, "h.Value;", true, "Value: integer;", 2);
+            var lambdas = @"begin
+  var a := Arr(1, 2).Select(x -> x + 1);
+  var b := Arr('abc', 'def').Where(x -> x.Length > 0);
+end.";
+            var lambdaModel = controller.CompileOpenDocument(file, lambdas, false);
+            Hover(lambdaModel, lambdas, "x -> x +", true, "parameter x: integer;");
+            Hover(lambdaModel, lambdas, "x + 1", true, "parameter x: integer;");
+            Hover(lambdaModel, lambdas, "x -> x.Length", true, "parameter x: string;");
+            Hover(lambdaModel, lambdas, "x.Length", true, "parameter x: string;");
             string unit = Path.Combine(dir, "HoverUnit.pas");
             File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
             string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");

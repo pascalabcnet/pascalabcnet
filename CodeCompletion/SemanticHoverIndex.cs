@@ -33,7 +33,8 @@ namespace CodeCompletion
         }
 
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
-            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses)
+            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> lambdaParameters,
+            Dictionary<ident, ident> lambdaReferences)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -94,6 +95,19 @@ namespace CodeCompletion
                     implicitCalls[(first, last)] = token;
             }
 
+            // The original lambda parameter declarations must match exactly.
+            // Generated parameters and unrelated source identifiers are excluded.
+            var lambdaDeclarations = new Dictionary<int, string>();
+            foreach (var id in lambdaParameters)
+            {
+                if (id.source_context == null || string.IsNullOrEmpty(id.name)) continue;
+                int start = Offset(id.source_context.begin_position.line_num, id.source_context.begin_position.column_num);
+                int end = Offset(id.source_context.end_position.line_num, id.source_context.end_position.column_num);
+                if (start >= 0 && end < text.Length && end - start + 1 == id.name.Length &&
+                    string.Compare(text, start, id.name, 0, id.name.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    lambdaDeclarations[start] = id.name;
+            }
+
             var calls = new Dictionary<int, (int End, string Signature)>();
             void Save((int Start, string Name, bool Member) token, string signature)
             {
@@ -102,6 +116,31 @@ namespace CodeCompletion
                     signature = null;
                 calls[token.Start] = (token.Start + token.Name.Length, signature);
             }
+            void RecordLambdaParameter(ICommonParameterNode parameter, ILocation location)
+            {
+                if (parameter == null || string.IsNullOrEmpty(parameter.name) ||
+                    !Local(parameter.Location) || !Local(location)) return;
+                int declarationStart = Offset(parameter.Location.begin_line_num, parameter.Location.begin_column_num);
+                if (!lambdaDeclarations.TryGetValue(declarationStart, out var name)) return;
+                // Closure conversion inserts an alias named x for the physical
+                // parameter <>x, preserving the original identifier's location.
+                var parameterName = parameter.name;
+                if (parameterName.StartsWith("<>", StringComparison.Ordinal) &&
+                    PascalABCCompiler.TreeConverter.LambdaHelper.IsLambdaName(parameter.function?.name))
+                    parameterName = parameterName.Substring(2);
+                if (!string.Equals(name, parameterName, StringComparison.OrdinalIgnoreCase)) return;
+
+                int start = Offset(location.begin_line_num, location.begin_column_num);
+                int end = Offset(location.end_line_num, location.end_column_num);
+                if (start < 0 || end >= text.Length || end - start + 1 != name.Length ||
+                    string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) != 0 ||
+                    !(parameter.type is type_node type)) return;
+
+                var signature = dom.FormatSemanticLambdaParameter(name, type,
+                    parameter.Location.begin_line_num, parameter.Location.begin_column_num);
+                Save((start, name, false), signature);
+            }
+
             void Record(IFunctionCallNode call)
             {
                 var loc = call.Location;
@@ -187,9 +226,13 @@ namespace CodeCompletion
                         foreach (var local in block.LocalVariables) Visit(local.inital_value);
                         foreach (var statement in block.statements) Visit(statement);
                         break;
+                    case ICommonParameterReferenceNode parameter:
+                        RecordLambdaParameter(parameter.parameter, parameter.Location);
+                        break;
                     case IFunctionCallNode call:
                         Record(call);
                         if (call is ICommonMethodCallNode method) Visit(method.obj);
+                        if (call is ICompiledMethodCallNode compiledMethod) Visit(compiledMethod.obj);
                         foreach (var argument in call.real_parameters) Visit(argument);
                         break;
                     case IReturnNode ret: Visit(ret.return_value); break;
@@ -203,6 +246,9 @@ namespace CodeCompletion
             void Routine(ICommonFunctionNode f)
             {
                 if (f.is_generic_function || (f.Location != null && !Local(f.Location))) return;
+                foreach (var parameter in f.parameters)
+                    if (parameter is ICommonParameterNode commonParameter)
+                        RecordLambdaParameter(commonParameter, commonParameter.Location);
                 Visit(f.function_code);
                 foreach (var nested in f.functions_nodes) Routine(nested);
             }
@@ -214,6 +260,24 @@ namespace CodeCompletion
                 foreach (var type in ns.types)
                     if (Local(type.Location) && !type.is_generic_type_definition)
                         foreach (var method in type.methods) Routine(method);
+            }
+            // The IntelliSense compiler may omit the lambda body from its
+            // semantic tree. Copy the resolved declaration signature only to
+            // references already bound to that exact parameter by the DOM.
+            foreach (var binding in lambdaReferences)
+            {
+                var declaration = binding.Value?.source_context;
+                var reference = binding.Key.source_context;
+                if (declaration == null || reference == null) continue;
+                int declarationStart = Offset(declaration.begin_position.line_num, declaration.begin_position.column_num);
+                if (!lambdaDeclarations.TryGetValue(declarationStart, out var name) ||
+                    !calls.TryGetValue(declarationStart, out var entry) || string.IsNullOrEmpty(entry.Signature))
+                    continue;
+                int start = Offset(reference.begin_position.line_num, reference.begin_position.column_num);
+                int end = Offset(reference.end_position.line_num, reference.end_position.column_num);
+                if (start >= 0 && end < text.Length && end - start + 1 == name.Length &&
+                    string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    Save((start, name, false), entry.Signature);
             }
             return new SemanticHoverIndex(calls);
         }

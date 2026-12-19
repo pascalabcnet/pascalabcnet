@@ -42,6 +42,9 @@ namespace CodeCompletion
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
         private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
+        private readonly Dictionary<ident, ident> semanticHoverLambdaParameters = new Dictionary<ident, ident>();
+        private readonly Dictionary<ElementScope, ident> semanticHoverLambdaScopes = new Dictionary<ElementScope, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverLambdaReferences = new Dictionary<ident, ident>();
         private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
             new Dictionary<int, List<(int Column, string Name)>>();
         public HashSet<Assembly> cur_used_assemblies;
@@ -69,6 +72,9 @@ namespace CodeCompletion
         {
             method_call_cache.Clear();
             semanticHoverMemberAccesses.Clear();
+            semanticHoverLambdaParameters.Clear();
+            semanticHoverLambdaScopes.Clear();
+            semanticHoverLambdaReferences.Clear();
             nonTypeReferences.Clear();
             ConversionSucceeded = false;
             LastConversionError = null;
@@ -325,6 +331,44 @@ namespace CodeCompletion
         }
 
 
+        private TypeScope ResolveSemanticHoverType(type_node type, SymScope scope)
+        {
+            bool IsConcrete(type_node node)
+            {
+                if (node == null || node.is_generic_parameter) return false;
+                if (node is compiled_type_node compiled && compiled.compiled_type.ContainsGenericParameters)
+                    return false;
+                return node.instance_params == null || node.instance_params.All(IsConcrete);
+            }
+
+            if (!IsConcrete(type)) return null;
+            var unknown = new UnknownScope(new SymInfo("", SymbolKind.Type, ""));
+            var result = GetCorrectedType(unknown, type, scope);
+            return result is UnknownScope || result is TemplateParameterScope ? null : result;
+        }
+
+        internal string FormatSemanticLambdaParameter(string name, type_node type, int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var resolved = ResolveSemanticHoverType(type, scope);
+                if (resolved == null) return null;
+                return new ElementScope(new SymInfo(name, SymbolKind.Parameter, ""), resolved, null).Description;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
         internal string FormatSemanticFunction(function_node function, string name, bool isExtension, int line, int column)
         {
             if (!(CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport is
@@ -336,21 +380,7 @@ namespace CodeCompletion
             try
             {
                 var scope = FindScopeByLocation(line, column) ?? entry_scope;
-                bool IsConcrete(type_node type)
-                {
-                    if (type == null || type.is_generic_parameter) return false;
-                    if (type is compiled_type_node compiled && compiled.compiled_type.ContainsGenericParameters)
-                        return false;
-                    return type.instance_params == null || type.instance_params.All(IsConcrete);
-                }
-
-                TypeScope Resolve(type_node type)
-                {
-                    if (!IsConcrete(type)) return null;
-                    var unknown = new UnknownScope(new SymInfo("", SymbolKind.Type, ""));
-                    var result = GetCorrectedType(unknown, type, scope);
-                    return result is UnknownScope || result is TemplateParameterScope ? null : result;
-                }
+                TypeScope Resolve(type_node type) => ResolveSemanticHoverType(type, scope);
 
                 var signature = new ProcScope(name, null) { is_extension = isExtension };
                 foreach (var parameter in function.parameters)
@@ -462,7 +492,7 @@ namespace CodeCompletion
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses));
+                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverLambdaParameters.Values, semanticHoverLambdaReferences));
                 }
             }
             finally
@@ -837,6 +867,15 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
+        private void RecordLambdaBinding(ident reference, ElementScope element)
+        {
+            if (converter.HoverSnapshot == null || !semanticHoverLambdaScopes.TryGetValue(element, out var declaration))
+                return;
+            if (semanticHoverLambdaReferences.TryGetValue(reference, out var previous) && previous != declaration)
+                declaration = null;
+            semanticHoverLambdaReferences[reference] = declaration;
+        }
+
         public override void visit(ident _ident)
         {
             if (!search_all)
@@ -851,6 +890,7 @@ namespace CodeCompletion
                 if (returned_scope is ElementScope)
                 {
                     ElementScope es = returned_scope as ElementScope;
+                    RecordLambdaBinding(_ident, es);
                     cnst_val.prim_val = es.cnst_val;
                     returned_scope = es.sc;
                     if (es.IsIndexedProperty)
@@ -894,6 +934,7 @@ namespace CodeCompletion
                 {
                     if (returned_scopes[i] is ElementScope)
                     {
+                        RecordLambdaBinding(_ident, (ElementScope)returned_scopes[i]);
                         cnst_val.prim_val = (returned_scopes[i] as ElementScope).cnst_val;
                         returned_scope = (returned_scopes[i] as ElementScope).sc;
                         returned_scopes[i] = returned_scope;
@@ -6158,6 +6199,10 @@ namespace CodeCompletion
                     var parameterSyntax = unpackedParameters != null ? unpackedParameters[i]
                         : _function_lambda_definition.ident_list.idents[i];
                     ident id = parameterSyntax as ident ?? new ident("$unpacked" + i, parameterSyntax.source_context);
+                    if (converter.HoverSnapshot != null && parameterSyntax is ident &&
+                        !semanticHoverLambdaParameters.ContainsKey(id))
+                        // Closure conversion can subsequently rename this syntax node.
+                        semanticHoverLambdaParameters[id] = new ident(id.name, id.source_context);
                     TypeScope param_type = new UnknownScope(new SymInfo("T", SymbolKind.Type, "T"));
                     if (awaitedProcType != null)
                     {
@@ -6196,6 +6241,8 @@ namespace CodeCompletion
                     ps.AddName(id.name, es);
                     ps.AddParameter(es);
                     es.loc = get_location(id);
+                    if (semanticHoverLambdaParameters.TryGetValue(id, out var sourceParameter))
+                        semanticHoverLambdaScopes[es] = sourceParameter;
                     if (parameterSyntax is unpacked_list_of_ident_or_list unpacked)
                     {
                         es.si.not_include = true;
