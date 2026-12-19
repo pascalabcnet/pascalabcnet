@@ -2917,48 +2917,41 @@ namespace CodeCompletion
             scopeToAdd.AddUsedUnit(standardNamesUnit);
         }
 
-        private Dictionary<string, Dictionary<string, bool>> CollectNamesFromUsedUnits(SymScope currentUnitScope)
+        private Dictionary<string, Dictionary<string, UsedUnitNameKind>> CollectNamesFromUsedUnits(SymScope currentUnitScope)
         {
-            var namesFromUsedUnits = new Dictionary<string, Dictionary<string, bool>>();
-
-            bool IsVariableOrConstant(SymbolKind symKind)
-            {
-                return symKind == SymbolKind.Variable
-                    || symKind == SymbolKind.Constant
-                    || symKind == SymbolKind.Event;
-            }
+            var namesFromUsedUnits = new Dictionary<string, Dictionary<string, UsedUnitNameKind>>();
 
             foreach (var unitScope in currentUnitScope.used_units)
             {
 
                 if (unitScope is InterfaceUnitScope interfaceScope)
                 {
-                    namesFromUsedUnits.Add(unitScope.Name, new Dictionary<string, bool>());
+                    namesFromUsedUnits.Add(unitScope.Name, new Dictionary<string, UsedUnitNameKind>());
 
                     foreach (var symbol in unitScope.symbol_table)
                     {
                         var scopesOrScope = ((DictionaryEntry)symbol).Value;
 
                         string name;
-                        bool isVariable;
+                        UsedUnitNameKind kind;
 
                         if (scopesOrScope is List<SymScope> scopes)
                         {
                             name = scopes[0].Name;
-                            isVariable = IsVariableOrConstant(scopes[0].SymbolInfo.Kind);
+                            kind = UsedUnitNameKindMapper.FromScope(scopes[0]);
                         }
                         else
                         {
                             var scope = (SymScope)scopesOrScope;
 
                             name = scope.Name;
-                            isVariable = IsVariableOrConstant(scope.SymbolInfo.Kind);
+                            kind = UsedUnitNameKindMapper.FromScope(scope);
                         }
 
                         if (name == unitScope.Name)
                             continue;
 
-                        namesFromUsedUnits[unitScope.Name][name] = isVariable;
+                        namesFromUsedUnits[unitScope.Name][name] = kind;
                     }
                 }
             }

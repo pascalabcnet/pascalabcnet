@@ -9,16 +9,6 @@ using PascalABCCompiler.TreeRealization;
 
 namespace PascalABCCompiler.PCU
 {
-    internal enum PcuDeclarationKind : byte
-    {
-        Type = 1,
-        Function = 2,
-        Procedure = 3,
-        Variable = 4,
-        Constant = 5,
-        Event = 6
-    }
-
     // Ключ не зависит от позиции объявления, порядка записи и имён параметров.
     internal sealed class PcuSymbolKey : IDisposable
     {
