@@ -337,7 +337,7 @@ namespace CodeCompletion
                     meths = extensionScope.GetExtensionMethods(name, tright);
                     foreach (ProcScope meth in meths)
                         lst.Add(meth);
-                    ProcScope ps = select_method(lst.ToArray(), tleft, tright, null, _bin_expr.left, _bin_expr.right);
+                    ProcScope ps = select_method(lst.ToArray(), tleft, tright, null, false, _bin_expr.left, _bin_expr.right);
                     if (ps != null)
                         returned_scope = new ElementScope(ps.return_type);
                     else
@@ -1090,7 +1090,7 @@ namespace CodeCompletion
             return ((value as ElementScope)?.sc ?? value) as TypeScope;
         }
 
-        private ProcScope select_method(SymScope[] meths, TypeScope tleft, TypeScope tright, TypeScope obj, params expression[] args)
+        private ProcScope select_method(SymScope[] meths, TypeScope tleft, TypeScope tright, TypeScope obj, bool objInstanced, params expression[] args)
         {
             List<SymScope> arg_types = new List<SymScope>();
             List<TypeScope> arg_types2 = new List<TypeScope>();
@@ -1178,7 +1178,7 @@ namespace CodeCompletion
                             break;
                         }
                     }
-                    if (obj.GetElementType() != null && good_procs[0].IsExtension && !(good_procs[0].parameters[0].sc is TemplateParameterScope))
+                    if (!objInstanced && obj.GetElementType() != null && good_procs[0].IsExtension && !(good_procs[0].parameters[0].sc is TemplateParameterScope))
                         obj = obj.GetElementType();
                     arg_types2.Insert(0, obj);
                     arg_types.Insert(0, obj);
@@ -1268,6 +1268,7 @@ namespace CodeCompletion
                 return;
             }
             ArrayScope arrayReceiver = null;
+            bool objInstanced = false;
             TypeScope obj = null;
             foreach (SymScope ss in names)
             {
@@ -1285,6 +1286,7 @@ namespace CodeCompletion
                             returned_scope = (returned_scope as ProcScope).return_type;
                         obj = returned_scope as TypeScope;
                         arrayReceiver = obj as ArrayScope;
+                        objInstanced = false;
                         by_dot = tmp;
                         if (obj != null && proc.parameters != null && proc.parameters.Count > 0 && !(proc.parameters[0].sc is TemplateParameterScope || proc.parameters[0].sc is UnknownScope))
                         {
@@ -1297,7 +1299,10 @@ namespace CodeCompletion
                                     {
                                         List<TypeScope> generic_args = interf.GetInstances();
                                         if (generic_args != null && generic_args.Count > 0)
+                                        {
                                             obj = generic_args[0];
+                                            objInstanced = true;
+                                        }
                                     }
                                 }
                             }
@@ -1305,7 +1310,7 @@ namespace CodeCompletion
                     }
                 }
             }
-            ProcScope ps = select_method(names, null, null, obj, _method_call.parameters != null ? _method_call.parameters.expressions.ToArray() : null);
+            ProcScope ps = select_method(names, null, null, obj, objInstanced, _method_call.parameters != null ? _method_call.parameters.expressions.ToArray() : null);
             if (arrayReceiver != null)
                 ps = ps?.BindArrayReceiver(arrayReceiver);
             if ((by_dot || completingAfterDot || mouse_hover) && ps?.original_function is ProcScope original &&
@@ -1890,7 +1895,7 @@ namespace CodeCompletion
                 if (!on_bracket)
                 {
                     ProcScope[] constrs = cnstrs.ToArray();
-                    ProcScope ps = select_method(constrs, null, null, null, _new_expr.params_list != null ? _new_expr.params_list.expressions.ToArray() : null);
+                    ProcScope ps = select_method(constrs, null, null, null, false, _new_expr.params_list != null ? _new_expr.params_list.expressions.ToArray() : null);
                     if (ps != null)
                         returned_scope = ps;
                     else if (cnstrs.Count > 0)

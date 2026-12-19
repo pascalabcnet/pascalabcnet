@@ -1389,7 +1389,12 @@ namespace PascalABCCompiler.Parsers
                 Type t = (scope.Type as ICompiledTypeScope).CompiledType;
                 inst_type = get_type_instance(t, scope.GenericArgs);
             }
-            sb.Append("property " + GetShortTypeName(scope.CompiledProperty.DeclaringType) + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope));
+            var owner = scope.CompiledProperty.DeclaringType;
+            var ownerName = owner.IsInterface && owner.IsGenericType && scope.GenericArgs != null &&
+                scope.TopScope is ICompiledTypeScope receiver && receiver.CompiledType == owner
+                ? get_type_instance(owner, scope.GenericArgs, no_alias: true)
+                : GetShortTypeName(owner);
+            sb.Append("property " + ownerName + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope));
             if (inst_type == null)
             {
                 if (scope.Type is ICompiledTypeScope)

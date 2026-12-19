@@ -1080,10 +1080,9 @@ namespace CodeCompletion
                 {
                     ss.si.description = (ss as ElementScope).sc.Description;
                 }
-                else if (ss is ProcScope procScope && procScope.original_function != null && !procScope.HasInferredSignature)
+                else if (ss is ProcScope procScope)
                 {
-                    // обновление описания
-                    ss = procScope.original_function.WithRefreshedDescription();
+                    ss = procScope.GetHoverSignature().WithRefreshedDescription();
                 }
                 else
                 {

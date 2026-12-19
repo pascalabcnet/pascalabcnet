@@ -102,8 +102,12 @@ namespace CodeCompletion
                     var pos = ind-1;
                     var line = GetLineByPos(lines, pos);
                     var col = GetColByPos(lines, pos);
+                    // A marker between Cast and &<T> breaks extraction of the explicit type arguments.
+                    int afterMarker = tmp.IndexOf("@}") + 2;
+                    var hoverText = tmp.IndexOf("&<", afterMarker, StringComparison.Ordinal) == afterMarker
+                        ? tmp.Remove(ind, afterMarker - ind) : tmp;
                     var desc = HoverService.GetDescription(CodeCompletionController.CurrentLanguage,
-                        dc, FileName, tmp, pos, line, col);
+                        dc, FileName, hoverText, pos, line, col);
                     var should_desc = tmp.Substring(ind + 2, tmp.IndexOf("@}") - ind - 2);
                     // A fixture can specify Framework||.NET 10 when the runtime types differ.
                     int targetSeparator = should_desc.IndexOf("||", StringComparison.Ordinal);

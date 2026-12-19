@@ -2814,6 +2814,24 @@ namespace CodeCompletion
             return bound;
         }
 
+        internal ProcScope GetHoverSignature()
+        {
+            if (original_function == null || HasInferredSignature)
+                return this;
+
+            // Cast and OfType take their only type argument from the result sequence.
+            if (original_function is CompiledMethodScope method && method.mi.DeclaringType == typeof(Enumerable) &&
+                (method.mi.Name == nameof(Enumerable.Cast) || method.mi.Name == nameof(Enumerable.OfType)) &&
+                return_type?.GetInstances()?.FirstOrDefault() is TypeScope item && IsKnownCompletionType(item))
+            {
+                var signature = (ProcScope)MemberwiseClone();
+                signature.si = new SymInfo(si) { name = method.mi.Name };
+                signature.template_parameters = new List<string> { CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetSimpleDescription(item) };
+                return signature;
+            }
+            return original_function;
+        }
+
         public ProcScope GetInstance(List<TypeScope> gen_args)
         {
             if (gen_args.Count == 2 && gen_args[1] is ProcType map && HasSequenceMap && IsKnownCompletionType(gen_args[0]))
@@ -7171,6 +7189,15 @@ namespace CodeCompletion
             return syms.ToArray();
         }
 
+        // IEnumerator<T>.Current hides IEnumerator.Current.
+        internal PropertyInfo HidingInterfaceProperty(PropertyInfo property)
+        {
+            if (!ctn.IsInterface || property.DeclaringType == ctn || property.GetIndexParameters().Length != 0)
+                return null;
+            return ctn.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .FirstOrDefault(p => p.Name == property.Name && p.GetIndexParameters().Length == 0);
+        }
+
         public override SymInfo[] GetNamesAsInObject(ExpressionVisitor ev)
         {
             List<SymInfo> syms = new List<SymInfo>();
@@ -7219,6 +7246,8 @@ namespace CodeCompletion
                             break;
                         case MemberTypes.Property:
                             {
+                                if (HidingInterfaceProperty((PropertyInfo)mi) != null)
+                                    break;
                                 SymInfo si2 = new SymInfo(null, SymbolKind.Property, null);
 
                                 AddSymInfoWithAccessCheck(syms, new CompiledPropertyScope(si2, mi as PropertyInfo, this).si, ev);
@@ -8154,6 +8183,7 @@ namespace CodeCompletion
         public CompiledPropertyScope(SymInfo si, PropertyInfo pi, CompiledScope declaringType)
         {
             this.si = si;
+            pi = declaringType.HidingInterfaceProperty(pi) ?? pi;
             this.pi = pi;
             string[] args = declaringType.TemplateArguments;
             if (args != null)
@@ -8293,14 +8323,15 @@ namespace CodeCompletion
         {
             this.si = si;
             this.mi = mi;
-            // A string scope can be a language-specific clone of the standard scope.
-            if (declaringType is CompiledScope receiver && receiver.ctn == typeof(string) &&
+            // Bind IEnumerable<T> for strings and CLR vectors such as String.Split results.
+            if (declaringType is CompiledScope receiver &&
+                (receiver.ctn == typeof(string) || receiver.ctn.IsArray && receiver.ctn.GetArrayRank() == 1) &&
                 mi.GetParameters().FirstOrDefault()?.ParameterType is Type receiverType && receiverType.IsGenericType &&
                 receiverType.GetGenericTypeDefinition() == typeof(IEnumerable<>))
             {
-                List<TypeScope> type_list = new List<TypeScope>();
-                type_list.Add(TypeTable.char_type);
-                declaringType = TypeTable.get_compiled_type(typeof(IEnumerable<>)).GetInstance(type_list);
+                var element = receiver.ctn == typeof(string) ? TypeTable.char_type
+                    : TypeTable.get_compiled_type(receiver.ctn.GetElementType());
+                declaringType = TypeTable.get_compiled_type(typeof(IEnumerable<>)).GetInstance(new List<TypeScope> { element });
             }
             string[] args = declaringType.TemplateArguments;
             this.declaringType = declaringType;
