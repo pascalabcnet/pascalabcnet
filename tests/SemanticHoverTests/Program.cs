@@ -113,6 +113,22 @@ end.";
             Hover(genericModel, genericFunctions, "Identity(12", true, "Identity(x: integer): integer;");
             Hover(genericModel, genericFunctions, "Identity('abc'", true, "Identity(x: string): string;");
             Hover(genericModel, genericFunctions, "Identity&<real>", true, "Identity(x: real): real;");
+            var properties = @"type Holder = class
+  function GetValue: integer := 42;
+  property Value: integer read GetValue;
+end;
+begin
+  var e: IEnumerator<byte>;
+  var x := e.Current;
+  var list := new List<string>;
+  var n := list.Count;
+  var h := new Holder;
+  var v := h.Value;
+end.";
+            var propertyModel = controller.CompileOpenDocument(file, properties, false);
+            Hover(propertyModel, properties, "Current;", true, "property IEnumerator<byte>.Current: byte; readonly;");
+            Hover(propertyModel, properties, "Count;", true, "property List<string>.Count: integer;");
+            Hover(propertyModel, properties, "h.Value;", true, "Value: integer;", 2);
             string unit = Path.Combine(dir, "HoverUnit.pas");
             File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
             string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");

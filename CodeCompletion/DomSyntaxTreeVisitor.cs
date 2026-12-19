@@ -396,6 +396,38 @@ namespace CodeCompletion
             }
         }
 
+        internal string FormatSemanticCompiledProperty(System.Reflection.MethodInfo getter, string name)
+        {
+            if (getter == null || !getter.IsSpecialName || getter.DeclaringType == null ||
+                getter.GetParameters().Length != 0 || getter.DeclaringType.ContainsGenericParameters)
+                return null;
+
+            try
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+                var owner = getter.DeclaringType;
+                var property = owner.GetProperties(flags).FirstOrDefault(p =>
+                    string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) && p.GetGetMethod(true) == getter);
+                if (property == null) return null;
+                if (!(GetIntellisenseTypeByType(owner) is CompiledScope ownerScope)) return null;
+
+                // The formatter binds the property's generic parameters to the
+                // constructed owner. Match the metadata token of the selected getter.
+                if (owner.IsGenericType)
+                    property = owner.GetGenericTypeDefinition().GetProperties(flags).FirstOrDefault(p =>
+                        p.MetadataToken == property.MetadataToken);
+                if (property == null) return null;
+                var scope = new CompiledPropertyScope(new SymInfo(property.Name, SymbolKind.Property, ""), property, ownerScope);
+                scope.AddDocumentation(AssemblyDocCache.GetDocumentation(property));
+                return scope.si.description?.Replace("!#", "");
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         internal static long SemanticCompilationCount;
 
         private void CorrectTreeWithSemantic(compilation_unit cu)

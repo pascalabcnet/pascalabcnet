@@ -109,6 +109,36 @@ namespace CodeCompletion
                 var range = (Offset(loc.begin_line_num, loc.begin_column_num),
                     Offset(loc.end_line_num, loc.end_column_num));
 
+                // The compiler lowers a property read to its selected getter.
+                if (implicitCalls.TryGetValue(range, out var propertyToken))
+                {
+                    if (call.function is ICompiledMethodNode compiled)
+                    {
+                        var description = dom.FormatSemanticCompiledProperty(compiled.method_info, propertyToken.Name);
+                        if (description != null)
+                        {
+                            Save(propertyToken, description);
+                            return;
+                        }
+                    }
+                    else if (call.function is ICommonMethodNode common &&
+                        common.common_comprehensive_type != null &&
+                        !common.common_comprehensive_type.is_generic_type_definition &&
+                        !common.common_comprehensive_type.is_generic_type_instance)
+                    {
+                        var property = common.common_comprehensive_type?.properties?.FirstOrDefault(p =>
+                            ReferenceEquals(p.get_function, common) &&
+                            string.Equals(p.name, propertyToken.Name, StringComparison.OrdinalIgnoreCase) && Local(p.Location));
+                        if (property != null &&
+                            dom.FindScopeByLocation(property.Location.begin_line_num, property.Location.begin_column_num) is ElementScope propertyDeclaration &&
+                            propertyDeclaration.si.kind == PascalABCCompiler.Contracts.CodeCompletion.SymbolKind.Property)
+                        {
+                            Save(propertyToken, propertyDeclaration.Description);
+                            return;
+                        }
+                    }
+                }
+
                 // Generic instances can have synthetic names. The original function
                 // supplies the source name, and the instance supplies all actual types.
                 if (call.function is function_node instance && instance.is_generic_function_instance &&

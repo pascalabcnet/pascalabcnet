@@ -1399,7 +1399,7 @@ namespace PascalABCCompiler.Parsers
                 inst_type = get_type_instance(t, scope.GenericArgs);
             }
             var owner = scope.CompiledProperty.DeclaringType;
-            var ownerName = owner.IsInterface && owner.IsGenericType && scope.GenericArgs != null &&
+            var ownerName = owner.IsGenericType && scope.GenericArgs != null &&
                 scope.TopScope is ICompiledTypeScope receiver && receiver.CompiledType == owner
                 ? get_type_instance(owner, scope.GenericArgs, no_alias: true)
                 : GetShortTypeName(owner);
@@ -1415,8 +1415,8 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(": " + inst_type);
             if (acc != null)
                 //if (acc.IsStatic) sb.Append("; static");
-                if (acc.IsVirtual) sb.Append("; virtual");
-                else if (acc.IsAbstract) sb.Append("; abstract");
+                if (!owner.IsInterface && acc.IsVirtual) sb.Append("; virtual");
+                else if (!owner.IsInterface && acc.IsAbstract) sb.Append("; abstract");
             if (scope.IsReadOnly) sb.Append("; readonly");
             sb.Append(';');
             return sb.ToString();
