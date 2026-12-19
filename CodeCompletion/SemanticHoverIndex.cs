@@ -1,5 +1,6 @@
 using PascalABCCompiler.SemanticTree;
 using PascalABCCompiler.SyntaxTree;
+using PascalABCCompiler.TreeRealization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -32,7 +33,7 @@ namespace CodeCompletion
         }
 
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
-            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax)
+            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -66,14 +67,58 @@ namespace CodeCompletion
                     tokens[(first, last)] = token;
             }
 
+            // An extension without parentheses is represented by a dot expression.
+            // Keep these ranges separate so the original non-generic path is unchanged.
+            var implicitCalls = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
+            foreach (var member in memberAccesses)
+            {
+                if (!(member.right is ident id) || id.source_context == null || member.source_context == null)
+                    continue;
+                var span = id.source_context;
+                int start = Offset(span.begin_position.line_num, span.begin_position.column_num);
+                int end = Offset(span.end_position.line_num, span.end_position.column_num);
+                if (start < 0 || end >= text.Length || string.IsNullOrEmpty(id.name) ||
+                    end - start + 1 != id.name.Length ||
+                    string.Compare(text, start, id.name, 0, id.name.Length, StringComparison.OrdinalIgnoreCase) != 0)
+                    continue;
+                var whole = member.source_context;
+                int first = Offset(whole.begin_position.line_num, whole.begin_position.column_num);
+                int last = Offset(whole.end_position.line_num, whole.end_position.column_num);
+                var token = (start, id.name, true);
+                implicitCalls[(start, end)] = token;
+                if (first >= 0 && first <= start && last == end)
+                    implicitCalls[(first, last)] = token;
+            }
+
             var calls = new Dictionary<int, (int End, string Signature)>();
+            void Save((int Start, string Name, bool Member) token, string signature)
+            {
+                if (string.IsNullOrEmpty(signature)) return;
+                if (calls.TryGetValue(token.Start, out var previous) && previous.Signature != signature)
+                    signature = null;
+                calls[token.Start] = (token.Start + token.Name.Length, signature);
+            }
             void Record(IFunctionCallNode call)
             {
                 var loc = call.Location;
+                if (!Local(loc)) return;
+                var range = (Offset(loc.begin_line_num, loc.begin_column_num),
+                    Offset(loc.end_line_num, loc.end_column_num));
+
+                // Generic instances can have synthetic names. The original function
+                // supplies the source name, and the instance supplies all actual types.
+                if (call.function is function_node instance && instance.is_generic_function_instance &&
+                    instance.original_function is function_node original && original.is_extension_method)
+                {
+                    if ((!tokens.TryGetValue(range, out var extensionToken) &&
+                        !implicitCalls.TryGetValue(range, out extensionToken)) || !extensionToken.Member ||
+                        !string.Equals(original.name, extensionToken.Name, StringComparison.OrdinalIgnoreCase)) return;
+                    Save(extensionToken, dom.FormatSemanticExtension(instance, original.name, loc.begin_line_num, loc.begin_column_num));
+                    return;
+                }
+
                 if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function ||
-                    !Local(loc) || !Local(fn.Location) ||
-                    !tokens.TryGetValue((Offset(loc.begin_line_num, loc.begin_column_num),
-                        Offset(loc.end_line_num, loc.end_column_num)), out var token) ||
+                    !Local(fn.Location) || !tokens.TryGetValue(range, out var token) ||
                     !string.Equals(fn.name, token.Name, StringComparison.OrdinalIgnoreCase)) return;
                 if (token.Member)
                 {
@@ -91,11 +136,7 @@ namespace CodeCompletion
                 if (declaration == null || declaration.IsExtension ||
                     !string.Equals(declaration.Name, fn.name, StringComparison.OrdinalIgnoreCase) ||
                     declaration.parameters.Count != fn.parameters.Length) return;
-                string signature = declaration.Description;
-                if (string.IsNullOrEmpty(signature)) return;
-                if (calls.TryGetValue(token.Start, out var previous) && previous.Signature != signature)
-                    signature = null;
-                calls[token.Start] = (token.Start + token.Name.Length, signature);
+                Save(token, declaration.Description);
             }
 
             void Visit(IStatementNode node)

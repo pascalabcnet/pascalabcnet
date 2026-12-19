@@ -50,9 +50,10 @@ end.";
                 long count = DomSyntaxTreeVisitor.SemanticCompilationCount;
                 var result = HoverService.GetDescriptionCore(language, model, file, source,
                     offset, line, col, out var fromIndex);
-                Check(fromIndex == semantic && (expected == null || result?.Contains(expected) == true)
+                string signature = result?.Split('\n')[0].TrimEnd();
+                Check(fromIndex == semantic && (expected == null || signature?.Contains(expected) == true)
                     && DomSyntaxTreeVisitor.SemanticCompilationCount == count,
-                    marker.Replace("\n"," ") + " index=" + fromIndex + " " + result);
+                    marker.Replace("\n"," ") + " index=" + fromIndex + " " + signature);
             }
 
             var text = Source.Replace("\r", "");
@@ -87,6 +88,19 @@ begin
 end.";
             Hover(controller.CompileOpenDocument(file, example, false), example, "Pick('x'", true, "Pick(s: string): string");
 
+            var extensions = @"function Echo<T,U>(self: sequence of T; value: U): U; extensionmethod := value;
+begin
+  var a := Arr(1, 2, 3);
+  var b := a.Echo('abc');
+  var c := a.Select(x -> x.ToString);
+  var d := c.Where(x -> x.Length > 0);
+  var e := d.ToArray;
+end.";
+            var extensionModel = controller.CompileOpenDocument(file, extensions, false);
+            Hover(extensionModel, extensions, "Echo('abc'", true, "(extension sequence of integer) function Echo(value: string): string;");
+            Hover(extensionModel, extensions, "Select(x", true, "function Select(selector: integer -> string): sequence of string;");
+            Hover(extensionModel, extensions, "Where(x", true, "function Where(predicate: string -> boolean): sequence of string;");
+            Hover(extensionModel, extensions, "ToArray;", true, "function ToArray: array of string;");
             string unit = Path.Combine(dir, "HoverUnit.pas");
             File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
             string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");

@@ -41,6 +41,7 @@ namespace CodeCompletion
         private List<var_def_statement> pending_is_pattern_vars = new List<var_def_statement>();
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
+        private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
         private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
             new Dictionary<int, List<(int Column, string Name)>>();
         public HashSet<Assembly> cur_used_assemblies;
@@ -67,6 +68,7 @@ namespace CodeCompletion
         internal void Convert(compilation_unit cu, bool deferSemanticCorrection)
         {
             method_call_cache.Clear();
+            semanticHoverMemberAccesses.Clear();
             nonTypeReferences.Clear();
             ConversionSucceeded = false;
             LastConversionError = null;
@@ -323,6 +325,77 @@ namespace CodeCompletion
         }
 
 
+        internal string FormatSemanticExtension(function_node function, string name, int line, int column)
+        {
+            if (!(CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport is
+                PascalABCCompiler.Parsers.BaseLanguageIntellisenseSupport formatter))
+                return null;
+
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                bool IsConcrete(type_node type)
+                {
+                    if (type == null || type.is_generic_parameter) return false;
+                    if (type is compiled_type_node compiled && compiled.compiled_type.ContainsGenericParameters)
+                        return false;
+                    return type.instance_params == null || type.instance_params.All(IsConcrete);
+                }
+
+                TypeScope Resolve(type_node type)
+                {
+                    if (!IsConcrete(type)) return null;
+                    var unknown = new UnknownScope(new SymInfo("", SymbolKind.Type, ""));
+                    var result = GetCorrectedType(unknown, type, scope);
+                    return result is UnknownScope || result is TemplateParameterScope ? null : result;
+                }
+
+                var signature = new ProcScope(name, null) { is_extension = true };
+                foreach (var parameter in function.parameters)
+                {
+                    var type = Resolve(parameter.type);
+                    if (type == null) return null;
+                    var element = new ElementScope(new SymInfo(parameter.name, SymbolKind.Parameter, ""), type, signature);
+                    element.param_kind = parameter.is_params ? parametr_kind.params_parametr :
+                        parameter.parameter_type == PascalABCCompiler.SemanticTree.parameter_type.var ? parametr_kind.var_parametr :
+                        parameter.is_const ? parametr_kind.const_parametr : parametr_kind.none;
+                    signature.AddParameter(element);
+                }
+                if (signature.parameters.Count == 0) return null;
+                if (function.return_value_type != null)
+                {
+                    signature.return_type = Resolve(function.return_value_type);
+                    if (signature.return_type == null) return null;
+                }
+
+                string description = formatter.GetDescriptionForProcedure(signature, spaceLambdaArrows: true);
+                if (function.original_function is compiled_function_node original)
+                {
+                    signature.si.description = description;
+                    signature.AddDocumentation(AssemblyDocCache.GetDocumentation(
+                        ((PascalABCCompiler.SemanticTree.ICompiledMethodNode)original).method_info));
+                    var documented = signature.si.description;
+                    int separator = documented?.IndexOf('\n') ?? -1;
+                    if (separator >= 0)
+                        description += documented.Substring(separator).TrimEnd();
+                }
+                return description;
+            }
+            catch (Exception)
+            {
+                // A type the existing formatter cannot represent must not discard
+                // the other entries of the semantic index.
+                return null;
+            }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
         internal static long SemanticCompilationCount;
 
         private void CorrectTreeWithSemantic(compilation_unit cu)
@@ -357,7 +430,7 @@ namespace CodeCompletion
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys));
+                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses));
                 }
             }
             finally
@@ -3815,6 +3888,8 @@ namespace CodeCompletion
 
         public override void visit(dot_node _dot_node)
         {
+            if (converter.HoverSnapshot != null)
+                semanticHoverMemberAccesses.Add(_dot_node);
             bool tmp = search_all;
         	search_all = false;
         	_dot_node.left.visit(this);
