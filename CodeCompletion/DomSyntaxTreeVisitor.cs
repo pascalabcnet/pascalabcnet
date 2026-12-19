@@ -43,8 +43,9 @@ namespace CodeCompletion
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
         private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
         private readonly Dictionary<ident, ident> semanticHoverLambdaParameters = new Dictionary<ident, ident>();
-        private readonly Dictionary<ElementScope, ident> semanticHoverLambdaScopes = new Dictionary<ElementScope, ident>();
-        private readonly Dictionary<ident, ident> semanticHoverLambdaReferences = new Dictionary<ident, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverLocalVariables = new Dictionary<ident, ident>();
+        private readonly Dictionary<ElementScope, ident> semanticHoverBindingScopes = new Dictionary<ElementScope, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverReferences = new Dictionary<ident, ident>();
         private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
             new Dictionary<int, List<(int Column, string Name)>>();
         public HashSet<Assembly> cur_used_assemblies;
@@ -73,8 +74,9 @@ namespace CodeCompletion
             method_call_cache.Clear();
             semanticHoverMemberAccesses.Clear();
             semanticHoverLambdaParameters.Clear();
-            semanticHoverLambdaScopes.Clear();
-            semanticHoverLambdaReferences.Clear();
+            semanticHoverLocalVariables.Clear();
+            semanticHoverBindingScopes.Clear();
+            semanticHoverReferences.Clear();
             nonTypeReferences.Clear();
             ConversionSucceeded = false;
             LastConversionError = null;
@@ -347,7 +349,7 @@ namespace CodeCompletion
             return result is UnknownScope || result is TemplateParameterScope ? null : result;
         }
 
-        internal string FormatSemanticLambdaParameter(string name, type_node type, int line, int column)
+        internal string FormatSemanticVariable(string name, type_node type, SymbolKind kind, int line, int column)
         {
             var previousReturned = returned_scope;
             var previousScope = cur_scope;
@@ -356,7 +358,7 @@ namespace CodeCompletion
                 var scope = FindScopeByLocation(line, column) ?? entry_scope;
                 var resolved = ResolveSemanticHoverType(type, scope);
                 if (resolved == null) return null;
-                return new ElementScope(new SymInfo(name, SymbolKind.Parameter, ""), resolved, null).Description;
+                return new ElementScope(new SymInfo(name, kind, ""), resolved, null).Description;
             }
             catch (Exception)
             {
@@ -492,7 +494,8 @@ namespace CodeCompletion
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverLambdaParameters.Values, semanticHoverLambdaReferences));
+                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverLambdaParameters.Values, semanticHoverReferences,
+                        semanticHoverLocalVariables.Values, semanticCompiler.CompiledVariables));
                 }
             }
             finally
@@ -867,13 +870,13 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
-        private void RecordLambdaBinding(ident reference, ElementScope element)
+        private void RecordSemanticBinding(ident reference, ElementScope element)
         {
-            if (converter.HoverSnapshot == null || !semanticHoverLambdaScopes.TryGetValue(element, out var declaration))
+            if (converter.HoverSnapshot == null || !semanticHoverBindingScopes.TryGetValue(element, out var declaration))
                 return;
-            if (semanticHoverLambdaReferences.TryGetValue(reference, out var previous) && previous != declaration)
+            if (semanticHoverReferences.TryGetValue(reference, out var previous) && previous != declaration)
                 declaration = null;
-            semanticHoverLambdaReferences[reference] = declaration;
+            semanticHoverReferences[reference] = declaration;
         }
 
         public override void visit(ident _ident)
@@ -890,7 +893,7 @@ namespace CodeCompletion
                 if (returned_scope is ElementScope)
                 {
                     ElementScope es = returned_scope as ElementScope;
-                    RecordLambdaBinding(_ident, es);
+                    RecordSemanticBinding(_ident, es);
                     cnst_val.prim_val = es.cnst_val;
                     returned_scope = es.sc;
                     if (es.IsIndexedProperty)
@@ -934,7 +937,7 @@ namespace CodeCompletion
                 {
                     if (returned_scopes[i] is ElementScope)
                     {
-                        RecordLambdaBinding(_ident, (ElementScope)returned_scopes[i]);
+                        RecordSemanticBinding(_ident, (ElementScope)returned_scopes[i]);
                         cnst_val.prim_val = (returned_scopes[i] as ElementScope).cnst_val;
                         returned_scope = (returned_scopes[i] as ElementScope).sc;
                         returned_scopes[i] = returned_scope;
@@ -1097,6 +1100,12 @@ namespace CodeCompletion
                         es.loc = get_location(s);
                         cur_scope.AddName(s.name, es);
                         es.declaringUnit = cur_scope;
+                        if (converter.HoverSnapshot != null && si.kind == SymbolKind.Variable)
+                        {
+                            if (!semanticHoverLocalVariables.TryGetValue(s, out var sourceVariable))
+                                semanticHoverLocalVariables[s] = sourceVariable = new ident(s.name, s.source_context);
+                            semanticHoverBindingScopes[es] = sourceVariable;
+                        }
                     }
             }
             catch (Exception e)
@@ -6242,7 +6251,7 @@ namespace CodeCompletion
                     ps.AddParameter(es);
                     es.loc = get_location(id);
                     if (semanticHoverLambdaParameters.TryGetValue(id, out var sourceParameter))
-                        semanticHoverLambdaScopes[es] = sourceParameter;
+                        semanticHoverBindingScopes[es] = sourceParameter;
                     if (parameterSyntax is unpacked_list_of_ident_or_list unpacked)
                     {
                         es.si.not_include = true;

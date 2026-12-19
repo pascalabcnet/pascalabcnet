@@ -1,4 +1,5 @@
 using PascalABCCompiler.SemanticTree;
+using PascalABCCompiler.Contracts.CodeCompletion;
 using PascalABCCompiler.SyntaxTree;
 using PascalABCCompiler.TreeRealization;
 using System;
@@ -34,7 +35,8 @@ namespace CodeCompletion
 
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
             DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> lambdaParameters,
-            Dictionary<ident, ident> lambdaReferences)
+            Dictionary<ident, ident> references, IEnumerable<ident> localVariables,
+            IEnumerable<var_definition_node> compiledVariables)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -95,18 +97,24 @@ namespace CodeCompletion
                     implicitCalls[(first, last)] = token;
             }
 
-            // The original lambda parameter declarations must match exactly.
-            // Generated parameters and unrelated source identifiers are excluded.
-            var lambdaDeclarations = new Dictionary<int, string>();
-            foreach (var id in lambdaParameters)
+            // Match source declarations before accepting types from the
+            // compiler. Generated variables are excluded by their position.
+            Dictionary<int, string> DeclarationTokens(IEnumerable<ident> identifiers)
             {
-                if (id.source_context == null || string.IsNullOrEmpty(id.name)) continue;
-                int start = Offset(id.source_context.begin_position.line_num, id.source_context.begin_position.column_num);
-                int end = Offset(id.source_context.end_position.line_num, id.source_context.end_position.column_num);
-                if (start >= 0 && end < text.Length && end - start + 1 == id.name.Length &&
-                    string.Compare(text, start, id.name, 0, id.name.Length, StringComparison.OrdinalIgnoreCase) == 0)
-                    lambdaDeclarations[start] = id.name;
+                var declarations = new Dictionary<int, string>();
+                foreach (var id in identifiers)
+                {
+                    if (id.source_context == null || string.IsNullOrEmpty(id.name)) continue;
+                    int start = Offset(id.source_context.begin_position.line_num, id.source_context.begin_position.column_num);
+                    int end = Offset(id.source_context.end_position.line_num, id.source_context.end_position.column_num);
+                    if (start >= 0 && end < text.Length && end - start + 1 == id.name.Length &&
+                        string.Compare(text, start, id.name, 0, id.name.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                        declarations[start] = id.name;
+                }
+                return declarations;
             }
+            var lambdaDeclarations = DeclarationTokens(lambdaParameters);
+            var variableDeclarations = DeclarationTokens(localVariables);
 
             var calls = new Dictionary<int, (int End, string Signature)>();
             void Save((int Start, string Name, bool Member) token, string signature)
@@ -136,7 +144,7 @@ namespace CodeCompletion
                     string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) != 0 ||
                     !(parameter.type is type_node type)) return;
 
-                var signature = dom.FormatSemanticLambdaParameter(name, type,
+                var signature = dom.FormatSemanticVariable(name, type, SymbolKind.Parameter,
                     parameter.Location.begin_line_num, parameter.Location.begin_column_num);
                 Save((start, name, false), signature);
             }
@@ -261,16 +269,30 @@ namespace CodeCompletion
                     if (Local(type.Location) && !type.is_generic_type_definition)
                         foreach (var method in type.methods) Routine(method);
             }
-            // The IntelliSense compiler may omit the lambda body from its
-            // semantic tree. Copy the resolved declaration signature only to
-            // references already bound to that exact parameter by the DOM.
-            foreach (var binding in lambdaReferences)
+            foreach (var variable in compiledVariables)
+            {
+                if (!(variable is ILocalVariableNode || variable is ILocalBlockVariableNode) ||
+                    !(variable is ILocated located) || !Local(located.Location)) continue;
+                var loc = located.Location;
+                int start = Offset(loc.begin_line_num, loc.begin_column_num);
+                int end = Offset(loc.end_line_num, loc.end_column_num);
+                if (!variableDeclarations.TryGetValue(start, out var name) || end - start + 1 != name.Length ||
+                    !string.Equals(name, variable.name, StringComparison.OrdinalIgnoreCase)) continue;
+                Save((start, name, false), dom.FormatSemanticVariable(name, variable.type, SymbolKind.Variable,
+                    loc.begin_line_num, loc.begin_column_num));
+            }
+
+            // The IntelliSense compiler may omit statements from its semantic
+            // tree. Apply a resolved declaration signature only to references
+            // already bound to that exact declaration by the DOM.
+            foreach (var binding in references)
             {
                 var declaration = binding.Value?.source_context;
                 var reference = binding.Key.source_context;
                 if (declaration == null || reference == null) continue;
                 int declarationStart = Offset(declaration.begin_position.line_num, declaration.begin_position.column_num);
-                if (!lambdaDeclarations.TryGetValue(declarationStart, out var name) ||
+                if ((!lambdaDeclarations.TryGetValue(declarationStart, out var name) &&
+                    !variableDeclarations.TryGetValue(declarationStart, out name)) ||
                     !calls.TryGetValue(declarationStart, out var entry) || string.IsNullOrEmpty(entry.Signature))
                     continue;
                 int start = Offset(reference.begin_position.line_num, reference.begin_position.column_num);
