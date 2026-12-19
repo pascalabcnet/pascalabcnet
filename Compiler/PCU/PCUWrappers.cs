@@ -272,7 +272,7 @@ namespace PascalABCCompiler.PCU
     {
         public string name;
         
-        public wrapped_type_synonym(PCUReader pr, string name, int offset):base(offset,pr)
+        public wrapped_type_synonym(PCUReader pr, string name, int offset):base(offset, pr, PcuDeclarationKind.Type)
         {
         	this.name = name;
         	is_synonim = true;

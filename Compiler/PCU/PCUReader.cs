@@ -577,7 +577,7 @@ namespace PascalABCCompiler.PCU
                 SymbolInfo si = new SymbolInfo();
 
                 si.symbol_kind = names[i].symbol_kind;
-                wrapped_definition_node wdn = new wrapped_definition_node(names[i].offset, this);
+                wrapped_definition_node wdn = new wrapped_definition_node(names[i].offset, this, names[i].DeclarationKind);
                 si.sym_info = wdn;
                 if (names[i].special_scope == 0)
                 {
@@ -2863,7 +2863,7 @@ namespace PascalABCCompiler.PCU
             {
                 PCUSymbolInfo si = new PCUSymbolInfo();
                 string name = br.ReadString();
-                si.sym_info = new wrapped_definition_node(br.ReadInt32(),this);
+                si.sym_info = new wrapped_definition_node(br.ReadInt32(), this, PcuDeclarationKind.None);
                 //PCUReturner.AddPCUReader((wrapped_definition_node)si.sym_info, this);
                 si.access_level = (access_level)br.ReadByte();
 

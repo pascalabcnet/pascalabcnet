@@ -249,9 +249,9 @@ namespace PascalABCCompiler
         /// <summary>
         /// Глобальные имена сущностей из зависимостей интерфейсной части
         /// Внешний словарь по имени модуля выдает словарь сущностей.
-        /// Внутренний словарь по имени сущности выдает флаг о том, является ли она переменной.
+        /// Внутренний словарь по имени сущности выдает её вид.
         /// </summary>
-        public Dictionary<string, Dictionary<string, bool>> NamesFromUsedUnits { get; } = new Dictionary<string, Dictionary<string, bool>>();
+        public Dictionary<string, Dictionary<string, UsedUnitNameKind>> NamesFromUsedUnits { get; } = new Dictionary<string, Dictionary<string, UsedUnitNameKind>>();
 
         /// <summary>
         /// Объект, хранящий счетчики сгенерированных имен для текущего модуля (используется на семантике)
@@ -4076,47 +4076,22 @@ namespace PascalABCCompiler
 
                     string unitName = Path.GetFileNameWithoutExtension(unit.UnitFileName);
 
-                    currentUnit.NamesFromUsedUnits.Add(unitName, new Dictionary<string, bool>());
+                    currentUnit.NamesFromUsedUnits.Add(unitName, new Dictionary<string, UsedUnitNameKind>());
 
                     var unitScope = (unit.SemanticTree as common_unit_node).scope;
+                    var namesFromUnit = currentUnit.NamesFromUsedUnits[unitName];
 
                     // Skip(1) для пропуска имени самого скоупа
                     foreach (var symbolInfos in unitScope.GetAllSymbolInfos().Skip(1))
                     {
-                        // Составляем список отличающихся по регистру в имени символов из InfoList
-                        var distinctNames = new List<TreeConverter.SymbolInfo>();
-
                         foreach (var symInfo in symbolInfos.InfoList)
                         {
-                            if (distinctNames.Find(info => info.Name == symInfo.Name) == null)
-                                distinctNames.Add(symInfo);
-                        }
+                            // Одинаковые по написанию имена из InfoList обрабатываем один раз
+                            if (namesFromUnit.ContainsKey(symInfo.Name))
+                                continue;
 
-                        foreach (var symInfo in distinctNames)
-                        {
-                            var node = symInfo.sym_info;
-
-                            // Если достаем из pcu, то надо восстановить полную информацию
-                            if (node is wrapped_definition_node wdn)
-                            {
-                                // У некоторых дубликатов sym_info offset не задан, ищем тот, где задан
-                                node = symbolInfos.InfoList.Find(si => si.Name == symInfo.Name
-                                                                 && ((wrapped_definition_node)si.sym_info).offset > 0)?.sym_info;
-
-                                if (node == null)
-                                    continue;
-
-                                wdn = (wrapped_definition_node)node;
-
-                                // Если это не синоним типа, то восстанавливаем семантическую информацию
-                                if (!wdn.is_synonim)
-                                    node = wdn.PCUReader.CreateInterfaceMember(wdn.offset, symInfo.Name);
-                            }
-
-                            currentUnit.NamesFromUsedUnits[unitName].Add(symInfo.Name,
-                                node.general_node_type == general_node_type.variable_node
-                                || node.general_node_type == general_node_type.constant_definition
-                                || node.general_node_type == general_node_type.event_node);
+                            // Определяем вид внешней сущности по её узлу (для PCU — из заголовка PCU)
+                            namesFromUnit.Add(symInfo.Name, UsedUnitNameKindMapper.FromDefinitionNode(symInfo.sym_info));
                         }
                     }
                 }
