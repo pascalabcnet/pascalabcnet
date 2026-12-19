@@ -4787,7 +4787,6 @@ namespace PascalABCCompiler
                                 {
                                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                                     pcu = destination;
-                                    dbginfo = true; // Keep the source identity when the target implementation changes.
                                 }
                             }
                             writer = new PCUWriter(this, pr_ChangeState);

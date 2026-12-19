@@ -12,12 +12,13 @@ function Read-PcuNames([string]$file) {
     try {
         if ((-join $reader.ReadChars(3)) -ne 'PCU') { throw "Invalid PCU: $file" }
         $version = $reader.ReadInt16()
-        $expectedVersion = if ($Target -eq 'net472') { 146 } else { 147 }
+        $expectedVersion = if ($Target -eq 'net472') { 147 } else { 148 }
         if ($version -ne $expectedVersion) { throw "Unexpected PCU version $version; rebuild the compiler and standard modules" }
         $null = $reader.ReadInt32() # Revision
         $null = $reader.ReadInt64() # CRC
         $null = $reader.ReadBoolean() # UseRtlDll
-        if ($reader.ReadBoolean()) { $null = $reader.ReadString() } # SourceFileName
+        $null = $reader.ReadBoolean() # IncludeDebugInfo
+        $null = $reader.ReadString() # SourceFileName
         $null = $reader.ReadString() # languageName
         foreach ($scope in @('interface', 'implementation')) {
             $count = $reader.ReadInt32()

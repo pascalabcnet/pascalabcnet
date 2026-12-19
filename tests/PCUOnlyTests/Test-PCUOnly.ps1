@@ -106,7 +106,9 @@ end.
             [void]$reader.ReadInt32()
             [void]$reader.ReadInt64()
             [void]$reader.ReadBoolean()
-            Check ($reader.ReadBoolean() -and $reader.ReadString() -ceq "$name.pas") 'standard PCU records only the source file name'
+            $includeDebugInfo = $reader.ReadBoolean()
+            $sourceFileName = $reader.ReadString()
+            Check ($includeDebugInfo -and $sourceFileName -ceq "$name.pas") 'standard PCU records only the source file name'
         }
         finally { $reader.Dispose() }
 

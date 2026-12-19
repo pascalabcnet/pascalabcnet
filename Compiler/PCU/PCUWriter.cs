@@ -469,8 +469,7 @@ namespace PascalABCCompiler.PCU
             fbw.Write((Int64)0);//CRC32
             fbw.Write(pcu_file.UseRtlDll);
             fbw.Write(pcu_file.IncludeDebugInfo);
-            if (pcu_file.IncludeDebugInfo)
-                fbw.Write(pcu_file.SourceFileName);
+            fbw.Write(pcu_file.SourceFileName ?? string.Empty);
 
             fbw.Write(pcu_file.languageName);
 

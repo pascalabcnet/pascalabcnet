@@ -654,9 +654,8 @@ namespace PascalABCCompiler.PCU
             if (!ReadPCUHead(pcu_file, br) || PCUFile.SupportedVersion != pcu_file.Version || PCUFile.SupportedRevision != pcu_file.Revision)
                 InvalidUnitDetected();
 
-            if(pcu_file.IncludeDebugInfo)
-                pcu_file.SourceFileName = br.ReadString();
-            else
+            pcu_file.SourceFileName = br.ReadString();
+            if (string.IsNullOrEmpty(pcu_file.SourceFileName))
                 pcu_file.SourceFileName = Path.GetFileNameWithoutExtension(FileName);
             cur_doc_name = ResolveSourceFileName();
 

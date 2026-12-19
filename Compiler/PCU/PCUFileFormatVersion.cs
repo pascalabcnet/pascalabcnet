@@ -8,9 +8,9 @@ namespace PascalABCCompiler.PCU
     public static class PCUFileFormatVersion
     {
 #if PABCNET_MODERN
-        public static System.Int16 Version = 147;
+        public static System.Int16 Version = 148;
 #else
-        public static System.Int16 Version = 146;
+        public static System.Int16 Version = 147;
 #endif
     }
 }
