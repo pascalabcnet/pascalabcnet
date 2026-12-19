@@ -50,8 +50,12 @@ namespace CodeCompletion
             var tokens = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
             foreach (var call in syntax)
             {
-                var member = call.dereferencing_value as dot_node;
-                var id = (member?.right ?? call.dereferencing_value) as ident;
+                var callee = call.dereferencing_value;
+                if (callee is ident_with_templateparams generic) callee = generic.name;
+                var member = callee as dot_node;
+                var name = member?.right ?? callee;
+                if (name is ident_with_templateparams memberGeneric) name = memberGeneric.name;
+                var id = name as ident;
                 var span = id?.source_context;
                 if (span == null || call.source_context == null || string.IsNullOrEmpty(id.name)) continue;
                 int start = Offset(span.begin_position.line_num, span.begin_position.column_num);
@@ -108,12 +112,18 @@ namespace CodeCompletion
                 // Generic instances can have synthetic names. The original function
                 // supplies the source name, and the instance supplies all actual types.
                 if (call.function is function_node instance && instance.is_generic_function_instance &&
-                    instance.original_function is function_node original && original.is_extension_method)
+                    instance.original_function is function_node original)
                 {
-                    if ((!tokens.TryGetValue(range, out var extensionToken) &&
-                        !implicitCalls.TryGetValue(range, out extensionToken)) || !extensionToken.Member ||
-                        !string.Equals(original.name, extensionToken.Name, StringComparison.OrdinalIgnoreCase)) return;
-                    Save(extensionToken, dom.FormatSemanticExtension(instance, original.name, loc.begin_line_num, loc.begin_column_num));
+                    bool isExtension = original.is_extension_method;
+                    if (!tokens.TryGetValue(range, out var genericToken) &&
+                        (!isExtension || !implicitCalls.TryGetValue(range, out genericToken))) return;
+                    // The non-extension case covers ordinary unqualified functions.
+                    if (genericToken.Member != isExtension ||
+                        !string.Equals(original.name, genericToken.Name, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!isExtension && !(call is ICommonNamespaceFunctionCallNode ||
+                        call is ICommonNestedInFunctionFunctionCallNode)) return;
+                    Save(genericToken, dom.FormatSemanticFunction(instance, original.name, isExtension,
+                        loc.begin_line_num, loc.begin_column_num));
                     return;
                 }
 

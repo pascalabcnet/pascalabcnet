@@ -325,7 +325,7 @@ namespace CodeCompletion
         }
 
 
-        internal string FormatSemanticExtension(function_node function, string name, int line, int column)
+        internal string FormatSemanticFunction(function_node function, string name, bool isExtension, int line, int column)
         {
             if (!(CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport is
                 PascalABCCompiler.Parsers.BaseLanguageIntellisenseSupport formatter))
@@ -352,7 +352,7 @@ namespace CodeCompletion
                     return result is UnknownScope || result is TemplateParameterScope ? null : result;
                 }
 
-                var signature = new ProcScope(name, null) { is_extension = true };
+                var signature = new ProcScope(name, null) { is_extension = isExtension };
                 foreach (var parameter in function.parameters)
                 {
                     var type = Resolve(parameter.type);
@@ -363,7 +363,7 @@ namespace CodeCompletion
                         parameter.is_const ? parametr_kind.const_parametr : parametr_kind.none;
                     signature.AddParameter(element);
                 }
-                if (signature.parameters.Count == 0) return null;
+                if (isExtension && signature.parameters.Count == 0) return null;
                 if (function.return_value_type != null)
                 {
                     signature.return_type = Resolve(function.return_value_type);

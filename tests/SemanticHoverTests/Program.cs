@@ -101,6 +101,18 @@ end.";
             Hover(extensionModel, extensions, "Select(x", true, "function Select(selector: integer -> string): sequence of string;");
             Hover(extensionModel, extensions, "Where(x", true, "function Where(predicate: string -> boolean): sequence of string;");
             Hover(extensionModel, extensions, "ToArray;", true, "function ToArray: array of string;");
+            Hover(extensionModel, extensions, "Arr(1", true, "function Arr(params a: array of integer): array of integer;");
+
+            var genericFunctions = @"function Identity<T>(x: T): T := x;
+begin
+  var a := Identity(12);
+  var b := Identity('abc');
+  var c := Identity&<real>(1);
+end.";
+            var genericModel = controller.CompileOpenDocument(file, genericFunctions, false);
+            Hover(genericModel, genericFunctions, "Identity(12", true, "Identity(x: integer): integer;");
+            Hover(genericModel, genericFunctions, "Identity('abc'", true, "Identity(x: string): string;");
+            Hover(genericModel, genericFunctions, "Identity&<real>", true, "Identity(x: real): real;");
             string unit = Path.Combine(dir, "HoverUnit.pas");
             File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
             string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");
