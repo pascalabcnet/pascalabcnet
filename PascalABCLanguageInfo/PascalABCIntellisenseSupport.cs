@@ -239,6 +239,8 @@ namespace Languages.Pascal.Frontend.Data
         {
             if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
                 return get_tuple_string(ctn);
+            if (IsPascalFunc(ctn) && !ctn.IsGenericTypeDefinition)
+                return getLambdaRepresentation(ctn, true, new List<string>());
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -434,7 +436,7 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
-            if (IsRuntimeTuple(scope.CompiledType))
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType))
                 return GetSimpleDescriptionForCompiledType(scope, true);
             string s = GetFullTypeName(scope.CompiledType);
             ITypeScope[] instances = scope.GenericInstances;

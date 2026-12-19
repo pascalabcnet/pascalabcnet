@@ -4237,6 +4237,7 @@ namespace CodeCompletion
             this.cnst_val.prim_val = null;
             SymScope[] names = returned_scopes.ToArray();
             List<expression> parameters = new List<expression>();
+            ArrayScope arrayReceiver = null;
             TypeScope obj = null;
             bool obj_instanced = false;
             if (names.Length > 0 && names[0] is TypeScope)
@@ -4254,6 +4255,7 @@ namespace CodeCompletion
                     {
                         (_method_call.dereferencing_value as dot_node).left.visit(this);
                         obj = returned_scope as TypeScope;
+                        arrayReceiver = obj as ArrayScope;
                         if (obj != null && proc.parameters != null && proc.parameters.Count > 0 && !(proc.parameters[0].sc is TemplateParameterScope || proc.parameters[0].sc is UnknownScope))
                         {
                             TypeScope param_type = proc.parameters[0].sc as TypeScope;
@@ -4284,6 +4286,8 @@ namespace CodeCompletion
             List<TypeScope> lambda_types = new List<TypeScope>();
             List<SymScope> param_types = new List<SymScope>();
             ProcScope ps = select_method(names, null, null, obj, obj_instanced, param_types, parameters.ToArray());
+            if (arrayReceiver != null)
+                ps = ps?.BindArrayReceiver(arrayReceiver);
             bool has_lambda = false;
 
             if (_method_call.parameters != null && ps != null)
@@ -4305,7 +4309,11 @@ namespace CodeCompletion
                     }
                 }
             if (has_lambda)
+            {
                 ps = select_method(names, null, null, obj, obj_instanced, param_types, parameters.ToArray());
+                if (arrayReceiver != null)
+                    ps = ps?.BindArrayReceiver(arrayReceiver);
+            }
             returned_scopes.Clear();
 
             if (ps != null)

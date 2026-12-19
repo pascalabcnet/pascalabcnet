@@ -1028,9 +1028,15 @@ namespace PascalABCCompiler.Parsers
             Type arrayElementParameter = null;
             string arrayElementType = null;
             var genericArgs = scope.GenericArgs;
+            var receiverArguments = scope.DeclaringType?.GenericInstances;
             if (scope.IsExtension && scope.Parameters.Length > 0)
             {
                 Type receiver = pis[0].ParameterType;
+                // IGrouping<TKey, TElement> implements IEnumerable<TElement>.
+                if (UseCompactPascalSignatures && receiver.IsGenericType && receiver.GetGenericTypeDefinition() == typeof(IEnumerable<>) &&
+                    scope.DeclaringType is ICompiledTypeScope group && group.CompiledType.IsGenericType &&
+                    group.CompiledType.GetGenericTypeDefinition() == typeof(IGrouping<,>) && receiverArguments.Length == 2)
+                    receiverArguments = new[] { receiverArguments[1] };
                 // A closed sequence receiver has a concrete element type even if its scope
                 // has not yet populated GenericInstances.
                 extensionType = receiver.IsGenericType && !receiver.ContainsGenericParameters &&
@@ -1115,8 +1121,8 @@ namespace PascalABCCompiler.Parsers
                                 class_generic_table.Add(class_generic_args[i].Name, j);
                             if (scope.GenericArgs != null && scope.GenericArgs.Count > j)
                             {
-                                if (scope.DeclaringType.GenericInstances.Length > 0)
-                                    generic_param_args[class_generic_args[i].Name] = GetSimpleDescription(scope.DeclaringType.GenericInstances[0]);
+                                if (receiverArguments.Length > 0)
+                                    generic_param_args[class_generic_args[i].Name] = GetSimpleDescription(receiverArguments[0]);
                                 else if (scope.DeclaringType is ICompiledTypeScope)
                                 {
                                     Type ctn = (scope.DeclaringType as ICompiledTypeScope).CompiledType;
@@ -1152,11 +1158,11 @@ namespace PascalABCCompiler.Parsers
                         int ind = class_generic_table[tt[i].Name];
                         if (scope.GenericArgs != null && scope.GenericArgs.Count > ind)
                         {
-                            if (scope.DeclaringType.GenericInstances.Length > ind)
+                            if (receiverArguments.Length > ind)
                             {
-                                sb.Append(GetSimpleDescription(scope.DeclaringType.GenericInstances[ind]));
+                                sb.Append(GetSimpleDescription(receiverArguments[ind]));
                                 if (!generic_param_args.ContainsKey(tt[i].Name))
-                                    generic_param_args.Add(tt[i].Name, GetSimpleDescription(scope.DeclaringType.GenericInstances[ind]));
+                                    generic_param_args.Add(tt[i].Name, GetSimpleDescription(receiverArguments[ind]));
                             }
                             else if (scope.DeclaringType is ICompiledTypeScope)
                             {
@@ -1668,7 +1674,7 @@ namespace PascalABCCompiler.Parsers
             ICompiledTypeScope cts = scope as ICompiledTypeScope;
             if (cts == null)
                 return GetSimpleDescription(scope);
-            if (IsRuntimeTuple(cts.CompiledType))
+            if (IsRuntimeTuple(cts.CompiledType) || IsPascalFunc(cts.CompiledType))
                 return GetSimpleDescriptionForCompiledType(cts, false);
             string s = GetShortName(cts);
             ITypeScope[] instances = scope.GenericInstances;
@@ -1871,70 +1877,40 @@ namespace PascalABCCompiler.Parsers
             return char.IsPunctuation(Text[ind]);
         }
 
+        protected bool IsPascalFunc(Type type) => UseCompactPascalSignatures && type.IsGenericType &&
+            type.Namespace == "System" && type.Name.StartsWith("Func`", StringComparison.Ordinal);
+
         protected string getLambdaRepresentation(Type t, bool has_return_value, List<string> parameters, Dictionary<string, string> generic_param_args = null)
         {
-            StringBuilder sb = new StringBuilder();
-            if (parameters.Count != t.GetGenericArguments().Length || true)
+            var arguments = new List<string>();
+            int index = 0;
+            foreach (Type argument in t.GetGenericArguments())
             {
-                List<string> old_parameters = parameters;
-                parameters = new List<string>();
-                int ind = 0;
-                foreach (Type generic_arg in t.GetGenericArguments())
-                {
-                    if (generic_arg.IsGenericParameter)
-                    {
-                        if (generic_param_args != null)
-                        {
-                            if (generic_param_args.ContainsKey(generic_arg.Name))
-                                parameters.Add(generic_param_args[generic_arg.Name]);
-                            else
-                                parameters.Add(generic_arg.Name);
-                        }
-                        else if (ind < old_parameters.Count)
-                        {
-                            parameters.Add(old_parameters[ind]);
-                            ind++;
-                        }
-                        else
-                            parameters.Add(generic_arg.Name);
-                    }
-                    else
-                        //parameters.Add(GetShortTypeName(generic_arg, false));
-                        parameters.Add(get_type_instance(generic_arg, parameters, generic_param_args));
-                }
-            }
-            foreach (string parameter in parameters)
-            {
-                if (!isIdentifier(parameter))
-                    return get_type_instance(t, parameters, generic_param_args, true);
-            }
-            if (has_return_value)
-            {
-                if (parameters.Count > 2)
-                    sb.Append("(" + string.Join(",", parameters.GetRange(0, parameters.Count - 1).ToArray()) + ")->" + parameters[parameters.Count - 1]);
-                else if (parameters.Count > 1)
-                    sb.Append(parameters[0] + "->" + parameters[1]);
-                else if (parameters.Count == 1)
-                {
-                    if (t.FullName == "System.Predicate`1" || t.Name == "Predicate`1")
-                        sb.Append(parameters[0] + "->boolean");
-                    else
-                        sb.Append("()->" + parameters[0]);
-                }
-
-            }
-            else if (parameters.Count > 0)
-            {
-                if (t.FullName == "System.Predicate`1" || t.Name == "Predicate`1")
-                    sb.Append(parameters[0] + "->boolean");
-                else if (parameters.Count > 1)
-                    sb.Append("(" + string.Join(",", parameters.ToArray()) + ")->()");
+                if (!argument.IsGenericParameter)
+                    arguments.Add(get_type_instance(argument, arguments, generic_param_args));
+                else if (generic_param_args != null)
+                    arguments.Add(generic_param_args.TryGetValue(argument.Name, out var bound) ? bound : argument.Name);
                 else
-                    sb.Append(parameters[0] + "->()");
+                    arguments.Add(index < parameters.Count ? parameters[index++] : argument.Name);
             }
-            if (sb.Length == 0)
-                sb.Append(t.Name);
-            return sb.ToString();
+
+            if (arguments.Count == 0)
+                return t.Name;
+            bool complex = arguments.Any(argument => !isIdentifier(argument));
+            if (complex && !IsPascalFunc(t))
+                return get_type_instance(t, arguments, generic_param_args, true);
+
+            bool predicate = t.Name == "Predicate`1";
+            int count = arguments.Count - (has_return_value && !predicate ? 1 : 0);
+            string input = string.Join(UseCompactPascalSignatures ? ", " : ",", arguments.Take(count));
+            if (count == 0 || (!UseCompactPascalSignatures && count > 1) ||
+                (count == 1 && (input.StartsWith("array of ", StringComparison.Ordinal) ||
+                                input.StartsWith("array[", StringComparison.Ordinal) ||
+                                input.StartsWith("set of ", StringComparison.Ordinal) ||
+                                input.StartsWith("file of ", StringComparison.Ordinal))))
+                input = "(" + input + ")";
+            string output = predicate ? "boolean" : has_return_value ? arguments[count] : "()";
+            return input + (UseCompactPascalSignatures ? " -> " : "->") + output;
         }
 
         protected string getLambdaRepresentation(ICompiledTypeScope scope, bool has_return_value)

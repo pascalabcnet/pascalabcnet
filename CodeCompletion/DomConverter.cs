@@ -1080,10 +1080,7 @@ namespace CodeCompletion
                 {
                     ss.si.description = (ss as ElementScope).sc.Description;
                 }
-                // к сожалению, при текущей реализации обновлять описание для инстансов функций не представляется возможным
-                // описания типов аргументов составляются неправильно
-                // обновляем описание для исходной функции EVA
-                else if (ss is ProcScope procScope && procScope.original_function != null)
+                else if (ss is ProcScope procScope && procScope.original_function != null && !procScope.HasInferredSignature)
                 {
                     // обновление описания
                     ss = procScope.original_function.WithRefreshedDescription();
