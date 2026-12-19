@@ -2640,7 +2640,7 @@ namespace CodeCompletion
             }
 #if PABCNET_MODERN
             AddNetCoreSystemReferences(unit_scope, namespaces, _as,
-                PascalABCCompiler.NetHelper.NetCoreSystemReferences.AssemblyPaths);
+                CompletionAssemblyPaths);
             AddNetCorePlatformReferences(unit_scope, namespaces, _as, _unit_module.compiler_directives);
 #else
             AddFrameworkCoreReferences(unit_scope);
@@ -3299,7 +3299,7 @@ namespace CodeCompletion
             cur_scope = unit_scope = new InterfaceUnitScope(new SymInfo(_program_module.program_name != null ? _program_module.program_name.prog_name.name : "", SymbolKind.Namespace, "program"), null);
 #if PABCNET_MODERN
             AddNetCoreSystemReferences(unit_scope, namespaces, _as,
-                PascalABCCompiler.NetHelper.NetCoreSystemReferences.AssemblyPaths);
+                CompletionAssemblyPaths);
             AddNetCorePlatformReferences(unit_scope, namespaces, _as, _program_module.compiler_directives);
 #else
             AddFrameworkCoreReferences(unit_scope);
@@ -3577,6 +3577,10 @@ namespace CodeCompletion
 #endif
 
 #if PABCNET_MODERN
+        private static readonly IReadOnlyList<string> CompletionAssemblyPaths =
+            PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetAssemblyPaths(
+                PascalABCCompiler.NetHelper.NetCoreSystemReferences.RootAssemblyNames.Concat(new[] { "System.Linq.Parallel.dll" }));
+
         private static void AddNetCorePlatformReferences(InterfaceUnitScope unitScope,
             List<string> namespaces, Assembly coreLibrary,
             IEnumerable<PascalABCCompiler.SyntaxTree.compiler_directive> directives)

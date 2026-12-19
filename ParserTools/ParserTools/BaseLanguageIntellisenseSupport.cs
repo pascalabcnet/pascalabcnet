@@ -1025,6 +1025,7 @@ namespace PascalABCCompiler.Parsers
             Type declaringType = scope.CompiledMethod.DeclaringType;
             bool interfaceMember = UseCompactPascalSignatures && declaringType.IsInterface;
             string extensionType = null;
+            string parallelReceiver = null;
             Type arrayElementParameter = null;
             string arrayElementType = null;
             var genericArgs = scope.GenericArgs;
@@ -1046,6 +1047,14 @@ namespace PascalABCCompiler.Parsers
                     receiver.GetGenericTypeDefinition() == typeof(IEnumerable<>)
                     ? GetShortTypeName(receiver, false)
                     : GetSimpleDescription(scope.Parameters[0].Type);
+                if (UseCompactPascalSignatures && declaringType == typeof(ParallelEnumerable) &&
+                    genericArgs?.Count == 1 && receiver.IsGenericType &&
+                    (scope.CompiledMethod.Name == nameof(ParallelEnumerable.AsParallel) ||
+                     scope.CompiledMethod.Name == nameof(ParallelEnumerable.Where)))
+                {
+                    parallelReceiver = get_type_instance(receiver, genericArgs);
+                    extensionType = parallelReceiver;
+                }
                 if (receiver.IsArray && receiver.GetElementType() is Type elementParameter &&
                     elementParameter.IsGenericParameter && scope.DeclaringType is IArrayScope array &&
                     array.ElementType != null)
@@ -1140,7 +1149,7 @@ namespace PascalABCCompiler.Parsers
                     }
                 }
                 if (extensionType == null)
-                    sb.Append(GetShortTypeName(scope.CompiledMethod.GetParameters()[0].ParameterType));
+                    sb.Append(parallelReceiver ?? GetShortTypeName(pis[0].ParameterType));
             }
             //if (scope.Name != "Invoke")
             {
@@ -1149,7 +1158,7 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(scope.Name);
             }
 
-            if (tt.Length > 0)
+            if (tt.Length > 0 && parallelReceiver == null)
             {
                 sb.Append(GenericTypesStartBracket);
                 for (int i = gen_ind; i < tt.Length; i++)

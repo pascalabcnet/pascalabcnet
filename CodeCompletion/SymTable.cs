@@ -2834,6 +2834,25 @@ namespace CodeCompletion
 
         public ProcScope GetInstance(List<TypeScope> gen_args)
         {
+            // Pascal extension f<T,U>(self: sequence of T; value: U): U.
+            if (IsExtension && !(this is CompiledMethodScope) && this.template_parameters?.Count == 2 &&
+                parameters.Count == 2 && gen_args.Count == 2 &&
+                parameters[0].sc is CompiledScope source && source.CompiledType == typeof(IEnumerable<>) &&
+                source.GetInstances().FirstOrDefault()?.Name == this.template_parameters[0] &&
+                parameters[1].sc?.Name == this.template_parameters[1] && return_type?.Name == this.template_parameters[1] &&
+                gen_args.All(IsKnownCompletionType))
+            {
+                var bound = SubstituteCompletionSignature(this, new Dictionary<string, TypeScope>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [this.template_parameters[0]] = gen_args[0],
+                    [this.template_parameters[1]] = gen_args[1]
+                });
+                bound.original_function = this;
+                bound.template_parameters = null;
+                bound.HasInferredSignature = true;
+                return bound;
+            }
+
             if (gen_args.Count == 2 && gen_args[1] is ProcType map && HasSequenceMap && IsKnownCompletionType(gen_args[0]))
             {
                 // Bind the entire element, including all tuple fields, to T.
@@ -5903,6 +5922,11 @@ namespace CodeCompletion
                 {
                     names.AddRange(ts.FindOverloadNamesOnlyInType(name));
                 }
+            // Ranges inherit both IEnumerable and IEnumerable<T> through ICollection<T>.
+            if (string.Equals(name, nameof(ParallelEnumerable.AsParallel), StringComparison.OrdinalIgnoreCase) &&
+                names.Count > 1 && GetElementType() != null &&
+                names.Any(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable) && m.mi.IsGenericMethod))
+                names.RemoveAll(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable) && !m.mi.IsGenericMethod);
             return names;
         }
 
@@ -7784,6 +7808,10 @@ namespace CodeCompletion
                 //case semantic_node_type.compiled_event: return new CompiledScope(null,(si.sym_info as compiled_event).
             }
             
+            // ParallelQuery<T> also implements IEnumerable<T>. Prefer its own Where overloads.
+            if (ctn.IsGenericType && ctn.GetGenericTypeDefinition() == typeof(ParallelQuery<>) &&
+                string.Equals(name, nameof(ParallelEnumerable.Where), StringComparison.OrdinalIgnoreCase))
+                return names.OrderByDescending(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable)).ToList();
             return names;
         }
 
