@@ -1039,6 +1039,7 @@ namespace CodeCompletion
                 if (expr == null || Errors.Count > 0)
                     return null;
             }
+            TypeScope hoverReceiver = null;
             bool on_proc = false;
             SetCurrentUsedAssemblies();
             if (keyword == KeywordKind.Function || keyword == KeywordKind.Constructor || keyword == KeywordKind.Destructor)
@@ -1066,6 +1067,7 @@ namespace CodeCompletion
                 ExpressionVisitor ev = new ExpressionVisitor(expr, ss, visitor);
                 ev.mouse_hover = true;
                 ss = ev.GetScopeOfExpression();
+                hoverReceiver = ev.HoverReceiver;
                 if (ss == null && keyword == KeywordKind.SquareBracket && 
                     expr is ident && !(expr as ident).name.EndsWith("Attribute"))
                 {
@@ -1133,7 +1135,9 @@ namespace CodeCompletion
 #endif
                 }
                 RestoreCurrentUsedAssemblies();
-                string description = ss.si.description;
+                string description = hoverReceiver != null && ss is ProcScope extension && extension.IsExtension && !extension.HasInferredSignature
+                    ? extension.GetExtensionCompletionInfo(hoverReceiver, requireComplete: true).description
+                    : ss.si.description;
                 if (description != null)
                 {
                     description = description.Replace("!#", "");

@@ -2608,7 +2608,7 @@ namespace CodeCompletion
             return false;
         }
 
-        internal SymInfo GetExtensionCompletionInfo(TypeScope receiver)
+        internal SymInfo GetExtensionCompletionInfo(TypeScope receiver, bool requireComplete = false)
         {
             var original = WithRefreshedDescription().si;
             if (!IsExtension || template_parameters == null || template_parameters.Count == 0 ||
@@ -2625,9 +2625,23 @@ namespace CodeCompletion
             {
                 for (var current = receiver.baseScope; current != null; current = current.baseScope)
                     candidates.Add(current);
-                var interfaces = receiver.GetAllImplementedInterfaces();
-                if (interfaces != null)
-                    candidates.AddRange(interfaces);
+                // Bind inherited interfaces using the receiver's type arguments, not the
+                // arguments of the call which produced it (e.g. OrderBy or GroupBy).
+                if (receiver is CompiledScope actual && actual.ctn.IsGenericType &&
+                    pattern is CompiledScope expected && expected.ctn.IsGenericType && expected.ctn.IsInterface &&
+                    actual.GetInstances().Count == actual.ctn.GetGenericArguments().Length)
+                {
+                    var definition = expected.ctn.GetGenericTypeDefinition();
+                    foreach (var iface in actual.ctn.GetGenericTypeDefinition().GetInterfaces())
+                        if (iface.IsGenericType && iface.GetGenericTypeDefinition() == definition)
+                            candidates.Add(CompiledScope.get_type_instance(iface, actual.GetInstances()));
+                }
+                else
+                {
+                    var interfaces = receiver.GetAllImplementedInterfaces();
+                    if (interfaces != null)
+                        candidates.AddRange(interfaces);
+                }
             }
 
             Dictionary<string, TypeScope> inferred = null;
@@ -2645,7 +2659,7 @@ namespace CodeCompletion
                     !MatchCompletionReceiver(binding.Value, type, null)))
                     return original;
             }
-            if (inferred == null || inferred.Count == 0)
+            if (inferred == null || inferred.Count == 0 || requireComplete && inferred.Count != template_parameters.Count)
                 return original;
 
             var display = SubstituteCompletionSignature(this, inferred);

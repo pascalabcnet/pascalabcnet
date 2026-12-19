@@ -28,6 +28,7 @@ namespace CodeCompletion
         private bool by_dot = false;
         private bool on_bracket;
         internal bool mouse_hover = false;
+        internal TypeScope HoverReceiver { get; private set; }
         private DomSyntaxTreeVisitor stv = null;
         private SymScope[] selected_methods = null;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
@@ -1285,6 +1286,8 @@ namespace CodeCompletion
                         else if (returned_scope is ProcScope)
                             returned_scope = (returned_scope as ProcScope).return_type;
                         obj = returned_scope as TypeScope;
+                        if (mouse_hover && (_method_call == expr || _method_call.dereferencing_value == expr))
+                            HoverReceiver = obj;
                         arrayReceiver = obj as ArrayScope;
                         objInstanced = false;
                         by_dot = tmp;
