@@ -7,7 +7,7 @@
 
 function t1.f1: array[,] of byte;
 begin
-self.i{@var t1.i: integer;@} := 2;
+self.i{@var t1.i: integer@} := 2;
 end;
 
 begin 

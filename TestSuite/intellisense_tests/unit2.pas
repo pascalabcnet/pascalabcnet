@@ -12,7 +12,7 @@ type
   procedure pr1;
   begin
     var i1:= new c1;
-    i1.f1{@var c1.f1: string;@} := '';
+    i1.f1{@var c1.f1: string@} := '';
   end;
 
 

@@ -64,6 +64,47 @@ namespace CodeCompletion
         	node.type_name.visit(this);
         }
 
+        private static string FormatWhereConstraints(where_definition_list where, string parameter)
+        {
+            if (where == null) return null;
+
+            string FormatType(type_definition type)
+            {
+                if (type is declaration_specificator specificator)
+                {
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefClass) return "class";
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefValueType) return "record";
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefConstructor) return "constructor";
+                }
+
+                var generic = type as template_type_reference;
+                var named = generic?.name ?? type as named_type_reference;
+                if (named == null) return null;
+                string typeName = string.Join(".", named.names.Select(id => id.name));
+                int arity = generic?.params_list?.params_list.Count ?? 0;
+                // Keep explicit namespaces except for known core System types.
+                if (typeName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) &&
+                    typeof(object).Assembly.GetType(typeName + (arity > 0 ? "`" + arity : ""), false, true) != null)
+                    typeName = named.names[named.names.Count - 1].name;
+                if (arity == 0) return typeName;
+                var arguments = generic.params_list.params_list.Select(FormatType).ToArray();
+                return arguments.Any(argument => argument == null) ? null :
+                    typeName + "<" + string.Join(", ", arguments) + ">";
+            }
+
+            var constraints = where.defs
+                .Where(definition => definition.names.idents.Any(id =>
+                    string.Equals(id.name, parameter, StringComparison.OrdinalIgnoreCase)))
+                .SelectMany(definition => definition.types.defs)
+                .Select(FormatType).Where(type => type != null);
+            return string.Join(", ", constraints);
+        }
+
+        private static string FormatDefaultOperator(default_operator node)
+        {
+            return "default(" + node.type_name + ")";
+        }
+
         public void Convert(compilation_unit cu)
         {
             Convert(cu, false);
@@ -356,6 +397,7 @@ namespace CodeCompletion
             try
             {
                 var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                if (scope.IsDocumentationHidden) return null;
                 var resolved = ResolveSemanticHoverType(type, scope);
                 if (resolved == null) return null;
                 return new ElementScope(new SymInfo(name, kind, ""), resolved, null).Description;
@@ -1566,6 +1608,8 @@ namespace CodeCompletion
                                 cnst_val.prim_val = null;
                                 if (pars.inital_value is nil_const)
                                     si.cnst_val = "nil";
+                                else if (pars.inital_value is default_operator defaultValue)
+                                    si.cnst_val = FormatDefaultOperator(defaultValue);
                                 else
                                 {
                                     pars.inital_value.visit(this);
@@ -1926,7 +1970,7 @@ namespace CodeCompletion
                             base_ts.AddImplementedInterface(where_ts);
 
                         }
-                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps);
+                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps, FormatWhereConstraints(_procedure_header.where_defs, s.name));
                     tps.loc = get_location(s);
                     ps.AddName(s.name, tps);
 
@@ -2284,7 +2328,7 @@ namespace CodeCompletion
                             base_ts.AddImplementedInterface(where_ts);
 
                         }
-                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps);
+                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps, FormatWhereConstraints(_function_header.where_defs, s.name));
                     tps.loc = get_location(s);
                     ps.AddName(s.name, tps);
 
@@ -2359,7 +2403,9 @@ namespace CodeCompletion
                         if (pars.inital_value != null)
                         {
                             cnst_val.prim_val = null;
-                            if (!(pars.inital_value is nil_const))
+                            if (pars.inital_value is default_operator defaultValue)
+                                si.cnst_val = FormatDefaultOperator(defaultValue);
+                            else if (!(pars.inital_value is nil_const))
                             {
                                 pars.inital_value.visit(this);
                                 if (cnst_val.prim_val != null)
@@ -2477,7 +2523,24 @@ namespace CodeCompletion
                     generic_params.Add(id.name);
                 }
             }
-            _type_declaration.type_def.visit(this);
+            // The right hand side of a generic alias has its own type parameters.
+            // Resolve them before looking for unrelated names in the enclosing scope.
+            var aliasArguments = template_args;
+            var enclosingScope = cur_scope;
+            if (aliasArguments != null && !(_type_declaration.type_def is class_definition))
+            {
+                cur_scope = new BlockScope(enclosingScope);
+                foreach (ident parameter in aliasArguments.idents)
+                    cur_scope.AddName(parameter.name, new TemplateParameterScope(parameter.name, TypeTable.obj_type, cur_scope));
+            }
+            try
+            {
+                _type_declaration.type_def.visit(this);
+            }
+            finally
+            {
+                cur_scope = enclosingScope;
+            }
             if (returned_scope != null && returned_scope is PointerScope && (returned_scope as PointerScope).ref_type is UnknownScope)
             {
                 ref_type_wait_list.Add(returned_scope as PointerScope);
@@ -2542,6 +2605,14 @@ namespace CodeCompletion
                     ts.loc = get_location(_type_declaration);
                     ts.topScope = cur_scope;
                     ts.declaringUnit = entry_scope;
+                    if (aliasArguments != null)
+                        foreach (ident parameter in aliasArguments.idents)
+                            ts.AddName(parameter.name, new TemplateParameterScope(parameter.name, TypeTable.obj_type, ts)
+                            {
+                                loc = get_location(parameter)
+                            });
+                    if (_type_declaration.type_def is template_type_reference target && target.name.names.Count > 0)
+                        ts.GenericTargetNameLocation = get_location(target.name.names.Last());
                     //ts.si.describe = "type "+ret_tn.si.name+" = "+ret_tn.si.describe;
                     if (_type_declaration.type_def is enum_type_definition && ts.loc.begin_line_num != ts.loc.end_line_num)
                     {
@@ -4894,12 +4965,12 @@ namespace CodeCompletion
                 if (_class_definition.template_args != null)
                 {
                     foreach (ident id in _class_definition.template_args.idents)
-                        ss.AddGenericParameter(id.name, get_location(id));
+                        ss.AddGenericParameter(id.name, get_location(id), FormatWhereConstraints(_class_definition.where_section, id.name));
                 }
                 else if (template_args != null)
                 {
                     foreach (ident id in template_args.idents)
-                        ss.AddGenericParameter(id.name, get_location(id));
+                        ss.AddGenericParameter(id.name, get_location(id), FormatWhereConstraints(_class_definition.where_section, id.name));
                 }
             }
             
@@ -5332,11 +5403,16 @@ namespace CodeCompletion
                             ps.AddName(id.name, si);
                             if (pars.inital_value != null)
                             {
-                                pars.inital_value.visit(this);
-                                if (returned_scope is NullTypeScope)
-                                    si.cnst_val = "nil";
+                                if (pars.inital_value is default_operator defaultValue)
+                                    si.cnst_val = FormatDefaultOperator(defaultValue);
                                 else
-                                    si.cnst_val = cnst_val.prim_val;
+                                {
+                                    pars.inital_value.visit(this);
+                                    if (returned_scope is NullTypeScope)
+                                        si.cnst_val = "nil";
+                                    else
+                                        si.cnst_val = cnst_val.prim_val;
+                                }
                             }
                             si.param_kind = pars.param_kind;
                             si.MakeDescription();

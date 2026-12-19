@@ -436,7 +436,7 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
-            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType))
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
                 return GetSimpleDescriptionForCompiledType(scope, true);
             string s = GetFullTypeName(scope.CompiledType);
             ITypeScope[] instances = scope.GenericInstances;

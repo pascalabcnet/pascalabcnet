@@ -40,7 +40,7 @@ end.";
         var file = Path.Combine(dir, "Program1.pas");
         try
         {
-            void Hover(DomConverter model, string source, string marker, bool semantic, string expected = null, int delta = 0)
+            void Hover(DomConverter model, string source, string marker, bool semantic, string expected = null, int delta = 0, bool hidden = false)
             {
                 int offset = source.IndexOf(marker, StringComparison.Ordinal);
                 if (offset < 0) throw new Exception("Missing marker " + marker);
@@ -51,7 +51,9 @@ end.";
                 var result = HoverService.GetDescriptionCore(language, model, file, source,
                     offset, line, col, out var fromIndex);
                 string signature = result?.Split('\n')[0].TrimEnd();
-                Check(fromIndex == semantic && (expected == null || signature?.Contains(expected) == true)
+                Check(fromIndex == semantic && (hidden ? string.IsNullOrEmpty(result) :
+                    expected == null || signature?.Contains(expected) == true)
+                    && (expected == null || !(expected.StartsWith("var ") || expected.StartsWith("parameter ") || expected.StartsWith("параметр ")) || !signature.EndsWith(";"))
                     && DomSyntaxTreeVisitor.SemanticCompilationCount == count,
                     marker.Replace("\n"," ") + " index=" + fromIndex + " " + signature);
             }
@@ -134,25 +136,55 @@ end.";
   var b := Arr('abc', 'def').Where(x -> x.Length > 0);
 end.";
             var lambdaModel = controller.CompileOpenDocument(file, lambdas, false);
-            Hover(lambdaModel, lambdas, "x -> x +", true, "parameter x: integer;");
-            Hover(lambdaModel, lambdas, "x + 1", true, "parameter x: integer;");
-            Hover(lambdaModel, lambdas, "x -> x.Length", true, "parameter x: string;");
-            Hover(lambdaModel, lambdas, "x.Length", true, "parameter x: string;");
+            Hover(lambdaModel, lambdas, "x -> x +", true, "parameter x: integer");
+            Hover(lambdaModel, lambdas, "x + 1", true, "parameter x: integer");
+            Hover(lambdaModel, lambdas, "x -> x.Length", true, "parameter x: string");
+            Hover(lambdaModel, lambdas, "x.Length", true, "parameter x: string");
             var locals = @"begin
-  var data := Arr(1, 2).Select(x -> x.ToString).ToArray;
-  var count := data.Length;
+  begin
+    var data := Arr(1, 2).Select(x -> x.ToString).ToArray;
+    var count := data.Length;
+    var again := data;
+  end;
   begin
     var data := 12;
     var inner := data;
   end;
-  var again := data;
 end.";
             var localModel = controller.CompileOpenDocument(file, locals, false);
-            Hover(localModel, locals, "data := Arr", true, "var data: array of string;");
-            Hover(localModel, locals, "data.Length", true, "var data: array of string;");
-            Hover(localModel, locals, "data := 12", true, "var data: integer;");
-            Hover(localModel, locals, "inner := data", true, "var data: integer;", 9);
-            Hover(localModel, locals, "again := data", true, "var data: array of string;", 9);
+            Hover(localModel, locals, "data := Arr", true, "var data: array of string");
+            Hover(localModel, locals, "data.Length", true, "var data: array of string");
+            Hover(localModel, locals, "data := 12", true, "var data: integer");
+            Hover(localModel, locals, "inner := data", true, "var data: integer", 9);
+            Hover(localModel, locals, "again := data", true, "var data: array of string", 9);
+            var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
+  value: T;
+end;
+begin
+end.";
+            var constrainedModel = controller.CompileOpenDocument(file, constrainedType, false);
+            Hover(constrainedModel, constrainedType, "value: T;", false, "T in MyList<T> where T: IComparable<T>", 7);
+
+            var hiddenSource = @"var
+  ///--
+  hiddenValue: string := 'abc';
+begin
+  var x := hiddenValue;
+end.";
+            foreach (string iso in new[] { "ru", "en" })
+            {
+                CodeCompletionBootstrap.Initialize(iso);
+                var localizedLambda = controller.CompileOpenDocument(file, lambdas, false);
+                string parameterLabel = iso == "ru" ? "параметр" : "parameter";
+                Hover(localizedLambda, lambdas, "x -> x +", true, parameterLabel + " x: integer");
+                var hiddenModel = controller.CompileOpenDocument(file, hiddenSource, false);
+                var hiddenScope = hiddenModel.visitor.FindScopeByLocation(3, 3) as ElementScope;
+                Check(hiddenScope?.si.not_include == true && hiddenScope.Description == null,
+                    "///-- suppresses description and completion in " + iso);
+                Hover(hiddenModel, hiddenSource, "hiddenValue:", false, hidden: true);
+                Hover(hiddenModel, hiddenSource, "hiddenValue;", false, hidden: true);
+            }
+            CodeCompletionBootstrap.Initialize("en");
             string unit = Path.Combine(dir, "HoverUnit.pas");
             File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
             string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");

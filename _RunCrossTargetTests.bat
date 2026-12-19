@@ -23,7 +23,7 @@ if /I "%TARGET%"=="net10" goto run_net10
 
 :usage
 echo Usage: %~nx0 [net472^|net10^|all] [all^|core^|units^|errors] [file-name-filter] [--skip-build]
-echo        %~nx0 net10 --intellisense [--skip-build]
+echo        %~nx0 [net472^|net10^|all] --intellisense [--skip-build]
 exit /b 2
 
 :run_all
@@ -83,4 +83,37 @@ if /I "%TARGET%"=="net10" (
 )
 set "TEST_EXIT=%ERRORLEVEL%"
 popd
-exit /b %TEST_EXIT%
+if /I not "%MODE%"=="--intellisense" exit /b %TEST_EXIT%
+
+rem Run the semantic hover checks even if the existing IntelliSense tests failed.
+call :run_semantic_hover
+set "HOVER_EXIT=%ERRORLEVEL%"
+if not "%TEST_EXIT%"=="0" exit /b %TEST_EXIT%
+exit /b %HOVER_EXIT%
+
+:run_semantic_hover
+if /I "%TARGET%"=="net10" (
+  set "HOVER_FRAMEWORK=net10.0"
+  set "HOVER_RUNTIME=%ROOT%bin-net10"
+  set "HOVER_LEGACY=false"
+) else (
+  set "HOVER_FRAMEWORK=net472"
+  set "HOVER_RUNTIME=%ROOT%bin"
+  set "HOVER_LEGACY=true"
+)
+
+echo Building SemanticHoverTests for %TARGET%...
+dotnet build "%ROOT%tests\SemanticHoverTests\SemanticHoverTests.csproj" -c Release -f %HOVER_FRAMEWORK% -p:PABCNET_LEGACY_ONLY=%HOVER_LEGACY% --no-dependencies -o "%HOVER_RUNTIME%" --nologo
+if errorlevel 1 exit /b %ERRORLEVEL%
+
+echo Running SemanticHoverTests for %TARGET%...
+pushd "%HOVER_RUNTIME%"
+if errorlevel 1 exit /b %ERRORLEVEL%
+if /I "%TARGET%"=="net10" (
+  dotnet SemanticHoverTests.dll
+) else (
+  call SemanticHoverTests.exe
+)
+set "HOVER_EXIT=%ERRORLEVEL%"
+popd
+exit /b %HOVER_EXIT%

@@ -143,6 +143,7 @@ namespace CodeCompletion
         public int cur_col = -1;
         public SymScope declaringUnit;
         public string documentation;
+        internal bool IsDocumentationHidden => documentation?.StartsWith("--", StringComparison.Ordinal) == true;
         public access_modifer acc_mod;
         public bool is_static = false;
         public bool is_virtual = false;
@@ -760,7 +761,7 @@ namespace CodeCompletion
                 if (!string.IsNullOrEmpty(doc))
                 {
                     doc = doc.Trim(' ', '\n', '\t', '\r');
-                    if (!string.IsNullOrEmpty(doc))
+                    if (!string.IsNullOrEmpty(doc) && !doc.StartsWith("--", StringComparison.Ordinal))
                     {
                         string[] arr = doc.Split(new string[]{"!!"},StringSplitOptions.None);
                         if (CodeCompletionController.currentLanguageISO == "en")
@@ -1848,6 +1849,11 @@ namespace CodeCompletion
 
         public void MakeDescription()
         {
+            if (IsDocumentationHidden)
+            {
+                si.description = null;
+                return;
+            }
             si.description = CodeCompletionController.CurrentLanguage?.LanguageIntellisenseSupport.GetDescription(this);
             if (!string.IsNullOrEmpty(documentation))
                 si.description += Environment.NewLine + documentation;
@@ -3712,11 +3718,13 @@ namespace CodeCompletion
     public class TemplateParameterScope : TypeScope, ITemplateParameterScope
     {
         private SymScope declScope;
+        private readonly string constraints;
 
-        public TemplateParameterScope(string name, TypeScope baseType, SymScope declScope)
+        public TemplateParameterScope(string name, TypeScope baseType, SymScope declScope, string constraints = null)
             : base(SymbolKind.Type, null, baseType)
         {
             this.declScope = declScope;
+            this.constraints = constraints;
             this.topScope = declScope;
             this.name = name;
             BuildDescription();
@@ -3739,7 +3747,22 @@ namespace CodeCompletion
 
         public override void BuildDescription()
         {
-            si.description = name + " in " + declScope.si.name;
+            string owner = declScope.si.name ?? "";
+            var parameters = declScope is ProcScope procedure ? procedure.TemplateParameters :
+                (declScope as TypeScope)?.TemplateArguments;
+            if (parameters != null && parameters.Length != 0)
+            {
+                int genericSuffix = owner.IndexOfAny(new[] { '<', '`' });
+                if (genericSuffix >= 0) owner = owner.Substring(0, genericSuffix);
+                owner += "<" + string.Join(", ", parameters) + ">";
+            }
+            const string resourceKey = "CODE_COMPLETION_TYPE_PARAMETER_IN";
+            string format = PascalABCCompiler.StringResources.Get(resourceKey);
+            if (format == resourceKey)
+                format = CodeCompletionController.currentLanguageISO == "ru" ? "{0} в {1}" : "{0} in {1}";
+            si.description = string.Format(format, name, owner);
+            if (!string.IsNullOrEmpty(constraints))
+                si.description += " where " + name + ": " + constraints;
         }
     }
 
@@ -3747,6 +3770,12 @@ namespace CodeCompletion
     public class TypeSynonim : TypeScope, ITypeSynonimScope
     {
         public TypeScope actType;
+        internal location GenericTargetNameLocation;
+
+        internal TemplateParameterScope FindAliasParameter(string name)
+        {
+            return base.FindNameOnlyInThisType(name) as TemplateParameterScope;
+        }
 
         public TypeSynonim(SymInfo si, SymScope actType, List<string> generic_params)
             : base(SymbolKind.Type, null, null)
@@ -3805,6 +3834,8 @@ namespace CodeCompletion
 
         public override SymScope FindName(string name)
         {
+            if (FindAliasParameter(name) is TemplateParameterScope parameter)
+                return parameter;
             SymScope ss = actType.FindName(name);
             if (ss != null) return ss;
             if (topScope != null) return topScope.FindName(name);
@@ -5011,7 +5042,7 @@ namespace CodeCompletion
         {
             get
             {
-                return instances.ToArray();
+                return instances?.ToArray() ?? Array.Empty<TypeScope>();
             }
         }
 
@@ -5378,11 +5409,11 @@ namespace CodeCompletion
                 instances.Clear();
         }
 
-        public virtual void AddGenericParameter(string name, location loc)
+        public virtual void AddGenericParameter(string name, location loc, string constraints = null)
         {
             if (generic_params == null) generic_params = new List<string>();
             generic_params.Add(name);
-            var ts = new TemplateParameterScope(name, TypeTable.obj_type, this);
+            var ts = new TemplateParameterScope(name, TypeTable.obj_type, this, constraints);
             ts.loc = loc;
             AddName(name, ts);
         }
@@ -8644,9 +8675,9 @@ namespace CodeCompletion
             foreach (ParameterInfo pi in mi.GetParameters())
                 parameters.Add(new CompiledParameterScope(new SymInfo(pi.Name, SymbolKind.Parameter, pi.Name), pi));
 
+            this.topScope = declaringType;
             this.si.name = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetShortName(this);
             this.si.description = this.ToString();//+"\n"+AssemblyDocCache.GetDocumentation(mi.DeclaringType.Assembly,"M:"+mi.DeclaringType.FullName+".#ctor"+GetParamNames());
-            this.topScope = declaringType;
             if (mi.IsPrivate)
             {
                 this.si.acc_mod = access_modifer.private_modifer;

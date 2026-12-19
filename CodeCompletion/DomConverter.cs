@@ -1078,6 +1078,12 @@ namespace CodeCompletion
             }
             if (ss != null && ss.si != null)
             {
+                if (ss.IsDocumentationHidden)
+                {
+                    RestoreCurrentUsedAssemblies();
+                    return null;
+                }
+
                 // в случае операции преобразования типа эта ветка срабатывает
                 if (ss is ElementScope && string.IsNullOrEmpty(ss.si.description) && (ss as ElementScope).sc is TypeScope)
                 {

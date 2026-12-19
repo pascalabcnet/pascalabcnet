@@ -5,5 +5,5 @@
 
 begin
   var o: t1;
-  o.i{@var t1.i: integer;@} := 2;
+  o.i{@var t1.i: integer@} := 2;
 end.

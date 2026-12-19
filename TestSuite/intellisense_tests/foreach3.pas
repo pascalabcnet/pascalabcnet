@@ -9,6 +9,6 @@ begin
 end;
 begin
   foreach var c in test do
-    writeln(c{@var c: char;@});
-  foreach var o{@var o: array of real;@} in test2&<real> do;
+    writeln(c{@var c: char@});
+  foreach var o{@var o: array of real@} in test2&<real> do;
 end.

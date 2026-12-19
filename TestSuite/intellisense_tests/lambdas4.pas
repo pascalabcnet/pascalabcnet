@@ -2,6 +2,6 @@
 
 begin
   var hs := new HashSet<byte>;
-  p1(hs.Select(a -> a{@parameter a: byte;@}));
+  p1(hs.Select(a -> a{@параметр a: byte@}));
 
 end.
