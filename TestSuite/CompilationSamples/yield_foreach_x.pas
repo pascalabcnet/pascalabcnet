@@ -1,8 +1,8 @@
-function GetWords(sq:sequence of string):sequence of string;
+п»їfunction GetWords(sq:sequence of string):sequence of string;
 begin
   foreach var x in sq do
   begin
-    var a := x.toWords; //в этой строке ошибка, если раскомментировать yield
+    var a := x.toWords; //РІ СЌС‚РѕР№ СЃС‚СЂРѕРєРµ РѕС€РёР±РєР°, РµСЃР»Рё СЂР°СЃРєРѕРјРјРµРЅС‚РёСЂРѕРІР°С‚СЊ yield
     yield a[0];
   end;
 end;
