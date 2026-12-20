@@ -534,6 +534,19 @@ namespace CodeCompletion
             }
         }
 
+        internal string FormatSemanticCompiledMethod(MethodInfo method)
+        {
+            if (method?.DeclaringType == null || method.ContainsGenericParameters || method.IsSpecialName) return null;
+            try
+            {
+                if (!(GetIntellisenseTypeByType(method.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledMethodScope(new SymInfo(method.Name, SymbolKind.Method, ""), method, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(method));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+        }
+
         internal string FormatSemanticCompiledConstructor(ConstructorInfo constructor)
         {
             try

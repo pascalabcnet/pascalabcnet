@@ -354,6 +354,19 @@ namespace CodeCompletion
                     return;
                 }
 
+                // Ordinary CLR methods already carry the exact selected MethodInfo.
+                // Generic calls and properties were handled above.
+                if ((call is ICompiledMethodCallNode || call is ICompiledStaticMethodCallNode) &&
+                    call.function is compiled_function_node clrFunction && !clrFunction.is_extension_method &&
+                    ((ICompiledMethodNode)clrFunction).method_info is System.Reflection.MethodInfo clrMethod &&
+                    !clrMethod.IsGenericMethod && clrMethod.DeclaringType != null && !clrMethod.DeclaringType.IsGenericType)
+                {
+                    if ((tokens.TryGetValue(range, out var clrToken) || TryNameToken(loc, clrMethod.Name, out clrToken)) &&
+                        clrToken.Member && string.Equals(clrToken.Name, clrMethod.Name, StringComparison.OrdinalIgnoreCase))
+                        Save(clrToken, dom.FormatSemanticCompiledMethod(clrMethod));
+                    return;
+                }
+
                 if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function || !Local(fn.Location)) return;
                 if (!tokens.TryGetValue(range, out var token) && !TryNameToken(loc, fn.name, out token)) return;
                 if (!string.Equals(fn.name, token.Name, StringComparison.OrdinalIgnoreCase)) return;

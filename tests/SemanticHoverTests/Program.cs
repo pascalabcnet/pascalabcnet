@@ -333,6 +333,35 @@ end.";
             Hover(controller.CompileOpenDocument(file, invalidAssignment, false), invalidAssignment,
                 "Show(v)", false);
 
+            var clrMethods = @"begin
+  var s := 'first second';
+  var i := 1;
+  var j := 2;
+  var r := 1.5;
+  var t := 2.5;
+  var a := s.Substring(i);
+  var b := s.Substring(i, j);
+  var words := s.Split(Arr(' ', ','));
+  var trimmed := s.Trim(Arr(' '));
+  var upper := s.ToUpperInvariant;
+  var n := System.Math.Max(i, j);
+  var m := System.Math.Max(r, t);
+  var parsed := System.Int32.TryParse(s, i);
+  var converted := System.Convert.ToInt32(s);
+  var rounded := System.Convert.ToInt32(r);
+end.";
+            var clrModel = controller.CompileOpenDocument(file, clrMethods, false);
+            Hover(clrModel, clrMethods, "Substring(i)", true, "function string.Substring(startIndex: integer): string;");
+            Hover(clrModel, clrMethods, "Substring(i, j)", true, "function string.Substring(startIndex: integer; length: integer): string;");
+            Hover(clrModel, clrMethods, "Split(Arr", true, "function string.Split(params separator: array of char): array of string;");
+            Hover(clrModel, clrMethods, "Trim(Arr", true, "function string.Trim(params trimChars: array of char): string;");
+            Hover(clrModel, clrMethods, "ToUpperInvariant;", true, "function string.ToUpperInvariant: string;");
+            Hover(clrModel, clrMethods, "Max(i, j)", true, "static function Math.Max(val1: integer; val2: integer): integer;");
+            Hover(clrModel, clrMethods, "Max(r, t)", true, "static function Math.Max(val1: real; val2: real): real;");
+            Hover(clrModel, clrMethods, "TryParse(s, i)", true, "static function integer.TryParse(s: string; var result: integer): boolean;");
+            Hover(clrModel, clrMethods, "ToInt32(s)", true, "static function Convert.ToInt32(value: string): integer;");
+            Hover(clrModel, clrMethods, "ToInt32(r)", true, "static function Convert.ToInt32(value: real): integer;");
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;
