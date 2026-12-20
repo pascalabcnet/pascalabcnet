@@ -417,6 +417,73 @@ end.";
             Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
             Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
 
+            var genericProperties = @"type Holder<T, TKey> = class
+  data: T;
+  class shared: T;
+  function GetAt(key: TKey): T := data;
+  procedure SetAt(key: TKey; value: T); begin data := value; end;
+  function GetPair(key: TKey; number: integer): T := data;
+  procedure SetPair(key: TKey; number: integer; value: T); begin data := value; end;
+  property Value: T read data write data;
+  property ReadOnlyValue: T read data;
+  ///--
+  property Secret: T read data;
+  property At[key: TKey]: T read GetAt write SetAt; default;
+  property Pair[key: TKey; number: integer]: T read GetPair write SetPair;
+  class property SharedValue: T read shared write shared;
+end;
+begin
+  var h := new Holder<integer,string>;
+  var x := h.Value;
+  h.Value := 1;
+  h.Value += 2;
+  var y := h.ReadOnlyValue;
+  var secretValue := h.Secret;
+  var z := h.At['key'];
+  h.At['key'] := 2;
+  var d := h['key'];
+  h['key'] := 3;
+  var At := new Holder<integer,string>;
+  var sameName := At['key'];
+  At['key'] := 9;
+  var p := h.Pair['key', 1];
+  h.Pair['key', 1] := 4;
+  var h2 := new Holder<string,integer>;
+  var w := h2.At[1];
+  h2.At[1] := 'abc';
+  var st := Holder&<integer,string>.SharedValue;
+  Holder&<integer,string>.SharedValue := 42;
+  var arr := Arr(1, 2);
+  var arrElement := arr[0];
+end.";
+            var genericPropertyModel = controller.CompileOpenDocument(file, genericProperties, false);
+            foreach (string marker in new[] { "Value;", "Value := 1", "Value += 2" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.Value: integer;");
+            Hover(genericPropertyModel, genericProperties, "ReadOnlyValue;", true, "property Holder<integer, string>.ReadOnlyValue: integer; readonly;");
+            foreach (string marker in new[] { "At['key'];", "At['key'] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.At[string]: integer;");
+            foreach (string marker in new[] { "h['key'];", "h['key'] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.At[string]: integer;", 1);
+            foreach (string marker in new[] { "Pair['key', 1];", "Pair['key', 1] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.Pair[string,integer]: integer;");
+            foreach (string marker in new[] { "At[1];", "At[1] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<string, integer>.At[integer]: string;");
+            foreach (string marker in new[] { "SharedValue;", "SharedValue :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "static property Holder<integer, string>.SharedValue: integer;");
+            Hover(genericPropertyModel, genericProperties, "h['key'];", true, "var h: Holder<integer, string>");
+            Hover(genericPropertyModel, genericProperties, "sameName := At", true, "var At: Holder<integer, string>", 12);
+            Hover(genericPropertyModel, genericProperties, "sameName := At[", true, "property Holder<integer, string>.At[string]: integer;", 14);
+            Hover(genericPropertyModel, genericProperties, "At['key'] := 9", true, "property Holder<integer, string>.At[string]: integer;", 2);
+            Hover(genericPropertyModel, genericProperties, "arr[0]", false, delta: 3);
+            Hover(genericPropertyModel, genericProperties, "h.Secret", false, delta: 2, hidden: true);
+
+            var propertyUnit = Path.Combine(dir, "PropertyHoverUnit.pas");
+            File.WriteAllText(propertyUnit, "unit PropertyHoverUnit; interface type Container<T> = class data: T; property Value: T read data write data; end; implementation end.");
+            var importedProperties = "uses PropertyHoverUnit; begin var box := new Container<integer>; var x := box.Value; box.Value := 1; end.";
+            var importedPropertyModel = controller.CompileOpenDocument(file, importedProperties, false);
+            Hover(importedPropertyModel, importedProperties, "Value;", true, "Container<integer>.Value: integer;");
+            Hover(importedPropertyModel, importedProperties, "Value :=", true, "Container<integer>.Value: integer;");
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;

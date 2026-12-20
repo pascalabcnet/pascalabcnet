@@ -45,6 +45,8 @@ namespace CodeCompletion
         {
             internal readonly List<method_call> Calls = new List<method_call>();
             internal readonly List<dot_node> Members = new List<dot_node>();
+            internal readonly List<indexer> Indexers = new List<indexer>();
+            internal readonly List<assign> Assignments = new List<assign>();
             internal readonly List<new_expr> Constructors = new List<new_expr>();
             internal readonly List<ident> TypeDeclarations = new List<ident>();
 
@@ -54,6 +56,8 @@ namespace CodeCompletion
                 {
                     if (node is method_call call) Calls.Add(call);
                     if (node is dot_node member) Members.Add(member);
+                    if (node is indexer indexed) Indexers.Add(indexed);
+                    if (node is assign assignment) Assignments.Add(assignment);
                     if (node is new_expr creation && !creation.new_array) Constructors.Add(creation);
                     if (node is type_declaration declaration) TypeDeclarations.Add(declaration.type_name);
                 };
@@ -150,6 +154,54 @@ namespace CodeCompletion
                 if (first >= 0 && first <= start && last == end)
                     implicitCalls[(first, last)] = token;
             }
+
+            // The lowered accessor for an indexed read or a write may be located
+            // on the whole index expression or assignment, rather than its name.
+            var propertyAccesses = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
+            var defaultIndexers = new Dictionary<(int, int), (int Bracket, int ReceiverEnd)>();
+            void AddDefaultIndexer((int, int) range, int bracket, int receiverEnd)
+            {
+                var index = (bracket, receiverEnd);
+                if (defaultIndexers.TryGetValue(range, out var previous) && previous != index)
+                    index = (-1, -1);
+                defaultIndexers[range] = index;
+            }
+            void RecordPropertyAccess(syntax_tree_node syntax, addressed_value target)
+            {
+                if (syntax.source_context == null || target == null) return;
+                var span = syntax.source_context;
+                var range = (Offset(span.begin_position.line_num, span.begin_position.column_num),
+                    Offset(span.end_position.line_num, span.end_position.column_num));
+                if (range.Item1 < 0 || range.Item2 >= text.Length) return;
+                if (target is indexer indexed)
+                {
+                    target = indexed.dereferencing_value;
+                    var receiverSpan = target?.source_context;
+                    if (receiverSpan != null)
+                    {
+                        var receiverRange = (Offset(receiverSpan.begin_position.line_num, receiverSpan.begin_position.column_num),
+                            Offset(receiverSpan.end_position.line_num, receiverSpan.end_position.column_num));
+                        int bracket = receiverRange.Item2 + 1;
+                        while (bracket > 0 && bracket <= range.Item2 && char.IsWhiteSpace(text[bracket])) bracket++;
+                        if (bracket > 0 && bracket <= range.Item2 && text[bracket] == '[')
+                        {
+                            AddDefaultIndexer(range, bracket, receiverRange.Item2);
+                            if (ReferenceEquals(syntax, indexed)) AddDefaultIndexer(receiverRange, bracket, receiverRange.Item2);
+                        }
+                    }
+                }
+                var member = target as dot_node;
+                var id = member?.right as ident ?? target as ident;
+                var nameSpan = id?.source_context;
+                if (nameSpan == null || string.IsNullOrEmpty(id.name)) return;
+                int start = Offset(nameSpan.begin_position.line_num, nameSpan.begin_position.column_num);
+                int end = Offset(nameSpan.end_position.line_num, nameSpan.end_position.column_num);
+                if (start < range.Item1 || end > range.Item2 || end - start + 1 != id.name.Length ||
+                    string.Compare(text, start, id.name, 0, id.name.Length, StringComparison.OrdinalIgnoreCase) != 0) return;
+                propertyAccesses[range] = (start, id.name, member != null);
+            }
+            foreach (var indexed in source.Indexers) RecordPropertyAccess(indexed, indexed);
+            foreach (var assignment in source.Assignments) RecordPropertyAccess(assignment, assignment.to);
 
             // Match source declarations before accepting types from the
             // compiler. Generated variables are excluded by their position.
@@ -280,6 +332,57 @@ namespace CodeCompletion
                     Save(token, dom.FormatSemanticCompiledField(field.compiled_field));
             }
 
+            // Generic instances keep their instantiated properties in used_members,
+            // not in ICommonTypeNode.properties.
+            var commonProperties = new Dictionary<ICommonTypeNode, ICommonPropertyNode[]>();
+            ICommonPropertyNode[] GetCommonProperties(ICommonTypeNode owner)
+            {
+                if (!commonProperties.TryGetValue(owner, out var properties))
+                {
+                    properties = owner is generic_instance_type_node instance
+                        ? instance.used_members.Values.OfType<ICommonPropertyNode>().ToArray()
+                        : owner.properties;
+                    commonProperties.Add(owner, properties);
+                }
+                return properties;
+            }
+
+            bool RecordCommonProperty(IFunctionCallNode call, ICommonMethodNode accessor, ILocation loc, (int, int) range)
+            {
+                var owner = accessor.common_comprehensive_type;
+                if (owner == null || owner.is_generic_type_definition) return false;
+                bool named = propertyAccesses.TryGetValue(range, out var sourceToken) || implicitCalls.TryGetValue(range, out sourceToken);
+                foreach (var property in GetCommonProperties(owner))
+                {
+                    if (!ReferenceEquals(property.get_function, accessor) && !ReferenceEquals(property.set_function, accessor)) continue;
+                    var token = sourceToken;
+                    bool defaultAccess = defaultIndexers.TryGetValue(range, out var index) && index.Bracket >= 0 &&
+                        ReferenceEquals(owner.default_property, property);
+                    // When the receiver itself is indexed, its name may happen to
+                    // coincide with the default property's name. Keep the receiver's hover.
+                    if (defaultAccess && call is ICommonMethodCallNode method && method.obj is IExpressionNode receiver &&
+                        !(receiver is IThisNode) && Local(receiver.Location) &&
+                        Offset(receiver.Location.end_line_num, receiver.Location.end_column_num) == index.ReceiverEnd)
+                        token = (index.Bracket, "[", false);
+                    else if ((!named || !string.Equals(token.Name, property.name, StringComparison.OrdinalIgnoreCase)) &&
+                        !TryNameToken(loc, property.name, out token))
+                    {
+                        if (!defaultAccess) continue;
+                        token = (index.Bracket, "[", false);
+                    }
+                    ElementScope declaration = null;
+                    if (Local(property.Location))
+                        declaration = dom.FindScopeByLocation(property.Location.begin_line_num, property.Location.begin_column_num) as ElementScope;
+                    if (declaration?.si.kind != SymbolKind.Property ||
+                        !string.Equals(declaration.Name, property.name, StringComparison.OrdinalIgnoreCase)) declaration = null;
+                    Save(token, !owner.is_generic_type_instance && declaration != null
+                        ? declaration.Description
+                        : dom.FormatSemanticCommonProperty(property, declaration, loc.begin_line_num, loc.begin_column_num));
+                    return true;
+                }
+                return false;
+            }
+
             void Record(IFunctionCallNode call)
             {
                 var loc = call.Location;
@@ -314,23 +417,8 @@ namespace CodeCompletion
                             return;
                         }
                     }
-                    else if (call.function is ICommonMethodNode common &&
-                        common.common_comprehensive_type != null &&
-                        !common.common_comprehensive_type.is_generic_type_definition &&
-                        !common.common_comprehensive_type.is_generic_type_instance)
-                    {
-                        var property = common.common_comprehensive_type?.properties?.FirstOrDefault(p =>
-                            ReferenceEquals(p.get_function, common) &&
-                            string.Equals(p.name, propertyToken.Name, StringComparison.OrdinalIgnoreCase) && Local(p.Location));
-                        if (property != null &&
-                            dom.FindScopeByLocation(property.Location.begin_line_num, property.Location.begin_column_num) is ElementScope propertyDeclaration &&
-                            propertyDeclaration.si.kind == PascalABCCompiler.Contracts.CodeCompletion.SymbolKind.Property)
-                        {
-                            Save(propertyToken, propertyDeclaration.Description);
-                            return;
-                        }
-                    }
                 }
+                if (call.function is ICommonMethodNode common && RecordCommonProperty(call, common, loc, range)) return;
 
                 if (call.function is function_node memberFunction &&
                     call.function is IClassMemberNode member &&

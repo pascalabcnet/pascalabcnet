@@ -619,6 +619,48 @@ namespace CodeCompletion
             }
         }
 
+        internal string FormatSemanticCommonProperty(PascalABCCompiler.SemanticTree.ICommonPropertyNode property,
+            ElementScope declaration, int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var ownerType = property.comprehensive_type as type_node;
+                var owner = SemanticDisplayOwner(ownerType, scope);
+                var type = ResolveSemanticHoverType(property.property_type as type_node, scope);
+                if (owner == null || type == null) return null;
+                if (declaration == null)
+                    declaration = ResolveSemanticHoverType(ownerType, scope)?.FindNameOnlyInType(property.name) as ElementScope;
+                if (declaration?.IsDocumentationHidden == true) return null;
+                var display = new ElementScope(new SymInfo(property.name, SymbolKind.Property, ""), type, owner)
+                {
+                    is_static = property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static,
+                    is_readonly = property.set_function == null,
+                    is_virtual = !ownerType.IsInterface && property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual,
+                    is_abstract = !ownerType.IsInterface && property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual_abstract,
+                    is_override = declaration?.is_override == true,
+                    is_reintroduce = declaration?.is_reintroduce == true,
+                    documentation = declaration?.documentation
+                };
+                foreach (var parameter in property.parameters)
+                {
+                    var indexType = ResolveSemanticHoverType(parameter.type as type_node, scope);
+                    if (indexType == null) return null;
+                    display.AddIndexer(indexType);
+                }
+                display.MakeDescription();
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
         internal string FormatSemanticCompiledMethod(MethodInfo method)
         {
             if (method?.DeclaringType == null || method.ContainsGenericParameters || method.IsSpecialName) return null;
