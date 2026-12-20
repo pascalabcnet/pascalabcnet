@@ -42,6 +42,7 @@ namespace CodeCompletion
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
         private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
+        private readonly HashSet<new_expr> semanticHoverConstructors = new HashSet<new_expr>();
         private readonly Dictionary<ident, ident> semanticHoverParameters = new Dictionary<ident, ident>();
         private readonly Dictionary<ident, ident> semanticHoverValues = new Dictionary<ident, ident>();
         private readonly Dictionary<ElementScope, ident> semanticHoverBindingScopes = new Dictionary<ElementScope, ident>();
@@ -114,6 +115,7 @@ namespace CodeCompletion
         {
             method_call_cache.Clear();
             semanticHoverMemberAccesses.Clear();
+            semanticHoverConstructors.Clear();
             semanticHoverParameters.Clear();
             semanticHoverValues.Clear();
             semanticHoverBindingScopes.Clear();
@@ -427,7 +429,22 @@ namespace CodeCompletion
             }
         }
 
-        internal string FormatSemanticFunction(function_node function, string name, bool isExtension, int line, int column)
+        private TypeScope SemanticDisplayOwner(type_node owner, SymScope scope)
+        {
+            if (owner == null || owner.is_generic_type_definition) return null;
+            var resolved = ResolveSemanticHoverType(owner, scope);
+            if (resolved == null) return null;
+            var description = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetSimpleDescription(resolved);
+            if (string.IsNullOrEmpty(description)) return null;
+            // Keep the already resolved, concrete name in the common Pascal formatter.
+            return new TypeScope(SymbolKind.Class, null, null)
+            {
+                si = new SymInfo(description, SymbolKind.Class, description)
+            };
+        }
+
+        internal string FormatSemanticFunction(function_node function, string name, bool isExtension, int line, int column,
+            type_node ownerType = null, bool constructor = false)
         {
             if (!(CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport is
                 PascalABCCompiler.Parsers.BaseLanguageIntellisenseSupport formatter))
@@ -440,7 +457,18 @@ namespace CodeCompletion
                 var scope = FindScopeByLocation(line, column) ?? entry_scope;
                 TypeScope Resolve(type_node type) => ResolveSemanticHoverType(type, scope);
 
-                var signature = new ProcScope(name, null) { is_extension = isExtension };
+                var owner = ownerType == null ? null : SemanticDisplayOwner(ownerType, scope);
+                if (ownerType != null && owner == null) return null;
+                var signature = new ProcScope(name, owner, constructor) { is_extension = isExtension };
+                if (!constructor && ownerType != null && function is PascalABCCompiler.SemanticTree.IClassMemberNode member)
+                {
+                    signature.is_static = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static;
+                    if (!ownerType.IsInterface)
+                    {
+                        signature.is_virtual = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual;
+                        signature.is_abstract = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual_abstract;
+                    }
+                }
                 foreach (var parameter in function.parameters)
                 {
                     var type = Resolve(parameter.type);
@@ -452,14 +480,14 @@ namespace CodeCompletion
                     signature.AddParameter(element);
                 }
                 if (isExtension && signature.parameters.Count == 0) return null;
-                if (function.return_value_type != null)
+                if (!constructor && function.return_value_type != null)
                 {
                     signature.return_type = Resolve(function.return_value_type);
                     if (signature.return_type == null) return null;
                 }
 
                 string description = formatter.GetDescriptionForProcedure(signature, spaceLambdaArrows: true);
-                if (function.original_function is compiled_function_node original)
+                if ((function.original_function ?? function) is compiled_function_node original)
                 {
                     signature.si.description = description;
                     signature.AddDocumentation(AssemblyDocCache.GetDocumentation(
@@ -482,6 +510,45 @@ namespace CodeCompletion
                 returned_scope = previousReturned;
                 cur_scope = previousScope;
             }
+        }
+
+        internal string FormatSemanticInstantiatedField(PascalABCCompiler.SemanticTree.ICommonClassFieldNode field,
+            int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var owner = SemanticDisplayOwner(field.common_comprehensive_type as type_node, scope);
+                var type = ResolveSemanticHoverType(field.type as type_node, scope);
+                if (owner == null || type == null) return null;
+                var display = new ElementScope(new SymInfo(field.name, SymbolKind.Field, ""), type, owner)
+                {
+                    is_static = field.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static
+                };
+                display.MakeDescription();
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticCompiledConstructor(ConstructorInfo constructor)
+        {
+            try
+            {
+                if (constructor?.DeclaringType == null || constructor.DeclaringType.ContainsGenericParameters ||
+                    !(GetIntellisenseTypeByType(constructor.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledConstructorScope(new SymInfo(constructor.Name, SymbolKind.Method, ""), constructor, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(constructor));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
         }
 
         internal string FormatSemanticCompiledField(FieldInfo field)
@@ -586,7 +653,7 @@ namespace CodeCompletion
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
                         snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverParameters.Values, semanticHoverReferences,
-                        semanticHoverValues.Values, semanticCompiler.CompiledVariables));
+                        semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticHoverConstructors));
                 }
             }
             finally
@@ -6065,6 +6132,8 @@ namespace CodeCompletion
 
         public override void visit(new_expr _new_expr)
         {
+            if (converter.HoverSnapshot != null && !_new_expr.new_array)
+                semanticHoverConstructors.Add(_new_expr);
             _new_expr.type.visit(this);
             if (_new_expr.new_array && returned_scope != null && returned_scope is TypeScope)
             {

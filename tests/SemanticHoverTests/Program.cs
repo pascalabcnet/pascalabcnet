@@ -185,6 +185,36 @@ end.";
             Hover(memberModel, members, "y + Bonus", true, "parameter y: integer:=2");
             Hover(memberModel, members, "MinValue", true, "static DateTime.MinValue: DateTime");
 
+            var genericMembers = @"type Box<T> = class
+  Value: T;
+  constructor(x: T); begin Value := x; end;
+  constructor(x: T; unused: boolean); begin Value := x; end;
+  function GetValue: T := Value;
+  function Combine<U>(item: U): U := item;
+end;
+begin
+  var b := new Box<integer>(1);
+  var b2 := new Box<string>('abc', true);
+  var v := b.Value;
+  var v2 := b2.Value;
+  var n := b.GetValue;
+  var s := b.Combine('abc');
+  var list := new List<string>;
+  var q := list.Contains('abc');
+  var strong := new System.Runtime.CompilerServices.StrongBox<integer>(1);
+  var stored := strong.Value;
+end.";
+            var genericMemberModel = controller.CompileOpenDocument(file, genericMembers, false);
+            Hover(genericMemberModel, genericMembers, "Box<integer>", true, "constructor Box<integer>(x: integer);");
+            Hover(genericMemberModel, genericMembers, "Box<string>", true, "constructor Box<string>(x: string; unused: boolean);");
+            Hover(genericMemberModel, genericMembers, "b2.Value", true, "var Box<string>.Value: string", 3);
+            Hover(genericMemberModel, genericMembers, "b.Value", true, "var Box<integer>.Value: integer", 2);
+            Hover(genericMemberModel, genericMembers, "GetValue;", true, "function Box<integer>.GetValue: integer;");
+            Hover(genericMemberModel, genericMembers, "Combine('abc'", true, "function Box<integer>.Combine(item: string): string;");
+            Hover(genericMemberModel, genericMembers, "List<string>", true, "constructor List<string>;");
+            Hover(genericMemberModel, genericMembers, "Contains('abc'", true, "function List<string>.Contains(item: string): boolean;");
+            Hover(genericMemberModel, genericMembers, "strong.Value", true, "StrongBox<integer>.Value: integer", 7);
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;

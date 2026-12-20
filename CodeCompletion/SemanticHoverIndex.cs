@@ -36,7 +36,7 @@ namespace CodeCompletion
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
             DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> parameters,
             Dictionary<ident, ident> references, IEnumerable<ident> values,
-            IEnumerable<var_definition_node> compiledVariables)
+            IEnumerable<var_definition_node> compiledVariables, IEnumerable<new_expr> constructors)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -72,6 +72,31 @@ namespace CodeCompletion
                 tokens[(start, end)] = token;
                 if (first >= 0 && first <= start && last > end && last < text.Length && text[last] == ')')
                     tokens[(first, last)] = token;
+            }
+
+            // Constructor semantic locations are the source type, not the entire new expression.
+            var constructorTokens = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
+            foreach (var creation in constructors)
+            {
+                var type = creation.type;
+                var named = (type as template_type_reference)?.name ?? type as named_type_reference;
+                var id = named?.names.LastOrDefault();
+                if (id?.source_context == null || type.source_context == null) continue;
+                // Semantic analysis adds the generic arity to Pascal type names (Box`1).
+                string name = id.name;
+                int arity = name?.IndexOf('`') ?? -1;
+                if (arity > 0) name = name.Substring(0, arity);
+                int start = Offset(id.source_context.begin_position.line_num, id.source_context.begin_position.column_num);
+                int end = Offset(id.source_context.end_position.line_num, id.source_context.end_position.column_num);
+                if (start < 0 || end >= text.Length || string.IsNullOrEmpty(name) ||
+                    end - start + 1 != name.Length ||
+                    string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) != 0)
+                    continue;
+                int first = Offset(type.source_context.begin_position.line_num, type.source_context.begin_position.column_num);
+                int last = Offset(type.source_context.end_position.line_num, type.source_context.end_position.column_num);
+                constructorTokens[(start, end)] = (start, name, false);
+                if (first >= 0 && last >= end && last < text.Length)
+                    constructorTokens[(first, last)] = (start, name, false);
             }
 
             // An extension without parentheses is represented by a dot expression.
@@ -178,9 +203,15 @@ namespace CodeCompletion
 
             void RecordField(ICommonClassFieldNode field, ILocation reference = null)
             {
-                if (field == null || field.common_comprehensive_type == null ||
-                    field.common_comprehensive_type.is_generic_type_definition ||
-                    field.common_comprehensive_type.is_generic_type_instance) return;
+                if (field == null || field.common_comprehensive_type == null) return;
+                if (field.common_comprehensive_type.is_generic_type_instance)
+                {
+                    if (TryNameToken(reference, field.name, out var token))
+                        Save(token, dom.FormatSemanticInstantiatedField(field,
+                            reference.begin_line_num, reference.begin_column_num));
+                    return;
+                }
+                if (field.common_comprehensive_type.is_generic_type_definition) return;
                 RecordValue(field.name, field.Location, reference, (line, column) =>
                     dom.FormatSemanticVariable(field.name, field.type as type_node, SymbolKind.Field, line, column));
             }
@@ -204,6 +235,21 @@ namespace CodeCompletion
                 if (!Local(loc)) return;
                 var range = (Offset(loc.begin_line_num, loc.begin_column_num),
                     Offset(loc.end_line_num, loc.end_column_num));
+
+                if (call is ICommonConstructorCall commonConstructor)
+                {
+                    if (constructorTokens.TryGetValue(range, out var commonConstructorToken) &&
+                        commonConstructor.static_method is function_node constructor)
+                        Save(commonConstructorToken, dom.FormatSemanticFunction(constructor, commonConstructorToken.Name, false,
+                            loc.begin_line_num, loc.begin_column_num, commonConstructor.common_type as type_node, true));
+                    return;
+                }
+                if (call is ICompiledConstructorCall compiledConstructor)
+                {
+                    if (constructorTokens.TryGetValue(range, out var compiledConstructorToken))
+                        Save(compiledConstructorToken, dom.FormatSemanticCompiledConstructor(compiledConstructor.constructor.constructor_info));
+                    return;
+                }
 
                 // The compiler lowers a property read to its selected getter.
                 if (implicitCalls.TryGetValue(range, out var propertyToken))
@@ -232,6 +278,29 @@ namespace CodeCompletion
                             Save(propertyToken, propertyDeclaration.Description);
                             return;
                         }
+                    }
+                }
+
+                if (call.function is function_node memberFunction &&
+                    call.function is IClassMemberNode member &&
+                    member.comperehensive_type is type_node owner &&
+                    !memberFunction.is_extension_method && (!memberFunction.is_generic_function || memberFunction.is_generic_function_instance))
+                {
+                    // A generic method instance can still report its original declaring type.
+                    if (owner.is_generic_type_definition && call is ICommonMethodCallNode commonCall &&
+                        commonCall.obj?.type is type_node receiver && receiver.is_generic_type_instance &&
+                        ReferenceEquals(receiver.original_generic, owner))
+                        owner = receiver;
+                    bool constructedOwner = owner.is_generic_type_instance || owner is compiled_type_node compiledOwner &&
+                        compiledOwner.compiled_type.IsGenericType && !compiledOwner.compiled_type.ContainsGenericParameters;
+                    string name = (memberFunction.original_function ?? memberFunction).name;
+                    if (constructedOwner && (tokens.TryGetValue(range, out var memberToken) ||
+                        implicitCalls.TryGetValue(range, out memberToken)) && memberToken.Member &&
+                        string.Equals(name, memberToken.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Save(memberToken, dom.FormatSemanticFunction(memberFunction, name, false,
+                            loc.begin_line_num, loc.begin_column_num, owner));
+                        return;
                     }
                 }
 

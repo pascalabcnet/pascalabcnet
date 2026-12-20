@@ -8044,9 +8044,9 @@ namespace CodeCompletion
             if (si.name == null)
                 AssemblyDocCache.AddDescribeToComplete(this.si, fi);
             this.si.name = fi.Name;
+            this.topScope = declaringType;
             this.si.description = this.ToString();
             //this.si.describe += "\n"+AssemblyDocCache.GetDocumentation(fi.DeclaringType.Assembly,"F:"+fi.DeclaringType.FullName+"."+fi.Name);
-            this.topScope = declaringType;
             if (fi.IsPrivate)
             {
                 this.acc_mod = access_modifer.private_modifer;
@@ -8087,9 +8087,9 @@ namespace CodeCompletion
                 AssemblyDocCache.AddDescribeToComplete(this.si, fi);
             this.si.name = fi.Name;
             this.is_global = is_global;
+            this.topScope = declaringType;
             this.si.description = this.ToString();
             //this.si.describe += "\n"+AssemblyDocCache.GetDocumentation(fi.DeclaringType.Assembly,"F:"+fi.DeclaringType.FullName+"."+fi.Name);
-            this.topScope = declaringType;
             if (fi.IsPrivate)
             {
                 this.acc_mod = access_modifer.private_modifer;

@@ -1383,10 +1383,14 @@ namespace PascalABCCompiler.Parsers
             {
                 inst_type = get_type_instance(scope.CompiledField.FieldType, scope.GenericArgs);
             }
+            var declaringType = scope.CompiledField.DeclaringType;
+            string ownerName = UseCompactPascalSignatures && declaringType.IsGenericType &&
+                scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
+                ? GetSimpleDescriptionWithoutNamespace(owner) : GetShortTypeName(declaringType);
             if (!scope.CompiledField.IsLiteral)
-                sb.Append(GetShortTypeName(scope.CompiledField.DeclaringType) + "." + scope.CompiledField.Name + ": " + (inst_type != null ? inst_type : GetSimpleDescription(scope.Type)));
+                sb.Append(ownerName + "." + scope.CompiledField.Name + ": " + (inst_type != null ? inst_type : GetSimpleDescription(scope.Type)));
             else
-                sb.Append("const " + GetShortTypeName(scope.CompiledField.DeclaringType) + "." + scope.CompiledField.Name + ": " + GetSimpleDescription(scope.Type));
+                sb.Append("const " + ownerName + "." + scope.CompiledField.Name + ": " + GetSimpleDescription(scope.Type));
             //if (scope.CompiledField.IsStatic) sb.Append("; static");
             if (scope.IsReadOnly) sb.Append("; readonly");
             if (!UseCompactPascalSignatures) sb.Append(';');
