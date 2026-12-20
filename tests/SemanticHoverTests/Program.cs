@@ -215,6 +215,82 @@ end.";
             Hover(genericMemberModel, genericMembers, "Contains('abc'", true, "function List<string>.Contains(item: string): boolean;");
             Hover(genericMemberModel, genericMembers, "strong.Value", true, "StrongBox<integer>.Value: integer", 7);
 
+            var statements = @"label done;
+function Pick(x: integer): integer := x;
+function Pick(s: string): integer := 0;
+function Gate(x: integer): Object := new Object;
+function Failure(x: integer): Exception := new Exception;
+begin
+  foreach var x in Arr(Pick(101)) do
+  begin
+    var y := Pick(102);
+  end;
+  foreach var x in Arr(1) do Pick(103);
+  for var i := Pick(201) to Pick(202) do
+  begin
+    var y := Pick(203);
+  end;
+  while Pick(301) < 0 do
+  begin
+    var y := Pick(302);
+  end;
+  repeat
+    var y := Pick(401);
+  until Pick(402) > 0;
+  if Pick(501) > 0 then
+  begin
+    var y := Pick(502);
+  end
+  else
+  begin
+    var y := Pick(503);
+  end;
+  case Pick(601) of
+    1: begin var y := Pick(602); end;
+    2..3: begin var y := Pick(603); end;
+  else
+    begin var y := Pick(604); end;
+  end;
+  try
+    var y := Pick(701);
+    if y < 0 then raise Failure(702);
+  except
+    on e: Exception do begin var y := Pick(703); end;
+  end;
+  try
+    var y := Pick(704);
+  finally
+    var y := Pick(705);
+  end;
+  lock Gate(801) do
+  begin
+    var y := Pick(802);
+  end;
+  var a := Arr(1, 2);
+  var n := a[Pick(901)];
+  var c := Pick(902) > 0 ? Pick(903) : Pick(904);
+  var arr := [Pick(905), Pick(906)];
+  var o := Gate(907) as Object;
+  var check := Gate(908) is Object;
+  var coalesced := Gate(909) ?? Gate(910);
+  done: begin var y := Pick(1001); end;
+end.";
+            var statementModel = controller.CompileOpenDocument(file, statements, false);
+            foreach (int argument in new[] { 101, 102, 103, 201, 202, 203, 302, 401,
+                502, 503, 601, 602, 603, 604, 701, 703, 704, 705, 802,
+                901, 902, 903, 904, 905, 906, 1001 })
+                Hover(statementModel, statements, "Pick(" + argument, true, "function Pick(x: integer): integer;");
+            Hover(statementModel, statements, "Failure(702", true, "function Failure(x: integer): Exception;");
+            foreach (int argument in new[] { 801, 907, 908, 909, 910 })
+                Hover(statementModel, statements, "Gate(" + argument, true, "function Gate(x: integer): Object;");
+
+            foreach (int argument in new[] { 301, 402, 501 })
+                Hover(statementModel, statements, "Pick(" + argument, true, "function Pick(x: integer): integer;");
+
+            var invalidCondition = statements.Replace("Pick(301) < 0", "UnknownCondition");
+            var invalidConditionModel = controller.CompileOpenDocument(file, invalidCondition, false);
+            Hover(invalidConditionModel, invalidCondition, "Pick(302", false);
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;

@@ -41,8 +41,6 @@ namespace CodeCompletion
         private List<var_def_statement> pending_is_pattern_vars = new List<var_def_statement>();
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
-        private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
-        private readonly HashSet<new_expr> semanticHoverConstructors = new HashSet<new_expr>();
         private readonly Dictionary<ident, ident> semanticHoverParameters = new Dictionary<ident, ident>();
         private readonly Dictionary<ident, ident> semanticHoverValues = new Dictionary<ident, ident>();
         private readonly Dictionary<ElementScope, ident> semanticHoverBindingScopes = new Dictionary<ElementScope, ident>();
@@ -114,8 +112,6 @@ namespace CodeCompletion
         internal void Convert(compilation_unit cu, bool deferSemanticCorrection)
         {
             method_call_cache.Clear();
-            semanticHoverMemberAccesses.Clear();
-            semanticHoverConstructors.Clear();
             semanticHoverParameters.Clear();
             semanticHoverValues.Clear();
             semanticHoverBindingScopes.Clear();
@@ -631,6 +627,8 @@ namespace CodeCompletion
             co.ForIntellisense = true;
             co.SaveDocumentation = false;
             var snapshot = converter.HoverSnapshot;
+            co.CollectIntellisenseConditions = snapshot != null && ConversionSucceeded;
+            var sourceNodes = snapshot == null ? null : new SemanticHoverIndex.SourceNodes(cu);
             var provider = CodeCompletionController.comp?.SourceFilesProvider;
             #if !PABCNET_MODERN
             if (snapshot == null) provider = null;
@@ -652,8 +650,8 @@ namespace CodeCompletion
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverParameters.Values, semanticHoverReferences,
-                        semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticHoverConstructors));
+                        snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
+                        semanticHoverValues.Values, semanticCompiler.CompiledVariables));
                 }
             }
             finally
@@ -4194,8 +4192,6 @@ namespace CodeCompletion
 
         public override void visit(dot_node _dot_node)
         {
-            if (converter.HoverSnapshot != null)
-                semanticHoverMemberAccesses.Add(_dot_node);
             bool tmp = search_all;
         	search_all = false;
         	_dot_node.left.visit(this);
@@ -6132,8 +6128,6 @@ namespace CodeCompletion
 
         public override void visit(new_expr _new_expr)
         {
-            if (converter.HoverSnapshot != null && !_new_expr.new_array)
-                semanticHoverConstructors.Add(_new_expr);
             _new_expr.type.visit(this);
             if (_new_expr.new_array && returned_scope != null && returned_scope is TypeScope)
             {

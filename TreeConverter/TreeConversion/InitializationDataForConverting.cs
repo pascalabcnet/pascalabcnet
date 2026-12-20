@@ -32,6 +32,8 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
         
         public readonly bool forIntellisense;
 
+        public bool CollectIntellisenseConditions { get; set; }
+
         public bool DisableStandardUnits { get; set; }
 
         public bool UseFileNameForAssert { get; set; }

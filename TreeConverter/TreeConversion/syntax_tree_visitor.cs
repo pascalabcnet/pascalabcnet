@@ -95,6 +95,7 @@ namespace PascalABCCompiler.TreeConverter
 		internal bool debug=true;
 		public bool debugging=false;
         public bool for_intellisense = false;
+        private bool collectIntellisenseConditions;
         private bool disableStandardUnits;
         private List<var_definition_node> compiledVariables = new List<var_definition_node>();
         internal List<Errors.Error> ErrorsList;
@@ -164,6 +165,7 @@ namespace PascalABCCompiler.TreeConverter
             this.debug = initializationData.debug;
             this.debugging = initializationData.debugging;
             this.for_intellisense = initializationData.forIntellisense;
+            collectIntellisenseConditions = initializationData.CollectIntellisenseConditions;
             disableStandardUnits = initializationData.DisableStandardUnits;
             useFileNameForAssert = initializationData.UseFileNameForAssert;
             
@@ -16465,12 +16467,14 @@ namespace PascalABCCompiler.TreeConverter
         public override void visit(SyntaxTree.if_node _if_node)
         {
             expression_node condition = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 condition = convert_strong(_if_node.condition);
                 condition = convertion_data_and_alghoritms.convert_type(condition, SystemLibrary.SystemLibrary.bool_type);
                 try_convert_typed_expression_to_function_call(ref condition, true);
-
+            }
+            if (!for_intellisense)
+            {
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.then_body);
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.else_body);
             }
@@ -16517,13 +16521,14 @@ namespace PascalABCCompiler.TreeConverter
         public override void visit(SyntaxTree.while_node _while_node)
         {
             expression_node expr = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 expr = convert_strong(_while_node.expr);
                 expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
                 try_convert_typed_expression_to_function_call(ref expr, true);
-                CheckToEmbeddedStatementCannotBeADeclaration(_while_node.statements);
             }
+            if (!for_intellisense)
+                CheckToEmbeddedStatementCannotBeADeclaration(_while_node.statements);
 
             while_node wn = new while_node(expr, get_location(_while_node));
             context.enter_in_cycle(wn);
@@ -16569,7 +16574,7 @@ namespace PascalABCCompiler.TreeConverter
 
             rep.body = st;
             expression_node expr = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 expr = convert_strong(_repeat_node.expr);
                 expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);

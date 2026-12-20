@@ -291,6 +291,7 @@ namespace PascalABCCompiler
         public bool Debug = false;
         public bool ForDebugging = false;
         public bool ForIntellisense = false;
+        public bool CollectIntellisenseConditions = false;
         public bool Rebuild = false;
         public bool Optimise = false;
         public bool DisableStandardUnits = false; // true устанавливается соответствующей директивой
@@ -4185,6 +4186,7 @@ namespace PascalABCCompiler
                         )
                     {
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };
 
@@ -4287,6 +4289,7 @@ namespace PascalABCCompiler
                         )
                     {
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };
 

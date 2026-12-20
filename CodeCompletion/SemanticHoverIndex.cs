@@ -33,10 +33,30 @@ namespace CodeCompletion
             return null;
         }
 
+        // Collect source ranges independently of the DOM's type inference, which may
+        // skip conditions and other expressions that do not affect declaration types.
+        internal sealed class SourceNodes : WalkingVisitorNew
+        {
+            internal readonly List<method_call> Calls = new List<method_call>();
+            internal readonly List<dot_node> Members = new List<dot_node>();
+            internal readonly List<new_expr> Constructors = new List<new_expr>();
+
+            internal SourceNodes(compilation_unit unit)
+            {
+                OnEnter = node =>
+                {
+                    if (node is method_call call) Calls.Add(call);
+                    if (node is dot_node member) Members.Add(member);
+                    if (node is new_expr creation && !creation.new_array) Constructors.Add(creation);
+                };
+                ProcessNode(unit);
+            }
+        }
+
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
-            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> parameters,
+            DomSyntaxTreeVisitor dom, SourceNodes source, IEnumerable<ident> parameters,
             Dictionary<ident, ident> references, IEnumerable<ident> values,
-            IEnumerable<var_definition_node> compiledVariables, IEnumerable<new_expr> constructors)
+            IEnumerable<var_definition_node> compiledVariables)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -51,7 +71,7 @@ namespace CodeCompletion
             // Match both ends of a call or the exact name span. Never search the
             // surrounding statement for an identifier with a similar spelling.
             var tokens = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
-            foreach (var call in syntax)
+            foreach (var call in source.Calls)
             {
                 var callee = call.dereferencing_value;
                 if (callee is ident_with_templateparams generic) callee = generic.name;
@@ -76,7 +96,7 @@ namespace CodeCompletion
 
             // Constructor semantic locations are the source type, not the entire new expression.
             var constructorTokens = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
-            foreach (var creation in constructors)
+            foreach (var creation in source.Constructors)
             {
                 var type = creation.type;
                 var named = (type as template_type_reference)?.name ?? type as named_type_reference;
@@ -102,7 +122,7 @@ namespace CodeCompletion
             // An extension without parentheses is represented by a dot expression.
             // Keep these ranges separate so the original non-generic path is unchanged.
             var implicitCalls = new Dictionary<(int, int), (int Start, string Name, bool Member)>();
-            foreach (var member in memberAccesses)
+            foreach (var member in source.Members)
             {
                 if (!(member.right is ident id) || id.source_context == null || member.source_context == null)
                     continue;
@@ -344,8 +364,10 @@ namespace CodeCompletion
                 Save(token, declaration.Description);
             }
 
+            var visited = new HashSet<IStatementNode>();
             void Visit(IStatementNode node)
             {
+                if (node == null || !visited.Add(node)) return;
                 switch (node)
                 {
                     case IStatementsListNode block:
@@ -388,7 +410,87 @@ namespace CodeCompletion
                     case IIfNode test: Visit(test.condition); Visit(test.then_body); Visit(test.else_body); break;
                     case IWhileNode loop: Visit(loop.condition); Visit(loop.body); break;
                     case IRepeatNode repeat: Visit(repeat.body); Visit(repeat.condition); break;
-                    case IForNode cycle: Visit(cycle.initialization_statement); Visit(cycle.while_expr); Visit(cycle.body); break;
+                    case IForNode cycle:
+                        Visit(cycle.initialization_statement);
+                        Visit(cycle.init_while_expr);
+                        Visit(cycle.while_expr);
+                        Visit(cycle.body);
+                        Visit(cycle.increment_statement);
+                        break;
+                    case IForeachNode each:
+                        Visit(each.InWhatExpr);
+                        Visit(each.Body);
+                        break;
+                    case ISwitchNode selection:
+                        Visit(selection.case_expression);
+                        foreach (var variant in selection.case_variants) Visit(variant);
+                        Visit(selection.default_statement);
+                        break;
+                    case ICaseVariantNode branch:
+                        foreach (var element in branch.elements) Visit(element);
+                        foreach (var interval in branch.ranges) Visit(interval);
+                        Visit(branch.statement_to_execute);
+                        break;
+                    case ICaseRangeNode range:
+                        Visit(range.lower_bound);
+                        Visit(range.high_bound);
+                        break;
+                    case ITryBlockNode attempt:
+                        Visit(attempt.TryStatements);
+                        foreach (var filter in attempt.ExceptionFilters) Visit(filter);
+                        Visit(attempt.FinallyStatements);
+                        break;
+                    case IExceptionFilterBlockNode handler: Visit(handler.ExceptionHandler); break;
+                    case IThrowNode thrown: Visit(thrown.exception_expresion); break;
+                    case ILockStatement locked: Visit(locked.LockObject); Visit(locked.Body); break;
+                    case ILabeledStatementNode labeled: Visit(labeled.statement); break;
+                    case IAsNode cast: Visit(cast.left); break;
+                    case IIsNode typeTest: Visit(typeTest.left); break;
+                    case ISimpleArrayIndexingNode indexing:
+                        Visit(indexing.array);
+                        Visit(indexing.index);
+                        if (indexing.indices != null)
+                            foreach (var index in indexing.indices) Visit(index);
+                        break;
+                    case IGetAddrNode address: Visit(address.addr_of_expr); break;
+                    case IDereferenceNode dereference: Visit(dereference.derefered_expr); break;
+                    case IStatementsExpressionNode statementsExpression:
+                        foreach (var statement in statementsExpression.statements) Visit(statement);
+                        Visit(statementsExpression.expresion);
+                        break;
+                    case IQuestionColonExpressionNode conditional:
+                        Visit(conditional.condition);
+                        Visit(conditional.ret_if_true);
+                        Visit(conditional.ret_if_false);
+                        break;
+                    case IDoubleQuestionColonExpressionNode coalesce:
+                        Visit(coalesce.condition);
+                        Visit(coalesce.ret_if_null);
+                        break;
+                    case IArrayInitializer arrayInitializer:
+                        foreach (var element in arrayInitializer.ElementValues) Visit(element);
+                        break;
+                    case IRecordInitializer recordInitializer:
+                        foreach (var field in recordInitializer.FieldValues) Visit(field);
+                        break;
+                    case IArrayConstantNode arrayConstant:
+                        foreach (var element in arrayConstant.ElementValues) Visit(element);
+                        break;
+                    case IRecordConstantNode recordConstant:
+                        foreach (var field in recordConstant.FieldValues) Visit(field);
+                        break;
+                    case ICommonStaticMethodCallNodeAsConstant constantCall: Visit(constantCall.MethodCall); break;
+                    case ICompiledStaticMethodCallNodeAsConstant compiledConstantCall: Visit(compiledConstantCall.MethodCall); break;
+                    case ICommonNamespaceFunctionCallNodeAsConstant namespaceCall: Visit(namespaceCall.MethodCall); break;
+                    case IBasicFunctionCallNodeAsConstant basicCall: Visit(basicCall.MethodCall); break;
+                    case ICommonConstructorCallAsConstant constructorCall: Visit(constructorCall.ConstructorCall); break;
+                    case ICompiledConstructorCallAsConstant compiledConstructorCall: Visit(compiledConstructorCall.MethodCall); break;
+                    case INonStaticEventReference eventReference: Visit(eventReference.obj); break;
+                    case ILambdaFunctionNode lambda: Visit(lambda.body); break;
+                    case ILambdaFunctionCallNode lambdaCall:
+                        Visit(lambdaCall.lambda);
+                        foreach (var argument in lambdaCall.parameters) Visit(argument);
+                        break;
                 }
             }
 
@@ -399,6 +501,7 @@ namespace CodeCompletion
                     if (parameter is ICommonParameterNode commonParameter)
                         RecordParameter(commonParameter, commonParameter.Location);
                 foreach (var constant in f.constants) RecordConstant(constant);
+                foreach (var variable in f.var_definition_nodes) Visit(variable.inital_value);
                 Visit(f.function_code);
                 foreach (var nested in f.functions_nodes) Routine(nested);
             }
@@ -407,11 +510,16 @@ namespace CodeCompletion
             {
                 if (!Local(ns.Location)) continue;
                 foreach (var constant in ns.constants) RecordConstant(constant);
+                foreach (var variable in ns.variables) Visit(variable.inital_value);
                 foreach (var f in ns.functions) Routine(f);
                 foreach (var type in ns.types)
                     if (Local(type.Location) && !type.is_generic_type_definition)
                     {
-                        foreach (var field in type.fields) RecordField(field);
+                        foreach (var field in type.fields)
+                        {
+                            RecordField(field);
+                            Visit(field.inital_value);
+                        }
                         foreach (var constant in type.constants) RecordConstant(constant);
                         foreach (var method in type.methods) Routine(method);
                     }
