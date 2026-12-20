@@ -97,6 +97,7 @@ namespace PascalABCCompiler.TreeConverter
         public bool for_intellisense = false;
         private bool collectIntellisenseConditions;
         private bool collectIntellisenseStatements;
+        private List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> intellisenseTypeReferences;
         private bool disableStandardUnits;
         private List<var_definition_node> compiledVariables = new List<var_definition_node>();
         internal List<Errors.Error> ErrorsList;
@@ -168,6 +169,7 @@ namespace PascalABCCompiler.TreeConverter
             this.for_intellisense = initializationData.forIntellisense;
             collectIntellisenseConditions = initializationData.CollectIntellisenseConditions;
             collectIntellisenseStatements = initializationData.CollectIntellisenseStatements;
+            intellisenseTypeReferences = initializationData.IntellisenseTypeReferences;
             disableStandardUnits = initializationData.DisableStandardUnits;
             useFileNameForAssert = initializationData.UseFileNameForAssert;
             
@@ -683,6 +685,7 @@ namespace PascalABCCompiler.TreeConverter
         public void Reset()
         {
             _system_unit = null;
+            intellisenseTypeReferences = null;
             SystemLibrary.SystemLibrary.system_unit = null;
             //SystemLibrary.SystemLibrary.Reset();
             SystemUnitAssigned = false;
@@ -1860,7 +1863,34 @@ namespace PascalABCCompiler.TreeConverter
             di = context.check_name_node_type(lastname.name, sil?.FirstOrDefault(), get_location(lastname), general_node_type.type_node);
             if (di == null)
                 return new undefined_type(lastname.name, loc);
-            return (type_node)di;
+            return RecordIntellisenseTypeReference(names, (type_node)di);
+        }
+
+        private type_node RecordIntellisenseTypeReference(SyntaxTree.named_type_reference reference, type_node type)
+        {
+            if (intellisenseTypeReferences != null && type != null && reference?.names.Count > 0)
+            {
+                var loc = get_location(reference.names[reference.names.Count - 1]);
+                if (loc != null) intellisenseTypeReferences.Add((loc, reference, type));
+            }
+            return type;
+        }
+
+        private void RecordIntellisenseTypeQualifier(SyntaxTree.addressed_value expression, type_node type)
+        {
+            if (intellisenseTypeReferences == null) return;
+            var names = new List<SyntaxTree.ident>();
+            while (expression is SyntaxTree.dot_node dot && dot.right is SyntaxTree.ident right)
+            {
+                names.Add(new SyntaxTree.ident(right.name, right.source_context));
+                expression = dot.left;
+            }
+            if (expression is SyntaxTree.ident_with_templateparams generic)
+                expression = generic.name;
+            if (!(expression is SyntaxTree.ident first)) return;
+            names.Add(new SyntaxTree.ident(first.name, first.source_context));
+            names.Reverse();
+            RecordIntellisenseTypeReference(new SyntaxTree.named_type_reference(names), type);
         }
 
         public void check_possible_generic_names(SyntaxTree.named_type_reference names, location loc)
@@ -6415,7 +6445,7 @@ namespace PascalABCCompiler.TreeConverter
                             case general_node_type.type_node:
                                 {
                                     type_node tn = (type_node)sn;
-                                    
+                                    RecordIntellisenseTypeQualifier(_dot_node.left, tn);
                                     check_for_type_allowed(tn, get_location(id_right));
                                     SyntaxTree.operator_name_ident oni_right = id_right as SyntaxTree.operator_name_ident;
                                     if (oni_right != null)
@@ -10036,6 +10066,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10087,6 +10118,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10631,6 +10663,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10664,6 +10697,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10756,6 +10790,7 @@ namespace PascalABCCompiler.TreeConverter
                     if (ret_node is type_node)
                     {
                         type_node tn = ret.visit((SyntaxTree.syntax_tree_node)iwt) as type_node;
+                        RecordIntellisenseTypeQualifier(iwt, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -19745,7 +19780,7 @@ namespace PascalABCCompiler.TreeConverter
                 foreach (type_definition td in _template_type_reference.params_list.params_list)
                     if (td is named_type_reference && (td as named_type_reference).names.Count > 0 && (td as named_type_reference).names[0].name == "")
                     {
-                        return_value(rez_type);
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                         return;
                     }
                 rez_type = get_generic_instance(sil?.FirstOrDefault(), _template_type_reference.params_list.params_list);
@@ -19758,7 +19793,7 @@ namespace PascalABCCompiler.TreeConverter
                             new type_instance_and_location(gitn, loc));
                     }
                 }
-                return_value(rez_type);
+                return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                 return;
             }
             _template_type_reference.name.names[last_num - 1].name = temp_name;
@@ -19788,12 +19823,12 @@ namespace PascalABCCompiler.TreeConverter
                         if (ttr.name.names.Count >= 1 && ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`') != -1)
                             ttr.name.names[ttr.name.names.Count - 1].name = ttr.name.names[ttr.name.names.Count - 1].name.Substring(0, ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`'));
 
-                        return_value(convert_strong(ttr));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(ttr)));
                         return;
                     }
                     else if (tclass.type_dec.type_def is named_type_reference)
                     {
-                        return_value(convert_strong(tclass.type_dec.type_def));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(tclass.type_dec.type_def)));
                         return;
                     }
                 }
@@ -19801,7 +19836,7 @@ namespace PascalABCCompiler.TreeConverter
             tparams = visit_type_list(_template_type_reference.params_list.params_list);
 
             type_node t = instance_any(tclass, tparams, get_location(_template_type_reference), _template_type_reference);
-            return_value(t);
+            return_value(RecordIntellisenseTypeReference(_template_type_reference.name, t));
         }
 
         public type_node instance_any(template_class tc, List<type_node> template_params, location loc, template_type_reference ttr=null)

@@ -389,7 +389,7 @@ namespace CodeCompletion
         }
 
         internal string FormatSemanticVariable(string name, type_node type, SymbolKind kind, int line, int column,
-            object constantValue = null)
+            object constantValue = null, ElementScope namespaceDeclaration = null)
         {
             var previousReturned = returned_scope;
             var previousScope = cur_scope;
@@ -399,8 +399,9 @@ namespace CodeCompletion
                 if (scope.IsDocumentationHidden) return null;
                 var resolved = ResolveSemanticHoverType(type, scope);
                 if (resolved == null) return null;
-                var declaration = scope as ElementScope;
-                var owner = kind == SymbolKind.Field || kind == SymbolKind.Constant ? declaration?.topScope : null;
+                var declaration = namespaceDeclaration ?? scope as ElementScope;
+                if (declaration?.IsDocumentationHidden == true) return null;
+                var owner = kind == SymbolKind.Field || kind == SymbolKind.Constant || namespaceDeclaration != null ? declaration?.topScope : null;
                 if (kind == SymbolKind.Field && owner == null) return null;
                 var display = new ElementScope(new SymInfo(name, kind, ""), resolved, constantValue, owner);
                 if (declaration != null)
@@ -412,6 +413,8 @@ namespace CodeCompletion
                         display.cnst_val = declaration.cnst_val;
                 }
                 display.MakeDescription();
+                if (namespaceDeclaration != null && !string.IsNullOrEmpty(namespaceDeclaration.documentation))
+                    return display.Description + "\n" + namespaceDeclaration.documentation;
                 return display.Description;
             }
             catch (Exception)
@@ -423,6 +426,88 @@ namespace CodeCompletion
                 returned_scope = previousReturned;
                 cur_scope = previousScope;
             }
+        }
+
+        internal string FormatSemanticNamespaceVariable(PascalABCCompiler.SemanticTree.ICommonNamespaceVariableNode variable,
+            int line, int column, bool declarationHere)
+        {
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                ElementScope declaration = declarationHere ? scope as ElementScope : null;
+                if (declaration == null)
+                {
+                    string unitName = variable.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unitScope = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    declaration = unitScope?.FindNameOnlyInType(variable.name) as ElementScope;
+                    if (declaration == null && scope.FindName(variable.name) is ElementScope unqualified &&
+                        string.Equals(unqualified.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase))
+                        declaration = unqualified;
+                }
+                if (declaration == null || declaration.IsDocumentationHidden ||
+                    !string.Equals(declaration.Name, variable.name, StringComparison.OrdinalIgnoreCase)) return null;
+                return FormatSemanticVariable(variable.name, variable.type as type_node, SymbolKind.Variable,
+                    line, column, namespaceDeclaration: declaration);
+            }
+            catch (Exception) { return null; }
+        }
+
+        private static string SemanticTypeDescription(TypeScope type)
+        {
+            if (type == null || type.IsDocumentationHidden) return null;
+            string description = type.GetDescription();
+            if (string.IsNullOrEmpty(description)) return null;
+            return string.IsNullOrEmpty(type.documentation) ? description : description + "\n" + type.documentation;
+        }
+
+        internal string FormatSemanticTypeReference(type_node type, named_type_reference reference, int line, int column)
+        {
+            if (type == null || type.is_generic_parameter) return null;
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var resolved = ResolveSemanticHoverType(type, scope);
+                if (resolved == null) return null;
+                SymScope written = scope;
+                for (int i = 0; i < reference.names.Count && written != null; i++)
+                {
+                    string name = reference.names[i].name;
+                    written = i == 0 ? written.FindName(name) : written.FindNameOnlyInType(name);
+                }
+                // Aliases are erased by the compiler. Preserve a matching lexical alias,
+                // but never describe an unrelated alias that merely has a similar name.
+                if (written is TypeSynonim alias && alias.GetLeafActType().IsTypeStrictEqual(resolved))
+                    return SemanticTypeDescription(alias);
+                string sourceName = SemanticHoverIndex.TypeName(reference.names.Last().name);
+                if (!string.Equals(sourceName, SemanticHoverIndex.TypeName(resolved.Name), StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(sourceName, SemanticHoverIndex.TypeName(type.name), StringComparison.OrdinalIgnoreCase) &&
+                    !(type is compiled_type_node compiled && string.Equals(sourceName,
+                        SemanticHoverIndex.TypeName(compiled.compiled_type.Name), StringComparison.OrdinalIgnoreCase))) return null;
+                return SemanticTypeDescription(resolved);
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticTypeDeclaration(string name, int line, int column)
+        {
+            try
+            {
+                var enclosing = FindScopeByLocation(line, column) ?? entry_scope;
+                var type = enclosing as TypeScope;
+                if (type == null || !string.Equals(SemanticHoverIndex.TypeName(type.Name), name, StringComparison.OrdinalIgnoreCase))
+                    type = enclosing.FindName(name) as TypeScope;
+                if (type?.loc == null || type.loc.begin_line_num != line || type.loc.begin_column_num != column) return null;
+                return SemanticTypeDescription(type);
+            }
+            catch (Exception) { return null; }
         }
 
         private TypeScope SemanticDisplayOwner(type_node owner, SymScope scope)
@@ -665,7 +750,7 @@ namespace CodeCompletion
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
                         snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
-                        semanticHoverValues.Values, semanticCompiler.CompiledVariables));
+                        semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticCompiler.CompiledTypeReferences));
                 }
             }
             finally

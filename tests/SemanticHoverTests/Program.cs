@@ -362,6 +362,61 @@ end.";
             Hover(clrModel, clrMethods, "ToInt32(s)", true, "static function Convert.ToInt32(value: string): integer;");
             Hover(clrModel, clrMethods, "ToInt32(r)", true, "static function Convert.ToInt32(value: real): integer;");
 
+            var globalTypes = @"type
+  Meter = integer;
+  Item = class end;
+  Box<T> = class end;
+var globalCount: integer := 5;
+var globalData := Arr(1, 2);
+procedure CheckGlobal;
+begin
+  var globalCount := 'local';
+  var local := globalCount;
+  globalData := Arr(3, 4);
+end;
+begin
+  var number: Meter := globalCount;
+  globalCount := 7;
+  var itemValue: Item;
+  var boxValue: Box<integer>;
+  var listValue: List<string>;
+  var objectValue: Object := new Item;
+  var cast := objectValue as Item;
+  var test := objectValue is Item;
+  var reflectionType := typeof(Item);
+  var maximum := System.Math.Max(globalCount, 2);
+  var minValue := System.Int32.MinValue;
+end.";
+            var globalModel = controller.CompileOpenDocument(file, globalTypes, false);
+            Hover(globalModel, globalTypes, "globalCount: integer", true, "globalCount: integer");
+            Hover(globalModel, globalTypes, "globalData := Arr(1", true, "globalData: array of integer");
+            Hover(globalModel, globalTypes, "globalData := Arr(3", true, "globalData: array of integer");
+            Hover(globalModel, globalTypes, "globalCount := 7", true, "globalCount: integer");
+            Hover(globalModel, globalTypes, "local := globalCount", true, "globalCount: string", 9);
+            Hover(globalModel, globalTypes, "Meter = integer", true, "type Meter = integer");
+            Hover(globalModel, globalTypes, "Item = class", true, "class Item");
+            Hover(globalModel, globalTypes, "Box<T> = class", true, "class Box<T>");
+            Hover(globalModel, globalTypes, "globalCount: integer", true, "integer", 13);
+            Hover(globalModel, globalTypes, "number: Meter", true, "type Meter = integer", 8);
+            Hover(globalModel, globalTypes, "itemValue: Item", true, "class Item", 11);
+            Hover(globalModel, globalTypes, "boxValue: Box<integer>", true, "class Box<integer>", 10);
+            Hover(globalModel, globalTypes, "listValue: List<string>", true, "class List<string>", 11);
+            Hover(globalModel, globalTypes, "Box<integer>", true, "integer", 4);
+            Hover(globalModel, globalTypes, "new Item", true, "constructor Item", 4);
+            Hover(globalModel, globalTypes, "as Item", true, "class Item", 3);
+            Hover(globalModel, globalTypes, "is Item", true, "class Item", 3);
+            Hover(globalModel, globalTypes, "typeof(Item)", true, "class Item", 7);
+            Hover(globalModel, globalTypes, "Math.Max", true, "class Math");
+            Hover(globalModel, globalTypes, "Int32.MinValue", true, "type integer");
+
+            var globalUnit = Path.Combine(dir, "GlobalHoverUnit.pas");
+            File.WriteAllText(globalUnit, "unit GlobalHoverUnit; interface type SharedType = class end; var shared: integer; implementation end.");
+            var importedGlobals = "uses GlobalHoverUnit; begin var a := shared; var b := GlobalHoverUnit.shared; var t: SharedType; end.";
+            var importedGlobalsModel = controller.CompileOpenDocument(file, importedGlobals, false);
+            Hover(importedGlobalsModel, importedGlobals, "a := shared", true, "shared: integer", 5);
+            Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
+            Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;

@@ -33,6 +33,12 @@ namespace CodeCompletion
             return null;
         }
 
+        internal static string TypeName(string name)
+        {
+            int generic = name?.IndexOfAny(new[] { '`', '<' }) ?? -1;
+            return generic >= 0 ? name.Substring(0, generic) : name;
+        }
+
         // Collect source ranges independently of the DOM's type inference, which may
         // skip conditions and other expressions that do not affect declaration types.
         internal sealed class SourceNodes : WalkingVisitorNew
@@ -40,6 +46,7 @@ namespace CodeCompletion
             internal readonly List<method_call> Calls = new List<method_call>();
             internal readonly List<dot_node> Members = new List<dot_node>();
             internal readonly List<new_expr> Constructors = new List<new_expr>();
+            internal readonly List<ident> TypeDeclarations = new List<ident>();
 
             internal SourceNodes(compilation_unit unit)
             {
@@ -48,6 +55,7 @@ namespace CodeCompletion
                     if (node is method_call call) Calls.Add(call);
                     if (node is dot_node member) Members.Add(member);
                     if (node is new_expr creation && !creation.new_array) Constructors.Add(creation);
+                    if (node is type_declaration declaration) TypeDeclarations.Add(declaration.type_name);
                 };
                 ProcessNode(unit);
             }
@@ -56,7 +64,8 @@ namespace CodeCompletion
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
             DomSyntaxTreeVisitor dom, SourceNodes source, IEnumerable<ident> parameters,
             Dictionary<ident, ident> references, IEnumerable<ident> values,
-            IEnumerable<var_definition_node> compiledVariables)
+            IEnumerable<var_definition_node> compiledVariables,
+            IEnumerable<(location Location, named_type_reference Reference, type_node Type)> compiledTypeReferences)
         {
             var lines = new List<int> { 0 };
             for (int i = 0; i < text.Length; i++)
@@ -231,6 +240,16 @@ namespace CodeCompletion
                 Save(declared, signature);
                 if (reference != null && TryNameToken(reference, name, out var token))
                     Save(token, signature);
+            }
+
+            void RecordNamespaceVariable(ICommonNamespaceVariableNode variable, ILocation reference = null)
+            {
+                if (variable == null) return;
+                if (Local(variable.Location))
+                    RecordValue(variable.name, variable.Location, reference, (line, column) =>
+                        dom.FormatSemanticNamespaceVariable(variable, line, column, true));
+                else if (TryNameToken(reference, variable.name, out var token))
+                    Save(token, dom.FormatSemanticNamespaceVariable(variable, reference.begin_line_num, reference.begin_column_num, false));
             }
 
             void RecordField(ICommonClassFieldNode field, ILocation reference = null)
@@ -408,6 +427,9 @@ namespace CodeCompletion
                     case ILocalBlockVariableReferenceNode blockReference:
                         RecordParameterAlias(blockReference.Variable, blockReference.Location);
                         break;
+                    case INamespaceVariableReferenceNode namespaceVariable:
+                        RecordNamespaceVariable(namespaceVariable.variable, namespaceVariable.Location);
+                        break;
                     case ICommonClassFieldReferenceNode commonField:
                         RecordField(commonField.field, commonField.Location);
                         Visit(commonField.obj);
@@ -541,7 +563,11 @@ namespace CodeCompletion
             {
                 if (!Local(ns.Location)) continue;
                 foreach (var constant in ns.constants) RecordConstant(constant);
-                foreach (var variable in ns.variables) Visit(variable.inital_value);
+                foreach (var variable in ns.variables)
+                {
+                    RecordNamespaceVariable(variable);
+                    Visit(variable.inital_value);
+                }
                 foreach (var f in ns.functions) Routine(f);
                 foreach (var type in ns.types)
                     if (Local(type.Location) && !type.is_generic_type_definition)
@@ -587,6 +613,50 @@ namespace CodeCompletion
                     string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0)
                     Save((start, name, false), entry.Signature);
             }
+            // Constructor signatures take precedence over a type reference at the same token.
+            var typeEntries = new Dictionary<int, (int End, string Signature)>();
+            void SaveType((int Start, string Name, bool Member) token, string signature)
+            {
+                if (string.IsNullOrEmpty(signature) || calls.ContainsKey(token.Start)) return;
+                if (typeEntries.TryGetValue(token.Start, out var previous) && previous.Signature != signature)
+                    signature = null;
+                typeEntries[token.Start] = (token.Start + token.Name.Length, signature);
+            }
+            foreach (var reference in compiledTypeReferences)
+            {
+                string name = TypeName(reference.Reference.names.LastOrDefault()?.name);
+                if (name?.IndexOf('.') < 0 && TryNameToken(reference.Location, name, out var token))
+                    SaveType(token, dom.FormatSemanticTypeReference(reference.Type, reference.Reference,
+                        reference.Location.begin_line_num, reference.Location.begin_column_num));
+            }
+
+            var typeDeclarations = new Dictionary<int, string>();
+            foreach (var declaration in source.TypeDeclarations)
+            {
+                var span = declaration?.source_context;
+                if (span == null) continue;
+                string name = TypeName(declaration.name);
+                int start = Offset(span.begin_position.line_num, span.begin_position.column_num);
+                if (start >= 0 && !string.IsNullOrEmpty(name) && start <= text.Length - name.Length &&
+                    string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) == 0)
+                    typeDeclarations[start] = name;
+            }
+            void RecordTypeDeclaration(string name, ILocation loc)
+            {
+                if (!Local(loc)) return;
+                name = TypeName(name);
+                int start = Offset(loc.begin_line_num, loc.begin_column_num);
+                if (typeDeclarations.TryGetValue(start, out var declared) &&
+                    string.Equals(name, declared, StringComparison.OrdinalIgnoreCase))
+                    SaveType((start, declared, false), dom.FormatSemanticTypeDeclaration(declared, loc.begin_line_num, loc.begin_column_num));
+            }
+            foreach (var ns in tree.namespaces)
+            {
+                if (!Local(ns.Location)) continue;
+                foreach (var type in ns.types) RecordTypeDeclaration(type.name, type.Location);
+                foreach (var alias in ns.type_synonims) RecordTypeDeclaration(alias.name, alias.Location);
+            }
+            foreach (var entry in typeEntries) calls.Add(entry.Key, entry.Value);
             return new SemanticHoverIndex(calls);
         }
     }

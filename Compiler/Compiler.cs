@@ -622,6 +622,7 @@ namespace PascalABCCompiler
         }
 
         public List<var_definition_node> CompiledVariables = new List<var_definition_node>();
+        public readonly List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> CompiledTypeReferences = new List<(location, SyntaxTree.named_type_reference, type_node)>();
 
         private uint linesCompiled;
         public uint LinesCompiled
@@ -4189,6 +4190,7 @@ namespace PascalABCCompiler
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
                         CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
                         CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };
 
@@ -4293,6 +4295,7 @@ namespace PascalABCCompiler
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
                         CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
                         CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };
 
@@ -5296,6 +5299,7 @@ namespace PascalABCCompiler
             project = null;
             StandardModules.Clear();
             CompiledVariables.Clear();
+            CompiledTypeReferences.Clear();
             if (assemblyResolveScope != null)
                 assemblyResolveScope.Dispose();
             assemblyResolveScope = null;
