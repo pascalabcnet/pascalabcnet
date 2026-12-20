@@ -1,5 +1,4 @@
-﻿//!Указан недопустимый пользовательский атрибут: 'Для строки фиксированной длины требуется SizeConst.'
-uses System.Runtime.InteropServices;
+﻿uses System.Runtime.InteropServices;
 
 type
   t1 = class
