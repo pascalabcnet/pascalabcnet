@@ -96,6 +96,7 @@ namespace PascalABCCompiler.TreeConverter
 		public bool debugging=false;
         public bool for_intellisense = false;
         private bool collectIntellisenseConditions;
+        private bool collectIntellisenseStatements;
         private bool disableStandardUnits;
         private List<var_definition_node> compiledVariables = new List<var_definition_node>();
         internal List<Errors.Error> ErrorsList;
@@ -166,6 +167,7 @@ namespace PascalABCCompiler.TreeConverter
             this.debugging = initializationData.debugging;
             this.for_intellisense = initializationData.forIntellisense;
             collectIntellisenseConditions = initializationData.CollectIntellisenseConditions;
+            collectIntellisenseStatements = initializationData.CollectIntellisenseStatements;
             disableStandardUnits = initializationData.DisableStandardUnits;
             useFileNameForAssert = initializationData.UseFileNameForAssert;
             
@@ -18785,7 +18787,7 @@ namespace PascalABCCompiler.TreeConverter
                 statement syntax_statement = _statement_list.subnodes[i];
                 try
                 {
-                    if (for_intellisense)
+                    if (for_intellisense && !collectIntellisenseStatements)
                     {
                         if (syntax_statement is assign && !(context.converted_func_stack.FirstOrDefault() != null && context.converted_func_stack.Peek().return_value_type is undefined_type) 
                             || syntax_statement is procedure_call || syntax_statement is raise_statement)

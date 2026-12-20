@@ -628,6 +628,7 @@ namespace CodeCompletion
             co.SaveDocumentation = false;
             var snapshot = converter.HoverSnapshot;
             co.CollectIntellisenseConditions = snapshot != null && ConversionSucceeded;
+            co.CollectIntellisenseStatements = co.CollectIntellisenseConditions;
             var sourceNodes = snapshot == null ? null : new SemanticHoverIndex.SourceNodes(cu);
             var provider = CodeCompletionController.comp?.SourceFilesProvider;
             #if !PABCNET_MODERN

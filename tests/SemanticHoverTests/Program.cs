@@ -68,7 +68,7 @@ end.";
             Hover(first, text, "M(\n", true, "C.M(x: integer)");
             Hover(first, text, "Pick(\n", true, "Pick(s: string)");
             Hover(first, text, "Pick(12", false, null, 4);
-            Hover(first, text, "M('omitted'", false, "M(");
+            Hover(first, text, "M('omitted'", true, "C.M(s: string)");
             Hover(first, changed, "Pick(1234", false);
             var delayedIndex = first.HoverSnapshot.Index;
             var late = new SemanticHoverSnapshot(file, text);
@@ -290,6 +290,48 @@ end.";
             var invalidCondition = statements.Replace("Pick(301) < 0", "UnknownCondition");
             var invalidConditionModel = controller.CompileOpenDocument(file, invalidCondition, false);
             Hover(invalidConditionModel, invalidCondition, "Pick(302", false);
+
+            var ordinaryStatements = @"type Holder = class
+  procedure Reset; begin end;
+end;
+function Pick(x: integer): integer := x;
+function Pick(s: string): integer := 0;
+function GetNumber: integer := 42;
+procedure Show(x: integer); begin end;
+procedure Show(s: string); begin end;
+procedure Ping; begin end;
+function Failure(x: integer): Exception := new Exception;
+begin
+  var v := 0;
+  v := Pick(11);
+  v := Pick('abc');
+  v := GetNumber;
+  Show(v);
+  Show('abc');
+  Ping;
+  var h := new Holder;
+  h.Reset;
+  var items := new List<integer>;
+  items.Add(33);
+  try
+    raise Failure(44);
+  except
+    Ping;
+  end;
+end.";
+            var ordinaryModel = controller.CompileOpenDocument(file, ordinaryStatements, false);
+            Hover(ordinaryModel, ordinaryStatements, "Pick(11", true, "function Pick(x: integer): integer;");
+            Hover(ordinaryModel, ordinaryStatements, "Pick('abc'", true, "function Pick(s: string): integer;");
+            Hover(ordinaryModel, ordinaryStatements, "GetNumber;", true, "function GetNumber: integer;");
+            Hover(ordinaryModel, ordinaryStatements, "Show(v)", true, "procedure Show(x: integer);");
+            Hover(ordinaryModel, ordinaryStatements, "Show('abc'", true, "procedure Show(s: string);");
+            Hover(ordinaryModel, ordinaryStatements, "  Ping;", true, "procedure Ping;", 2);
+            Hover(ordinaryModel, ordinaryStatements, "h.Reset", true, "procedure Holder.Reset;", 2);
+            Hover(ordinaryModel, ordinaryStatements, "Add(33", true, "procedure List<integer>.Add(item: integer);");
+            Hover(ordinaryModel, ordinaryStatements, "Failure(44", true, "function Failure(x: integer): Exception;");
+            var invalidAssignment = ordinaryStatements.Replace("v := Pick(11)", "v := UnknownValue");
+            Hover(controller.CompileOpenDocument(file, invalidAssignment, false), invalidAssignment,
+                "Show(v)", false);
 
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;

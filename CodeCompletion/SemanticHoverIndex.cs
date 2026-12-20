@@ -209,6 +209,18 @@ namespace CodeCompletion
                 return true;
             }
 
+            // Closure conversion may represent a lambda parameter in its body as
+            // a local alias with the source position of the original parameter.
+            void RecordParameterAlias(IVAriableDefinitionNode variable, ILocation reference)
+            {
+                if (!(variable is ILocated located) || !TryNameToken(located.Location, variable.name, out var declaration) ||
+                    !parameterDeclarations.TryGetValue(declaration.Start, out var name) ||
+                    !string.Equals(name, variable.name, StringComparison.OrdinalIgnoreCase) ||
+                    !calls.TryGetValue(declaration.Start, out var entry) || string.IsNullOrEmpty(entry.Signature) ||
+                    !TryNameToken(reference, name, out var token)) return;
+                Save(token, entry.Signature);
+            }
+
             void RecordValue(string name, ILocation declaration, ILocation reference,
                 Func<int, int, string> format)
             {
@@ -331,7 +343,7 @@ namespace CodeCompletion
                 {
                     bool isExtension = original.is_extension_method;
                     if (!tokens.TryGetValue(range, out var genericToken) &&
-                        (!isExtension || !implicitCalls.TryGetValue(range, out genericToken))) return;
+                        !TryNameToken(loc, original.name, out genericToken)) return;
                     // The non-extension case covers ordinary unqualified functions.
                     if (genericToken.Member != isExtension ||
                         !string.Equals(original.name, genericToken.Name, StringComparison.OrdinalIgnoreCase)) return;
@@ -342,9 +354,9 @@ namespace CodeCompletion
                     return;
                 }
 
-                if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function ||
-                    !Local(fn.Location) || !tokens.TryGetValue(range, out var token) ||
-                    !string.Equals(fn.name, token.Name, StringComparison.OrdinalIgnoreCase)) return;
+                if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function || !Local(fn.Location)) return;
+                if (!tokens.TryGetValue(range, out var token) && !TryNameToken(loc, fn.name, out token)) return;
+                if (!string.Equals(fn.name, token.Name, StringComparison.OrdinalIgnoreCase)) return;
                 if (token.Member)
                 {
                     if (!(call is ICommonMethodCallNode method) || method.method.is_constructor ||
@@ -376,6 +388,12 @@ namespace CodeCompletion
                         break;
                     case ICommonParameterReferenceNode parameter:
                         RecordParameter(parameter.parameter, parameter.Location);
+                        break;
+                    case ILocalVariableReferenceNode localReference:
+                        RecordParameterAlias(localReference.variable, localReference.Location);
+                        break;
+                    case ILocalBlockVariableReferenceNode blockReference:
+                        RecordParameterAlias(blockReference.Variable, blockReference.Location);
                         break;
                     case ICommonClassFieldReferenceNode commonField:
                         RecordField(commonField.field, commonField.Location);
