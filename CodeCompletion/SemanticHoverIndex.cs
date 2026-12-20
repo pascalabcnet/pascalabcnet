@@ -34,8 +34,8 @@ namespace CodeCompletion
         }
 
         internal static SemanticHoverIndex Build(IProgramNode tree, string file, string text,
-            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> lambdaParameters,
-            Dictionary<ident, ident> references, IEnumerable<ident> localVariables,
+            DomSyntaxTreeVisitor dom, IEnumerable<method_call> syntax, IEnumerable<dot_node> memberAccesses, IEnumerable<ident> parameters,
+            Dictionary<ident, ident> references, IEnumerable<ident> values,
             IEnumerable<var_definition_node> compiledVariables)
         {
             var lines = new List<int> { 0 };
@@ -113,8 +113,8 @@ namespace CodeCompletion
                 }
                 return declarations;
             }
-            var lambdaDeclarations = DeclarationTokens(lambdaParameters);
-            var variableDeclarations = DeclarationTokens(localVariables);
+            var parameterDeclarations = DeclarationTokens(parameters);
+            var valueDeclarations = DeclarationTokens(values);
 
             var calls = new Dictionary<int, (int End, string Signature)>();
             void Save((int Start, string Name, bool Member) token, string signature)
@@ -124,12 +124,12 @@ namespace CodeCompletion
                     signature = null;
                 calls[token.Start] = (token.Start + token.Name.Length, signature);
             }
-            void RecordLambdaParameter(ICommonParameterNode parameter, ILocation location)
+            void RecordParameter(ICommonParameterNode parameter, ILocation location)
             {
                 if (parameter == null || string.IsNullOrEmpty(parameter.name) ||
                     !Local(parameter.Location) || !Local(location)) return;
                 int declarationStart = Offset(parameter.Location.begin_line_num, parameter.Location.begin_column_num);
-                if (!lambdaDeclarations.TryGetValue(declarationStart, out var name)) return;
+                if (!parameterDeclarations.TryGetValue(declarationStart, out var name)) return;
                 // Closure conversion inserts an alias named x for the physical
                 // parameter <>x, preserving the original identifier's location.
                 var parameterName = parameter.name;
@@ -147,6 +147,55 @@ namespace CodeCompletion
                 var signature = dom.FormatSemanticVariable(name, type, SymbolKind.Parameter,
                     parameter.Location.begin_line_num, parameter.Location.begin_column_num);
                 Save((start, name, false), signature);
+            }
+
+            bool TryNameToken(ILocation loc, string name, out (int Start, string Name, bool Member) token)
+            {
+                token = default;
+                if (!Local(loc) || string.IsNullOrEmpty(name)) return false;
+                int start = Offset(loc.begin_line_num, loc.begin_column_num);
+                int end = Offset(loc.end_line_num, loc.end_column_num);
+                if (implicitCalls.TryGetValue((start, end), out token) &&
+                    string.Equals(token.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
+                if (start < 0 || end >= text.Length || end - start + 1 != name.Length ||
+                    string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) != 0)
+                    return false;
+                token = (start, name, false);
+                return true;
+            }
+
+            void RecordValue(string name, ILocation declaration, ILocation reference,
+                Func<int, int, string> format)
+            {
+                if (!TryNameToken(declaration, name, out var declared) ||
+                    !valueDeclarations.TryGetValue(declared.Start, out var sourceName) ||
+                    !string.Equals(sourceName, name, StringComparison.OrdinalIgnoreCase)) return;
+                var signature = format(declaration.begin_line_num, declaration.begin_column_num);
+                Save(declared, signature);
+                if (reference != null && TryNameToken(reference, name, out var token))
+                    Save(token, signature);
+            }
+
+            void RecordField(ICommonClassFieldNode field, ILocation reference = null)
+            {
+                if (field == null || field.common_comprehensive_type == null ||
+                    field.common_comprehensive_type.is_generic_type_definition ||
+                    field.common_comprehensive_type.is_generic_type_instance) return;
+                RecordValue(field.name, field.Location, reference, (line, column) =>
+                    dom.FormatSemanticVariable(field.name, field.type as type_node, SymbolKind.Field, line, column));
+            }
+
+            void RecordConstant(IConstantDefinitionNode constant, ILocation reference = null)
+            {
+                if (!(constant is ILocated located)) return;
+                RecordValue(constant.name, located.Location, reference, (line, column) =>
+                    dom.FormatSemanticConstant(constant, line, column));
+            }
+
+            void RecordCompiledField(ICompiledClassFieldNode field, ILocation reference)
+            {
+                if (field != null && TryNameToken(reference, field.name, out var token))
+                    Save(token, dom.FormatSemanticCompiledField(field.compiled_field));
             }
 
             void Record(IFunctionCallNode call)
@@ -235,7 +284,30 @@ namespace CodeCompletion
                         foreach (var statement in block.statements) Visit(statement);
                         break;
                     case ICommonParameterReferenceNode parameter:
-                        RecordLambdaParameter(parameter.parameter, parameter.Location);
+                        RecordParameter(parameter.parameter, parameter.Location);
+                        break;
+                    case ICommonClassFieldReferenceNode commonField:
+                        RecordField(commonField.field, commonField.Location);
+                        Visit(commonField.obj);
+                        break;
+                    case IStaticCommonClassFieldReferenceNode staticCommonField:
+                        RecordField(staticCommonField.static_field, staticCommonField.Location);
+                        break;
+                    case ICompiledFieldReferenceNode compiledField:
+                        RecordCompiledField(compiledField.field, compiledField.Location);
+                        Visit(compiledField.obj);
+                        break;
+                    case IStaticCompiledFieldReferenceNode staticCompiledField:
+                        RecordCompiledField(staticCompiledField.static_field, staticCompiledField.Location);
+                        break;
+                    case ICompiledStaticFieldReferenceNodeAsConstant fieldConstant:
+                        Visit(fieldConstant.FieldReference);
+                        break;
+                    case INamespaceConstantReference namespaceConstant:
+                        RecordConstant(namespaceConstant.Constant, namespaceConstant.Location);
+                        break;
+                    case IFunctionConstantReference functionConstant:
+                        RecordConstant(functionConstant.Constant, functionConstant.Location);
                         break;
                     case IFunctionCallNode call:
                         Record(call);
@@ -256,7 +328,8 @@ namespace CodeCompletion
                 if (f.is_generic_function || (f.Location != null && !Local(f.Location))) return;
                 foreach (var parameter in f.parameters)
                     if (parameter is ICommonParameterNode commonParameter)
-                        RecordLambdaParameter(commonParameter, commonParameter.Location);
+                        RecordParameter(commonParameter, commonParameter.Location);
+                foreach (var constant in f.constants) RecordConstant(constant);
                 Visit(f.function_code);
                 foreach (var nested in f.functions_nodes) Routine(nested);
             }
@@ -264,10 +337,15 @@ namespace CodeCompletion
             foreach (var ns in tree.namespaces)
             {
                 if (!Local(ns.Location)) continue;
+                foreach (var constant in ns.constants) RecordConstant(constant);
                 foreach (var f in ns.functions) Routine(f);
                 foreach (var type in ns.types)
                     if (Local(type.Location) && !type.is_generic_type_definition)
+                    {
+                        foreach (var field in type.fields) RecordField(field);
+                        foreach (var constant in type.constants) RecordConstant(constant);
                         foreach (var method in type.methods) Routine(method);
+                    }
             }
             foreach (var variable in compiledVariables)
             {
@@ -276,7 +354,7 @@ namespace CodeCompletion
                 var loc = located.Location;
                 int start = Offset(loc.begin_line_num, loc.begin_column_num);
                 int end = Offset(loc.end_line_num, loc.end_column_num);
-                if (!variableDeclarations.TryGetValue(start, out var name) || end - start + 1 != name.Length ||
+                if (!valueDeclarations.TryGetValue(start, out var name) || end - start + 1 != name.Length ||
                     !string.Equals(name, variable.name, StringComparison.OrdinalIgnoreCase)) continue;
                 Save((start, name, false), dom.FormatSemanticVariable(name, variable.type, SymbolKind.Variable,
                     loc.begin_line_num, loc.begin_column_num));
@@ -291,8 +369,8 @@ namespace CodeCompletion
                 var reference = binding.Key.source_context;
                 if (declaration == null || reference == null) continue;
                 int declarationStart = Offset(declaration.begin_position.line_num, declaration.begin_position.column_num);
-                if ((!lambdaDeclarations.TryGetValue(declarationStart, out var name) &&
-                    !variableDeclarations.TryGetValue(declarationStart, out name)) ||
+                if ((!parameterDeclarations.TryGetValue(declarationStart, out var name) &&
+                    !valueDeclarations.TryGetValue(declarationStart, out name)) ||
                     !calls.TryGetValue(declarationStart, out var entry) || string.IsNullOrEmpty(entry.Signature))
                     continue;
                 int start = Offset(reference.begin_position.line_num, reference.begin_position.column_num);

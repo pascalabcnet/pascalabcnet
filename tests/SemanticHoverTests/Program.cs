@@ -157,6 +157,34 @@ end.";
             Hover(localModel, locals, "data := 12", true, "var data: integer");
             Hover(localModel, locals, "inner := data", true, "var data: integer", 9);
             Hover(localModel, locals, "again := data", true, "var data: array of string", 9);
+            var members = @"const Limit = 2 + 3;
+type Box = class
+  Value: integer;
+end;
+function Calculate(var x: integer; y: integer := 2): integer;
+const Bonus = 4;
+begin
+  Result := x + y + Bonus;
+end;
+begin
+  var b := new Box;
+  var n := b.Value + Limit;
+  var result := Calculate(n);
+  var d := System.DateTime.MinValue;
+end.";
+            var memberModel = controller.CompileOpenDocument(file, members, false);
+            Hover(memberModel, members, "Value: integer", true, "var Box.Value: integer");
+            Hover(memberModel, members, "b.Value", true, "var Box.Value: integer", 2);
+            Hover(memberModel, members, "Limit = ", true, "const Limit: integer = 5");
+            Hover(memberModel, members, "+ Limit", true, "const Limit: integer = 5", 2);
+            Hover(memberModel, members, "Bonus = ", true, "const Bonus: integer = 4");
+            Hover(memberModel, members, "+ Bonus", true, "const Bonus: integer = 4", 2);
+            Hover(memberModel, members, "x: integer", true, "var parameter x: integer");
+            Hover(memberModel, members, "x + y", true, "var parameter x: integer");
+            Hover(memberModel, members, "y: integer", true, "parameter y: integer:=2");
+            Hover(memberModel, members, "y + Bonus", true, "parameter y: integer:=2");
+            Hover(memberModel, members, "MinValue", true, "static DateTime.MinValue: DateTime");
+
             var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
   value: T;
 end;

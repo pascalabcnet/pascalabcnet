@@ -42,8 +42,8 @@ namespace CodeCompletion
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
         private readonly HashSet<dot_node> semanticHoverMemberAccesses = new HashSet<dot_node>();
-        private readonly Dictionary<ident, ident> semanticHoverLambdaParameters = new Dictionary<ident, ident>();
-        private readonly Dictionary<ident, ident> semanticHoverLocalVariables = new Dictionary<ident, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverParameters = new Dictionary<ident, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverValues = new Dictionary<ident, ident>();
         private readonly Dictionary<ElementScope, ident> semanticHoverBindingScopes = new Dictionary<ElementScope, ident>();
         private readonly Dictionary<ident, ident> semanticHoverReferences = new Dictionary<ident, ident>();
         private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
@@ -114,8 +114,8 @@ namespace CodeCompletion
         {
             method_call_cache.Clear();
             semanticHoverMemberAccesses.Clear();
-            semanticHoverLambdaParameters.Clear();
-            semanticHoverLocalVariables.Clear();
+            semanticHoverParameters.Clear();
+            semanticHoverValues.Clear();
             semanticHoverBindingScopes.Clear();
             semanticHoverReferences.Clear();
             nonTypeReferences.Clear();
@@ -390,7 +390,8 @@ namespace CodeCompletion
             return result is UnknownScope || result is TemplateParameterScope ? null : result;
         }
 
-        internal string FormatSemanticVariable(string name, type_node type, SymbolKind kind, int line, int column)
+        internal string FormatSemanticVariable(string name, type_node type, SymbolKind kind, int line, int column,
+            object constantValue = null)
         {
             var previousReturned = returned_scope;
             var previousScope = cur_scope;
@@ -400,7 +401,20 @@ namespace CodeCompletion
                 if (scope.IsDocumentationHidden) return null;
                 var resolved = ResolveSemanticHoverType(type, scope);
                 if (resolved == null) return null;
-                return new ElementScope(new SymInfo(name, kind, ""), resolved, null).Description;
+                var declaration = scope as ElementScope;
+                var owner = kind == SymbolKind.Field || kind == SymbolKind.Constant ? declaration?.topScope : null;
+                if (kind == SymbolKind.Field && owner == null) return null;
+                var display = new ElementScope(new SymInfo(name, kind, ""), resolved, constantValue, owner);
+                if (declaration != null)
+                {
+                    display.is_static = declaration.is_static;
+                    display.is_readonly = declaration.is_readonly;
+                    display.param_kind = declaration.param_kind;
+                    if (kind == SymbolKind.Parameter)
+                        display.cnst_val = declaration.cnst_val;
+                }
+                display.MakeDescription();
+                return display.Description;
             }
             catch (Exception)
             {
@@ -470,6 +484,41 @@ namespace CodeCompletion
             }
         }
 
+        internal string FormatSemanticCompiledField(FieldInfo field)
+        {
+            if (field == null || field.DeclaringType == null || field.DeclaringType.ContainsGenericParameters)
+                return null;
+            try
+            {
+                if (!(GetIntellisenseTypeByType(field.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledFieldScope(new SymInfo(field.Name,
+                    field.IsLiteral ? SymbolKind.Constant : SymbolKind.Field, ""), field, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(field));
+                return display.Description;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal string FormatSemanticConstant(PascalABCCompiler.SemanticTree.IConstantDefinitionNode constant, int line, int column)
+        {
+            try
+            {
+                var value = constant.constant_value?.value;
+                if (value is string text) value = currentUnitLanguage.LanguageIntellisenseSupport.GetStringForString(text);
+                else if (value is char ch) value = currentUnitLanguage.LanguageIntellisenseSupport.GetStringForChar(ch);
+                else if (value is IFormattable number) value = number.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+                else if (!(value is bool)) return null;
+                return FormatSemanticVariable(constant.name, constant.type as type_node, SymbolKind.Constant, line, column, value);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         internal string FormatSemanticCompiledProperty(System.Reflection.MethodInfo getter, string name)
         {
             if (getter == null || !getter.IsSpecialName || getter.DeclaringType == null ||
@@ -536,8 +585,8 @@ namespace CodeCompletion
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
                     snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverLambdaParameters.Values, semanticHoverReferences,
-                        semanticHoverLocalVariables.Values, semanticCompiler.CompiledVariables));
+                        snapshot.FileName, snapshot.Text, this, method_call_cache.Keys, semanticHoverMemberAccesses, semanticHoverParameters.Values, semanticHoverReferences,
+                        semanticHoverValues.Values, semanticCompiler.CompiledVariables));
                 }
             }
             finally
@@ -677,6 +726,8 @@ namespace CodeCompletion
 
         public override void visit(assign _assign)
         {
+            RecordStatementBindings(_assign.to);
+            RecordStatementBindings(_assign.from);
             visit_is_patterns(_assign.from);
             if (pending_is_pattern_vars.Count > 0)
             {
@@ -912,6 +963,42 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
+        private void RecordSemanticDeclaration(ident identifier, ElementScope element, Dictionary<ident, ident> declarations)
+        {
+            if (converter.HoverSnapshot == null || identifier?.source_context == null) return;
+            if (!declarations.TryGetValue(identifier, out var source))
+                declarations[identifier] = source = new ident(identifier.name, identifier.source_context);
+            semanticHoverBindingScopes[element] = source;
+        }
+
+        // The IntelliSense compiler and the DOM omit many ordinary statements.
+        // Collect only lexical references to declarations we already know.
+        private sealed class SemanticHoverIdentifiers : PascalABCCompiler.TreeConverter.FindMainIdentsVisitor
+        {
+            public override void visit(named_type_reference node) { }
+            public override void visit(template_type_reference node) { }
+            public override void visit(function_lambda_definition node) { }
+            public override void visit(ident_with_templateparams node) => ProcessNode(node.name);
+        }
+
+        private void RecordStatementBindings(expression expression)
+        {
+            if (converter.HoverSnapshot == null || expression == null || cur_scope == null ||
+                semanticHoverBindingScopes.Count == 0) return;
+            try
+            {
+                var identifiers = new SemanticHoverIdentifiers();
+                identifiers.ProcessNode(expression);
+                foreach (var identifier in identifiers.vars)
+                    if (!string.IsNullOrEmpty(identifier.name) && cur_scope.FindName(identifier.name) is ElementScope element)
+                        RecordSemanticBinding(identifier, element);
+            }
+            catch (Exception)
+            {
+                // An unavailable lexical binding must not affect regular analysis.
+            }
+        }
+
         private void RecordSemanticBinding(ident reference, ElementScope element)
         {
             if (converter.HoverSnapshot == null || !semanticHoverBindingScopes.TryGetValue(element, out var declaration))
@@ -1142,12 +1229,8 @@ namespace CodeCompletion
                         es.loc = get_location(s);
                         cur_scope.AddName(s.name, es);
                         es.declaringUnit = cur_scope;
-                        if (converter.HoverSnapshot != null && si.kind == SymbolKind.Variable)
-                        {
-                            if (!semanticHoverLocalVariables.TryGetValue(s, out var sourceVariable))
-                                semanticHoverLocalVariables[s] = sourceVariable = new ident(s.name, s.source_context);
-                            semanticHoverBindingScopes[es] = sourceVariable;
-                        }
+                        if (si.kind == SymbolKind.Variable || si.kind == SymbolKind.Field)
+                            RecordSemanticDeclaration(s, es, semanticHoverValues);
                     }
             }
             catch (Exception e)
@@ -2417,6 +2500,7 @@ namespace CodeCompletion
                                 si.cnst_val = "nil";
                         }
                         ps.AddName(id.name, si);
+                        RecordSemanticDeclaration(id, si, semanticHoverParameters);
                         si.param_kind = pars.param_kind;
                         si.MakeDescription();
                         if (si.cnst_val == null && predef_params != null && i < predef_params.Length)
@@ -2703,6 +2787,7 @@ namespace CodeCompletion
                 es.is_static = true;
                 cur_scope.AddName(_simple_const_definition.const_name.name, es);
                 es.loc = get_location(_simple_const_definition.const_name);
+                RecordSemanticDeclaration(_simple_const_definition.const_name, es, semanticHoverValues);
                 es.declaringUnit = entry_scope;
                 if (add_doc_from_text && this.converter.controller.docs != null && this.converter.controller.docs.ContainsKey(_simple_const_definition))
                     es.AddDocumentation(this.converter.controller.docs[_simple_const_definition]);
@@ -2775,6 +2860,7 @@ namespace CodeCompletion
             ElementScope es = new ElementScope(new SymInfo(_typed_const_definition.const_name.name, SymbolKind.Constant, _typed_const_definition.const_name.name), cnst_type, cnst_val.prim_val != null?cnst_val.prim_val: get_constant_as_string(_typed_const_definition.const_value), cur_scope);
             cur_scope.AddName(_typed_const_definition.const_name.name, es);
             es.loc = get_location(_typed_const_definition);
+            RecordSemanticDeclaration(_typed_const_definition.const_name, es, semanticHoverValues);
             es.is_static = true;
             es.declaringUnit = entry_scope;
             if (add_doc_from_text && this.converter.controller.docs != null && this.converter.controller.docs.ContainsKey(_typed_const_definition))
@@ -4100,6 +4186,7 @@ namespace CodeCompletion
 						else if (returned_scope is ElementScope)
 						{
                             ElementScope es = returned_scope as ElementScope;
+                            RecordSemanticBinding((ident)_dot_node.right, es);
 							this.cnst_val.prim_val = es.cnst_val;
 							returned_scope = es.sc;
                             if (es.IsIndexedProperty)
@@ -5243,6 +5330,7 @@ namespace CodeCompletion
 
         public override void visit(procedure_call _procedure_call)
         {
+            RecordStatementBindings(_procedure_call.func_name);
             //throw new Exception("The method or operation is not implemented.");
             if (has_lambdas(_procedure_call.func_name))
             {
@@ -5401,6 +5489,7 @@ namespace CodeCompletion
                             ElementScope si = new ElementScope(new SymInfo(id.name, SymbolKind.Parameter, id.name), returned_scope, ps);
                             si.loc = get_location(id);
                             ps.AddName(id.name, si);
+                            RecordSemanticDeclaration(id, si, semanticHoverParameters);
                             if (pars.inital_value != null)
                             {
                                 if (pars.inital_value is default_operator defaultValue)
@@ -6285,9 +6374,9 @@ namespace CodeCompletion
                         : _function_lambda_definition.ident_list.idents[i];
                     ident id = parameterSyntax as ident ?? new ident("$unpacked" + i, parameterSyntax.source_context);
                     if (converter.HoverSnapshot != null && parameterSyntax is ident &&
-                        !semanticHoverLambdaParameters.ContainsKey(id))
+                        !semanticHoverParameters.ContainsKey(id))
                         // Closure conversion can subsequently rename this syntax node.
-                        semanticHoverLambdaParameters[id] = new ident(id.name, id.source_context);
+                        semanticHoverParameters[id] = new ident(id.name, id.source_context);
                     TypeScope param_type = new UnknownScope(new SymInfo("T", SymbolKind.Type, "T"));
                     if (awaitedProcType != null)
                     {
@@ -6326,7 +6415,7 @@ namespace CodeCompletion
                     ps.AddName(id.name, es);
                     ps.AddParameter(es);
                     es.loc = get_location(id);
-                    if (semanticHoverLambdaParameters.TryGetValue(id, out var sourceParameter))
+                    if (semanticHoverParameters.TryGetValue(id, out var sourceParameter))
                         semanticHoverBindingScopes[es] = sourceParameter;
                     if (parameterSyntax is unpacked_list_of_ident_or_list unpacked)
                     {
