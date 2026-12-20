@@ -1,8 +1,9 @@
 # Legacy TestRunner diagnostic headers
 
-The full legacy runner and the focused unit test include the same
-`ExpectedDiagnosticHeader.inc`. The helper reads only the first physical line
-after the language's `!` diagnostic marker, independent of OS line endings.
+The full legacy runner, the cross-target runner and the focused unit test share
+the `TestRunnerUtils` unit (`TestRunnerUtils.pas`). Its helpers read only the
+first physical line after the language's `!` diagnostic marker, independent of
+OS line endings, and classify error tests from the `TestSuite/errors` layout.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/LegacyTestRunnerTests/Test-LegacyDiagnosticHeaders.ps1

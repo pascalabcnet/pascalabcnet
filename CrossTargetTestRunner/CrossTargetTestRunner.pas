@@ -8,6 +8,7 @@
 {$reference CodeCompletion.dll}
 
 uses PascalABCCompiler, System.IO, System.Diagnostics;
+uses TestRunnerUtils in '..\tests\LegacyTestRunnerTests\TestRunnerUtils.pas';
 
 type
   LanguageTestsInfo = auto class
@@ -89,12 +90,6 @@ begin
   end;
 end;
 
-function IsUnix: boolean;
-begin
-  Result := (System.Environment.OSVersion.Platform = System.PlatformID.Unix) or
-            (System.Environment.OSVersion.Platform = System.PlatformID.MacOSX);
-end;
-
 function GetCurrentLanguageInfo(dir: string): LanguageTestsInfo;
 begin
   var configDict := &File.ReadLines(Path.Combine(dir, 'testsettings.config'))
@@ -110,43 +105,10 @@ begin
                                   languageInformation.CommentSymbol);
 end;
 
-function GetFilesByExtensions(path: string; extensions: array of string): array of string;
-begin
-  if not Directory.Exists(path) then
-  begin
-    Result := new string[0];
-    exit;
-  end;
-
-  Result := extensions.SelectMany(ext -> Directory.GetFiles(path, $'*{ext}'))
-                      .OrderBy(fileName -> fileName)
-                      .ToArray();
-end;
-
 function MatchesFilter(fileName: string): boolean;
 begin
   Result := (TestFilter = '') or
             Path.GetFileName(fileName).ToLower().Contains(TestFilter.ToLower());
-end;
-
-function FirstLine(content: string): string;
-begin
-  var lines := content.Split([#13, #10], System.StringSplitOptions.RemoveEmptyEntries);
-  Result := lines.Length = 0 ? '' : lines[0];
-end;
-
-function ShouldSkip(content: string): boolean;
-begin
-  var first := FirstLine(content);
-  Result := first.StartsWith(CurrentLanguageInfo.commentSymbol + 'exclude') or
-            (IsUnix and first.StartsWith(CurrentLanguageInfo.commentSymbol + 'winonly'));
-end;
-
-function ExpectedMessage(content: string): string;
-begin
-  var first := FirstLine(content);
-  var prefix := CurrentLanguageInfo.commentSymbol + '!';
-  Result := first.StartsWith(prefix) ? first.Substring(prefix.Length).Trim() : '';
 end;
 
 procedure RecordFailure(phase, fileName, message: string);
@@ -329,7 +291,7 @@ begin
 
     if validateWarning then
     begin
-      var expectedWarning := ExpectedMessage(content);
+      var expectedWarning := ExpectedDiagnosticMessage(content, CurrentLanguageInfo.commentSymbol);
       if expectedWarning <> '' then
       begin
         if comp.Warnings.Count = 0 then
@@ -601,7 +563,7 @@ begin
     end;
 
     var content := &File.ReadAllText(fileName);
-    if ShouldSkip(content) then
+    if ShouldSkipTest(content, CurrentLanguageInfo.commentSymbol, IsUnix) then
     begin
       RecordSkipped;
       continue;
@@ -681,7 +643,7 @@ begin
     end;
 
     var content := &File.ReadAllText(fileName);
-    if ShouldSkip(content) then
+    if ShouldSkipTest(content, CurrentLanguageInfo.commentSymbol, IsUnix) then
     begin
       RecordSkipped;
       continue;
@@ -757,7 +719,7 @@ begin
   RecreateDirectory(ErrorsOutputDir);
 
   var sourceDir := Path.Combine(TestWorkDir, 'errors');
-  var files := GetFilesByExtensions(sourceDir, CurrentLanguageInfo.languageExtensions);
+  var files := GetErrorTestFiles(sourceDir, CurrentLanguageInfo.languageExtensions);
 
   BeginSection('errors');
   var errorsStarted := Milliseconds;
@@ -774,7 +736,7 @@ begin
     end;
 
     var content := &File.ReadAllText(fileName);
-    if ShouldSkip(content) then
+    if ShouldSkipTest(content, CurrentLanguageInfo.commentSymbol, IsUnix) then
     begin
       RecordSkipped;
       continue;
@@ -810,11 +772,20 @@ begin
         continue;
       end;
 
-      var expectedError := ExpectedMessage(content);
+      var category := GetErrorTestCategory(fileName);
+      if not MatchesErrorCategory(comp.ErrorsList[0], category) then
+      begin
+        RecordFailure('errors', fileName,
+                      'Тест лежит в папке ' + category + ', но базовый класс ошибки: ' +
+                      comp.ErrorsList[0].GetType().FullName);
+        continue;
+      end;
+
+      var expectedError := ExpectedDiagnosticMessage(content, CurrentLanguageInfo.commentSymbol);
       var expectedErrorFound := expectedError = '';
       if not expectedErrorFound then
         for var i := 0 to comp.ErrorsList.Count - 1 do
-          if comp.ErrorsList[i].Message.Trim() = expectedError then
+          if MatchesExpectedErrorDiagnostic(expectedError, comp.ErrorsList[i].Message) then
             expectedErrorFound := true;
 
       if not expectedErrorFound then

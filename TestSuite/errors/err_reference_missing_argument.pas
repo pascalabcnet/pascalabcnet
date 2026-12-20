@@ -1,4 +1,0 @@
-{$reference}
-
-begin
-end.
