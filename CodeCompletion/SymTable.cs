@@ -6440,7 +6440,8 @@ namespace CodeCompletion
                     return TypeTable.get_compiled_type(null, t);
             }
             if (t.IsArray)
-                return new ArrayScope(get_type_instance(t.GetElementType(), generic_args), null);
+                return new ArrayScope(get_type_instance(t.GetElementType(), generic_args),
+                    t.GetArrayRank() > 1 ? new TypeScope[t.GetArrayRank()] : null);
             if (t.ContainsGenericParameters)
             {
                 CompiledScope typ = new CompiledScope(new SymInfo(t.Name, SymbolKind.Type, t.Name), t);

@@ -237,83 +237,15 @@ namespace Languages.Pascal.Frontend.Data
 
         protected override string GetFullTypeName(Type ctn, bool no_alias = true)
         {
-            if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
-                return get_tuple_string(ctn);
-            if (IsPascalFunc(ctn) && !ctn.IsGenericTypeDefinition)
-                return getLambdaRepresentation(ctn, true, new List<string>());
-            TypeCode tc = Type.GetTypeCode(ctn);
-            if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
-                return ctn.Name;
-            if (!ctn.IsEnum)
-            {
-                switch (tc)
-                {
-                    case TypeCode.Object when ctn == typeof(object): return "Object";
-                    case TypeCode.Int32: return "integer";
-                    case TypeCode.Double: return "real";
-                    case TypeCode.Decimal: return "decimal";
-                    case TypeCode.Boolean: return "boolean";
-                    case TypeCode.String: return "string";
-                    case TypeCode.Char: return "char";
-                    case TypeCode.Byte: return "byte";
-                    case TypeCode.SByte: return "shortint";
-                    case TypeCode.Int16: return "smallint";
-                    case TypeCode.Int64: return "int64";
-                    case TypeCode.UInt16: return "word";
-                    case TypeCode.UInt32: return "longword";
-                    case TypeCode.UInt64: return "uint64";
-                    case TypeCode.Single: return "single";
-                }
-                if (ctn.IsPointer)
-                    if (ctn.FullName == "System.Void*")
-                        return "pointer";
-                    else
-                        return "^" + GetFullTypeName(ctn.GetElementType());
-            }
-            else
-                return GetDisplayTypeIdentifier(ctn, ctn.Name);
-            if (!no_alias)
-            {
-                if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                    return getLambdaRepresentation(ctn, true, new List<string>());
-                else if (ctn.Name.Contains("Action`"))
-                    return getLambdaRepresentation(ctn, false, new List<string>());
-                else if (ctn.Name == "IEnumerable`1")
-                    return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                else if (IsRuntimeTuple(ctn))
-                    return get_tuple_string(ctn);
-            }
-            int gen_pos = ctn.Name.IndexOf("`");
-            if (gen_pos != -1 || ctn.IsGenericType)
-            {
-                int len = ctn.GetGenericArguments().Length;
-                Type[] gen_ps = ctn.GetGenericArguments();
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append(GetDisplayTypeIdentifier(ctn, gen_pos == -1 ? ctn.Name : ctn.Name.Substring(0, gen_pos)));
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < len; i++)
-                {
-                    sb.Append(GetFullTypeName(gen_ps[i]));
-                    if (i < len - 1)
-                        sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                return sb.ToString();
-            }
-            if (ctn.IsArray)
-            {
-                var rank = ctn.GetArrayRank();
-                var strrank = rank > 1 ? "[" + new string(',', rank - 1) + "]" : "";
-                return $"array{strrank}" + " of " + GetFullTypeName(ctn.GetElementType());
-            }
-            if (ctn == Type.GetType("System.Void*")) return "pointer";
-            return GetDisplayTypeIdentifier(ctn, ctn.Name);
+            return FormatPascalReflectionType(ctn);
         }
 
         public override string GetShortTypeName(Type ctn, bool noalias = true)
         {
+            if (!noalias && (ctn.IsGenericType || ctn.IsArray || ctn == typeof(Action)))
+                return FormatPascalReflectionType(ctn);
             if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
-                return get_tuple_string(ctn);
+                return FormatPascalReflectionType(ctn);
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -346,40 +278,10 @@ namespace Languages.Pascal.Frontend.Data
             else return GetDisplayTypeIdentifier(ctn, ctn.Name);
             if (ctn.Name.Contains("`"))
             {
-                if (!noalias)
-                {
-                    if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                        return getLambdaRepresentation(ctn, true, new List<string>());
-                    else if (ctn.Name.Contains("Action`"))
-                        return getLambdaRepresentation(ctn, false, new List<string>());
-                    else if (ctn.Name == "IEnumerable`1")
-                        return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                    else if (IsRuntimeTuple(ctn))
-                        return get_tuple_string(ctn);
-                }
-                int len = ctn.GetGenericArguments().Length;
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
                 sb.Append(GetDisplayTypeIdentifier(ctn, ctn.Name.Substring(0, ctn.Name.IndexOf('`'))));
                 sb.Append(GenericTypesStartBracket);
-                if (!noalias)
-                {
-                    Type[] gen_ps = ctn.GetGenericArguments();
-                    for (int i = 0; i < len; i++)
-                    {
-                        sb.Append(GetFullTypeName(gen_ps[i]));
-                        if (i < len - 1)
-                            sb.Append(", ");
-                    }
-                }
                 sb.Append(GenericTypesEndBracket);
-                /*sb.Append('<');
-				for (int i=0; i<len; i++)
-				{
-					sb.Append('T');
-					if (i<len-1)
-					sb.Append(',');
-				}
-				sb.Append('>');*/
                 return sb.ToString();
             }
             if (ctn.IsArray)
@@ -436,27 +338,9 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
-            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
-                return GetSimpleDescriptionForCompiledType(scope, true);
-            string s = GetFullTypeName(scope.CompiledType);
-            ITypeScope[] instances = scope.GenericInstances;
-            if (instances.Length > 0)
-            {
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                int ind = s.IndexOf(GenericTypesStartBracket);
-                if (ind != -1) sb.Append(s.Substring(0, ind));
-                else
-                    sb.Append(s);
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < instances.Length; i++)
-                {
-                    sb.Append(GetSimpleDescriptionWithoutNamespace(instances[i]));
-                    //sb.Append(instances[i].Name);
-                    if (i < instances.Length - 1) sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                s = sb.ToString();
-            }
+            string s = FormatPascalScopeType(scope);
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalLambdaType(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
+                return s;
 
             switch (scope.ElemKind)
             {

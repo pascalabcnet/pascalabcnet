@@ -1,7 +1,18 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using PascalABCCompiler.Contracts.CodeCompletion;
 using CodeCompletion;
 using Languages.Pascal;
+
+internal abstract class FormatterTypes<TFirst, TSecond>
+{
+    public abstract TSecond[,] Project(TFirst[,] values, Action<TSecond[]> action,
+        Predicate<List<TSecond>> predicate, IEnumerable<TSecond> sequence);
+    public abstract TSecond this[TFirst key] { get; }
+    public abstract IEnumerable<TSecond> Items { get; }
+    public abstract IEnumerable<KeyValuePair<TFirst, TSecond>> Pairs { get; }
+}
 
 internal static class Program
 {
@@ -131,6 +142,59 @@ end.";
             Hover(propertyModel, properties, "Current;", true, "property IEnumerator<byte>.Current: byte; readonly;");
             Hover(propertyModel, properties, "Count;", true, "property List<string>.Count: integer;");
             Hover(propertyModel, properties, "h.Value;", true, "Value: integer;", 2);
+            var dictionaryProperties = @"begin
+  var ddd := new Dictionary<(integer, integer), DateTime>;
+  var values := ddd.Values;
+  var keys := ddd.Keys;
+end.";
+            var dictionaryModel = controller.CompileOpenDocument(file, dictionaryProperties, false);
+            const string dictionary = "Dictionary<(integer, integer), DateTime>";
+            Hover(dictionaryModel, dictionaryProperties, "Values;", true,
+                "property " + dictionary + ".Values: " + dictionary + ".ValueCollection; readonly;");
+            Hover(dictionaryModel, dictionaryProperties, "Keys;", true,
+                "property " + dictionary + ".Keys: " + dictionary + ".KeyCollection; readonly;");
+            Hover(dictionaryModel, dictionaryProperties + " ", "Values;", false,
+                "property " + dictionary + ".Values: " + dictionary + ".ValueCollection; readonly;");
+
+            // Exercise the common formatter with open reflection types bound to actual types.
+            var formatter = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport;
+            var openType = typeof(FormatterTypes<,>);
+            var actualTypes = new List<TypeScope> { TypeTable.byte_type, TypeTable.string_type };
+            var owner = (CompiledScope)CompiledScope.get_type_instance(openType, actualTypes);
+            string DescribeProperty(string name)
+            {
+                var property = new CompiledPropertyScope(new SymInfo(name, SymbolKind.Property, ""),
+                    openType.GetProperty(name), owner);
+                return formatter.GetDescription(property);
+            }
+            var project = new CompiledMethodScope(new SymInfo("Project", SymbolKind.Method, ""),
+                openType.GetMethod("Project"), owner);
+            var projectDescription = formatter.GetDescription(project);
+            Check(projectDescription == "function FormatterTypes<byte, string>.Project(values: array[,] of byte; " +
+                "action: (array of string) -> (); predicate: List<string> -> boolean; sequence: sequence of string): " +
+                "array[,] of string; abstract;", projectDescription);
+            var indexedProperty = DescribeProperty("Item");
+            Check(indexedProperty == "property FormatterTypes<byte, string>.Item[byte]: string; abstract; readonly;", indexedProperty);
+            var secondParameter = DescribeProperty("Items");
+            Check(secondParameter == "property FormatterTypes<byte, string>.Items: sequence of string; abstract; readonly;", secondParameter);
+            var nestedParameters = DescribeProperty("Pairs");
+            Check(nestedParameters == "property FormatterTypes<byte, string>.Pairs: sequence of KeyValuePair<byte, string>; abstract; readonly;", nestedParameters);
+            var matrix = CompiledScope.get_type_instance(openType.GetMethod("Project").ReturnType, actualTypes);
+            Check(formatter.GetSimpleDescription(matrix) == "array[,] of string", formatter.GetSimpleDescription(matrix));
+            var nestedCollection = TypeTable.get_compiled_type(typeof(Dictionary<(int, int), DateTime>.ValueCollection));
+            Check(formatter.GetSimpleDescription(nestedCollection) == dictionary + ".ValueCollection",
+                formatter.GetSimpleDescription(nestedCollection));
+            var tupleList = (CompiledScope)CompiledScope.get_type_instance(typeof(List<>),
+                new List<TypeScope> { TypeTable.get_compiled_type(typeof((int, int))) });
+            var addMethod = new CompiledMethodScope(new SymInfo("Add", SymbolKind.Method, ""),
+                typeof(List<>).GetMethod("Add"), tupleList);
+            string addDescription = formatter.GetDescription(addMethod);
+            Check(addDescription == "procedure List<(integer, integer)>.Add(item: (integer, integer));", addDescription);
+            var complexAction = TypeTable.get_compiled_type(typeof(Action<string[]>));
+            Check(formatter.GetSimpleDescription(complexAction) == "(array of string) -> ()", formatter.GetSimpleDescription(complexAction));
+            var complexPredicate = TypeTable.get_compiled_type(typeof(Predicate<List<string>>));
+            Check(formatter.GetSimpleDescription(complexPredicate) == "List<string> -> boolean", formatter.GetSimpleDescription(complexPredicate));
+
             var lambdas = @"begin
   var a := Arr(1, 2).Select(x -> x + 1);
   var b := Arr('abc', 'def').Where(x -> x.Length > 0);

@@ -651,7 +651,8 @@ namespace PascalABCCompiler.Parsers
 
         public string GetFullTypeName(ICompiledTypeScope scope, bool no_alias = true)
         {
-            return GetFullTypeName(scope.CompiledType);
+            return UseCompactPascalSignatures ? FormatPascalScopeType(scope) :
+                GetFullTypeName(scope.CompiledType);
         }
 
         protected abstract string GetFullTypeName(Type ctn, bool no_alias = true);
@@ -743,7 +744,8 @@ namespace PascalABCCompiler.Parsers
             if (scope.ReturnType != null && !scope.IsConstructor() && !(scope.ReturnType is IProcType && (scope.ReturnType as IProcType).Target == scope))
                 sb.Append(ReturnTypeDelimiter + " " + GetSimpleDescription(scope.ReturnType));
             //if (scope.IsStatic) sb.Append("; static");
-            if (scope.IsVirtual) sb.Append("; virtual");
+            if (scope.IsAbstract && UseCompactPascalSignatures) sb.Append("; abstract");
+            else if (scope.IsVirtual) sb.Append("; virtual");
             else if (scope.IsAbstract) sb.Append("; abstract");
             else if (scope.IsOverride) sb.Append("; override");
             else if (scope.IsReintroduce) sb.Append("; reintroduce");
@@ -890,9 +892,7 @@ namespace PascalABCCompiler.Parsers
                         sb.Append("static ");
                     else
                         sb.Append("var ");
-                    string fieldOwner = UseCompactPascalSignatures && scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
-                        ? GetSimpleDescriptionWithoutNamespace(owner) + "." : GetTopScopeName(scope.TopScope);
-                    sb.Append(fieldOwner + scope.Name + ": " + type_name);
+                    sb.Append(GetTopScopeName(scope.TopScope) + scope.Name + ": " + type_name);
                     append_modifiers(sb, scope);
                     //if (scope.IsStatic) sb.Append("; static");
                     if (scope.IsReadOnly) sb.Append("; readonly");
@@ -966,7 +966,13 @@ namespace PascalABCCompiler.Parsers
 
         protected string GetDescriptionForCompiledEvent(ICompiledEventScope scope)
         {
-            return (scope.IsStatic ? "static " : "") + "event " + GetShortTypeName(scope.CompiledEvent.DeclaringType, true) + "." + scope.CompiledEvent.Name + ": " + GetSimpleDescription(scope.Type) + ";";
+            var genericArgs = UseCompactPascalSignatures ? GetPascalGenericArguments(scope.TopScope as ITypeScope) : null;
+            string owner = UseCompactPascalSignatures
+                ? FormatPascalReflectionType(scope.CompiledEvent.DeclaringType, genericArgs, noAlias: true)
+                : GetShortTypeName(scope.CompiledEvent.DeclaringType, true);
+            string eventType = UseCompactPascalSignatures
+                ? FormatPascalReflectionType(scope.CompiledEvent.EventHandlerType, genericArgs) : GetSimpleDescription(scope.Type);
+            return (scope.IsStatic ? "static " : "") + "event " + owner + "." + scope.CompiledEvent.Name + ": " + eventType + ";";
         }
 
         protected string GetDescriptionForShortString(IShortStringScope scope)
@@ -1044,7 +1050,8 @@ namespace PascalABCCompiler.Parsers
             string parallelReceiver = null;
             Type arrayElementParameter = null;
             string arrayElementType = null;
-            var genericArgs = scope.GenericArgs;
+            var genericArgs = UseCompactPascalSignatures && !scope.IsExtension
+                ? GetPascalGenericArguments(scope.DeclaringType, scope.GenericArgs) : scope.GenericArgs;
             // Arrays have an element type but no generic arguments of their own.
             var receiverArguments = scope.IsExtension && genericArgs?.Count > 0 && !(scope.DeclaringType is IArrayScope)
                 ? scope.DeclaringType.GenericInstances
@@ -1113,15 +1120,15 @@ namespace PascalABCCompiler.Parsers
                     {
                         if (generic_param_args == null)
                             generic_param_args = new Dictionary<string, string>();
-                        if (scope.GenericArgs != null && scope.GenericArgs.Count > ind)
-                            generic_param_args.Add(gen_arg.Name, scope.GenericArgs[ind]);
+                        if (genericArgs != null && genericArgs.Count > ind)
+                            generic_param_args.Add(gen_arg.Name, genericArgs[ind]);
                         else if (scope.DeclaringType.TemplateArguments != null && scope.DeclaringType.TemplateArguments.Length > ind)
                             generic_param_args.Add(gen_arg.Name, scope.DeclaringType.TemplateArguments[ind]);
                     }
                     ind++;
                 }
-                sb.Append(interfaceMember && declaringType.IsGenericType
-                    ? FormatInterfaceSignatureType(declaringType, genericArgs, generic_param_args)
+                sb.Append(UseCompactPascalSignatures
+                    ? FormatPascalReflectionType(declaringType, genericArgs, generic_param_args, noAlias: true)
                     : GetShortTypeName(declaringType));
 
             }
@@ -1199,7 +1206,7 @@ namespace PascalABCCompiler.Parsers
                     }
 
                     else
-                        sb.Append(tt[i].Name);
+                        sb.Append(UseCompactPascalSignatures ? FormatPascalReflectionType(tt[i]) : tt[i].Name);
                     if (i < tt.Length - 1) sb.Append(", ");
                 }
                 sb.Append(GenericTypesEndBracket);
@@ -1218,7 +1225,7 @@ namespace PascalABCCompiler.Parsers
                 string inst_type = null;
                 if (!pis[i].ParameterType.IsByRef)
                 {
-                    if (genericArgs != null)
+                    if (UseCompactPascalSignatures || genericArgs != null)
                     {
                         inst_type = get_type_instance(pis[i].ParameterType, genericArgs, generic_param_args);
                     }
@@ -1240,7 +1247,7 @@ namespace PascalABCCompiler.Parsers
                 else
                 {
                     Type t = pis[i].ParameterType.GetElementType();
-                    if (genericArgs != null)
+                    if (UseCompactPascalSignatures || genericArgs != null)
                     {
                         inst_type = get_type_instance(t, genericArgs, generic_param_args);
                     }
@@ -1257,8 +1264,8 @@ namespace PascalABCCompiler.Parsers
             if (scope.ReturnType != null)
             {
                 Type returnType = scope.CompiledMethod.ReturnType;
-                if (interfaceMember && returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(IEnumerator<>))
-                    ret_inst_type = FormatInterfaceSignatureType(returnType, genericArgs, generic_param_args);
+                if (UseCompactPascalSignatures)
+                    ret_inst_type = FormatPascalReflectionType(returnType, genericArgs, generic_param_args);
                 else if (genericArgs != null)
                 {
                     ret_inst_type = get_type_instance(scope.CompiledMethod.ReturnType, genericArgs, generic_param_args);
@@ -1276,24 +1283,13 @@ namespace PascalABCCompiler.Parsers
             //if (scope.CompiledMethod.IsStatic) sb.Append("; static");
             if (!interfaceMember)
             {
-                if (scope.IsVirtual) sb.Append("; virtual");
+                if (scope.IsAbstract && UseCompactPascalSignatures) sb.Append("; abstract");
+                else if (scope.IsVirtual) sb.Append("; virtual");
                 else if (scope.IsAbstract) sb.Append("; abstract");
             }
             //else if (scope.CompiledMethod.IsHideBySig) sb.Append("; reintroduce");
             sb.Append(';');
             return sb.ToString();
-        }
-
-        private string FormatInterfaceSignatureType(Type type, List<string> genericArgs, Dictionary<string, string> bindings)
-        {
-            string name = GetShortTypeName(type);
-            int genericStart = name.IndexOf(GenericTypesStartBracket);
-            if (genericStart >= 0)
-                name = name.Substring(0, genericStart);
-            var arguments = type.GetGenericArguments().Select(argument => argument.ContainsGenericParameters
-                ? get_type_instance(argument, genericArgs ?? new List<string>(), bindings)
-                : GetShortTypeName(argument, false));
-            return name + GenericTypesStartBracket + string.Join(", ", arguments) + GenericTypesEndBracket;
         }
 
         // TODO: Адаптировать к многоязычности EVA
@@ -1366,7 +1362,8 @@ namespace PascalABCCompiler.Parsers
             //if (scope.CompiledMethod.IsStatic) sb.Append("; static");
             if (!UseCompactPascalSignatures || !mi.DeclaringType.IsInterface)
             {
-                if (mi.IsVirtual && !mi.IsFinal) sb.Append("; virtual");
+                if (mi.IsAbstract && UseCompactPascalSignatures) sb.Append("; abstract");
+                else if (mi.IsVirtual && !mi.IsFinal) sb.Append("; virtual");
                 else if (mi.IsAbstract) sb.Append("; abstract");
             }
             //else if (scope.CompiledMethod.IsHideBySig) sb.Append("; reintroduce");
@@ -1381,14 +1378,13 @@ namespace PascalABCCompiler.Parsers
                 if (scope.CompiledField.IsStatic && !scope.IsGlobal) sb.Append("static ");
                 else sb.Append("var ");
             string inst_type = null;
-            if (scope.GenericArgs != null)
-            {
-                inst_type = get_type_instance(scope.CompiledField.FieldType, scope.GenericArgs);
-            }
+            var genericArgs = UseCompactPascalSignatures
+                ? GetPascalGenericArguments(scope.TopScope as ITypeScope, scope.GenericArgs) : scope.GenericArgs;
+            if (UseCompactPascalSignatures || genericArgs != null)
+                inst_type = get_type_instance(scope.CompiledField.FieldType, genericArgs);
             var declaringType = scope.CompiledField.DeclaringType;
-            string ownerName = UseCompactPascalSignatures && declaringType.IsGenericType &&
-                scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
-                ? GetSimpleDescriptionWithoutNamespace(owner) : GetShortTypeName(declaringType);
+            string ownerName = UseCompactPascalSignatures
+                ? FormatPascalReflectionType(declaringType, genericArgs, noAlias: true) : GetShortTypeName(declaringType);
             if (!scope.CompiledField.IsLiteral)
                 sb.Append(ownerName + "." + scope.CompiledField.Name + ": " + (inst_type != null ? inst_type : GetSimpleDescription(scope.Type)));
             else
@@ -1406,17 +1402,19 @@ namespace PascalABCCompiler.Parsers
             string inst_type = null;
             if (acc != null)
                 if (acc.IsStatic) sb.Append("static ");
-            if (scope.Type is ICompiledTypeScope && scope.GenericArgs != null)
-            {
-                Type t = (scope.Type as ICompiledTypeScope).CompiledType;
-                inst_type = get_type_instance(t, scope.GenericArgs);
-            }
+            var receiver = scope.TopScope as ICompiledTypeScope;
+            var genericArgs = UseCompactPascalSignatures
+                ? GetPascalGenericArguments(receiver, scope.GenericArgs) : scope.GenericArgs;
+            if (UseCompactPascalSignatures)
+                inst_type = FormatPascalReflectionType(scope.CompiledProperty.PropertyType, genericArgs);
+            else if (scope.Type is ICompiledTypeScope propertyType && genericArgs != null)
+                inst_type = get_type_instance(propertyType.CompiledType, genericArgs);
             var owner = scope.CompiledProperty.DeclaringType;
-            var ownerName = owner.IsGenericType && scope.GenericArgs != null &&
-                scope.TopScope is ICompiledTypeScope receiver && receiver.CompiledType == owner
-                ? get_type_instance(owner, scope.GenericArgs, no_alias: true)
-                : GetShortTypeName(owner);
-            sb.Append("property " + ownerName + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope));
+            var ownerName = UseCompactPascalSignatures
+                ? FormatPascalReflectionType(owner, genericArgs, noAlias: true)
+                : owner.IsGenericType && genericArgs != null && receiver?.CompiledType == owner
+                    ? get_type_instance(owner, genericArgs, no_alias: true) : GetShortTypeName(owner);
+            sb.Append("property " + ownerName + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope, genericArgs));
             if (inst_type == null)
             {
                 if (scope.Type is ICompiledTypeScope)
@@ -1428,11 +1426,88 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(": " + inst_type);
             if (acc != null)
                 //if (acc.IsStatic) sb.Append("; static");
-                if (!owner.IsInterface && acc.IsVirtual) sb.Append("; virtual");
+                if (!owner.IsInterface && acc.IsAbstract && UseCompactPascalSignatures) sb.Append("; abstract");
+                else if (!owner.IsInterface && acc.IsVirtual) sb.Append("; virtual");
                 else if (!owner.IsInterface && acc.IsAbstract) sb.Append("; abstract");
             if (scope.IsReadOnly) sb.Append("; readonly");
             sb.Append(';');
             return sb.ToString();
+        }
+
+        protected string FormatPascalReflectionType(Type type, IReadOnlyList<string> arguments = null,
+            Dictionary<string, string> bindings = null, bool noAlias = false)
+        {
+            if (type.IsGenericParameter)
+            {
+                if (bindings != null)
+                    return bindings.TryGetValue(type.Name, out var bound) ? bound : type.Name;
+                return arguments != null && type.GenericParameterPosition < arguments.Count
+                    ? arguments[type.GenericParameterPosition] : type.Name;
+            }
+            if (type.IsArray)
+            {
+                int rank = type.GetArrayRank();
+                return (rank == 1 ? "array" : "array[" + new string(',', rank - 1) + "]") +
+                    " of " + FormatPascalReflectionType(type.GetElementType(), arguments, bindings);
+            }
+            if (type.IsPointer)
+                return type == typeof(void).MakePointerType() ? "pointer" :
+                    "^" + FormatPascalReflectionType(type.GetElementType(), arguments, bindings);
+            if (type.IsByRef)
+                return FormatPascalReflectionType(type.GetElementType(), arguments, bindings);
+            if (!noAlias && type == typeof(Action)) return "() -> ()";
+            if (!type.IsGenericType)
+                return GetShortTypeName(type);
+
+            var formatted = type.GetGenericArguments().Select(argument =>
+                FormatPascalReflectionType(argument, arguments, bindings)).ToArray();
+            if (IsRuntimeTuple(type)) return "(" + string.Join(", ", formatted) + ")";
+            if (!noAlias && IsPascalSequence(type)) return "sequence of " + formatted[0];
+            if (!noAlias && IsPascalLambdaType(type))
+                return FormatPascalLambdaType(type, formatted);
+            return GetNestedGenericTypeName(type, formatted);
+        }
+
+        protected bool IsPascalLambdaType(Type type) => type == typeof(Action) ||
+            type.IsGenericType && type.Namespace == "System" &&
+            (type.Name.StartsWith("Func`", StringComparison.Ordinal) ||
+             type.Name.StartsWith("Action`", StringComparison.Ordinal) || type.Name == "Predicate`1");
+
+        private string GetNestedGenericTypeName(Type type, string[] arguments)
+        {
+            int inheritedCount = type.DeclaringType?.GetGenericArguments().Length ?? 0;
+            string name = type.IsNested ? type.Name : GetShortTypeName(type);
+            int arity = name.IndexOf(type.IsNested ? '`' : '<');
+            if (arity >= 0) name = name.Substring(0, arity);
+            if (arguments.Length > inheritedCount)
+                name += GenericTypesStartBracket + string.Join(", ", arguments.Skip(inheritedCount)) + GenericTypesEndBracket;
+            if (type.IsNested)
+                name = GetNestedGenericTypeName(type.DeclaringType, arguments.Take(inheritedCount).ToArray()) + "." + name;
+            return name;
+        }
+
+        private string FormatPascalLambdaType(Type type, string[] arguments)
+        {
+            bool predicate = type.Name == "Predicate`1";
+            bool function = IsPascalFunc(type);
+            int count = arguments.Length - (function ? 1 : 0);
+            string input = string.Join(", ", arguments.Take(count));
+            if (count != 1 || input.StartsWith("array of ", StringComparison.Ordinal) ||
+                input.StartsWith("array[", StringComparison.Ordinal) || input.StartsWith("set of ", StringComparison.Ordinal) ||
+                input.StartsWith("file of ", StringComparison.Ordinal))
+                input = "(" + input + ")";
+            return input + " -> " + (predicate ? "boolean" : function ? arguments[count] : "()");
+        }
+
+        private List<string> GetPascalGenericArguments(ITypeScope scope, List<string> fallback = null)
+        {
+            return scope?.GenericInstances?.Length > 0
+                ? scope.GenericInstances.Select(GetSimpleDescriptionWithoutNamespace).ToList() : fallback;
+        }
+
+        protected string FormatPascalScopeType(ICompiledTypeScope scope)
+        {
+            return FormatPascalReflectionType(scope.CompiledType, GetPascalGenericArguments(scope));
         }
 
         protected string GetDescriptionForCompiledConstructor(ICompiledConstructorScope scope)
@@ -1441,11 +1516,9 @@ namespace PascalABCCompiler.Parsers
             sb.Append("constructor ");
             var declaringType = scope.CompiledConstructor.DeclaringType;
             var owner = scope.TopScope as ICompiledTypeScope;
-            var genericArguments = owner?.GenericInstances?.Select(GetSimpleDescriptionWithoutNamespace).ToList();
-            bool constructedPascalOwner = UseCompactPascalSignatures && declaringType.IsGenericType &&
-                genericArguments != null && genericArguments.Count > 0;
-            sb.Append(constructedPascalOwner ? GetSimpleDescriptionWithoutNamespace(owner) :
-                GetShortTypeName(declaringType, !UseCompactPascalSignatures));
+            var genericArguments = GetPascalGenericArguments(owner);
+            sb.Append(UseCompactPascalSignatures ? FormatPascalReflectionType(declaringType, genericArguments, noAlias: true) :
+                GetShortTypeName(declaringType));
             ParameterInfo[] pis = scope.CompiledConstructor.GetParameters();
             bool showParameters = !UseCompactPascalSignatures || pis.Length > 0;
             if (showParameters) sb.Append('(');
@@ -1458,7 +1531,7 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(pis[i].Name);
                 sb.Append(": ");
                 var parameterType = pis[i].ParameterType.IsByRef ? pis[i].ParameterType.GetElementType() : pis[i].ParameterType;
-                sb.Append(constructedPascalOwner ? get_type_instance(parameterType, genericArguments) :
+                sb.Append(UseCompactPascalSignatures ? FormatPascalReflectionType(parameterType, genericArguments) :
                     GetFullTypeName(parameterType));
                 if (i < pis.Length - 1)
                     sb.Append(ParameterDelimiter + " ");
@@ -1468,8 +1541,14 @@ namespace PascalABCCompiler.Parsers
             return sb.ToString();
         }
 
-        private string get_indexer_for_prop(ICompiledPropertyScope scope)
+        private string get_indexer_for_prop(ICompiledPropertyScope scope, List<string> genericArgs)
         {
+            if (UseCompactPascalSignatures)
+            {
+                var parameters = scope.CompiledProperty.GetIndexParameters();
+                return parameters.Length == 0 ? "" : "[" + string.Join(", ", parameters.Select(parameter =>
+                    FormatPascalReflectionType(parameter.ParameterType, genericArgs))) + "]";
+            }
             ITypeScope[] indexers = scope.Indexers;
             if (indexers.Length == 0) return "";
             StringBuilder sb = new StringBuilder();
@@ -1494,6 +1573,7 @@ namespace PascalABCCompiler.Parsers
         // TODO: Адаптировать к многоязычности EVA
         protected string GetSimpleDescriptionForCompiledType(ICompiledTypeScope scope, bool fullName)
         {
+            if (UseCompactPascalSignatures) return FormatPascalScopeType(scope);
             if (scope.CompiledType.Name != null && scope.CompiledType.Name.Contains("Func`"))
             {
                 return getLambdaRepresentation(scope, true);
@@ -1570,9 +1650,11 @@ namespace PascalABCCompiler.Parsers
             if (sc == null) return "";
             if (sc.Name == "" || sc.Name.Contains("$") || sc.Name == "PABCSystem") return "";
             if (sc is IProcScope) return "";
-            if (sc is ITypeScope)
+            if (sc is ITypeScope type)
             {
-                return sc.Name + (((sc as ITypeScope).TemplateArguments != null && !sc.Name.EndsWith("<>") && sc.Name != "class") ? "<>" : "") + ".";
+                if (UseCompactPascalSignatures && type.GenericInstances?.Length > 0)
+                    return GetSimpleDescriptionWithoutNamespace(type) + ".";
+                return sc.Name + ((type.TemplateArguments != null && !sc.Name.EndsWith("<>") && sc.Name != "class") ? "<>" : "") + ".";
             }
 
             if (sc is IInterfaceUnitScope && languageInformation.SpecialModulesAliases != null)
@@ -1591,9 +1673,11 @@ namespace PascalABCCompiler.Parsers
             if (sc == null) return "";
             if (sc.Name == "" || sc.Name.Contains("$") || sc.Name == "PABCSystem") return "";
             if (sc is IProcScope) return "";
-            if (sc is ITypeScope)
+            if (sc is ITypeScope type)
             {
-                return sc.Name + (((sc as ITypeScope).TemplateArguments != null && !sc.Name.EndsWith("<>")) ? "<>" : "");
+                if (UseCompactPascalSignatures && type.GenericInstances?.Length > 0)
+                    return GetSimpleDescriptionWithoutNamespace(type);
+                return sc.Name + ((type.TemplateArguments != null && !sc.Name.EndsWith("<>")) ? "<>" : "");
             }
 
             if (sc is IInterfaceUnitScope && languageInformation.SpecialModulesAliases != null)
@@ -1786,6 +1870,7 @@ namespace PascalABCCompiler.Parsers
             ICompiledTypeScope cts = scope as ICompiledTypeScope;
             if (cts == null)
                 return GetSimpleDescription(scope);
+            if (UseCompactPascalSignatures) return FormatPascalScopeType(cts);
             if (IsRuntimeTuple(cts.CompiledType) || IsPascalFunc(cts.CompiledType) || IsPascalSequence(cts.CompiledType))
                 return GetSimpleDescriptionForCompiledType(cts, false);
             string s = GetShortName(cts);
@@ -1994,6 +2079,8 @@ namespace PascalABCCompiler.Parsers
 
         protected string getLambdaRepresentation(Type t, bool has_return_value, List<string> parameters, Dictionary<string, string> generic_param_args = null)
         {
+            if (UseCompactPascalSignatures && IsPascalLambdaType(t))
+                return FormatPascalReflectionType(t, parameters, generic_param_args);
             var arguments = new List<string>();
             int index = 0;
             foreach (Type argument in t.GetGenericArguments())
@@ -2055,6 +2142,8 @@ namespace PascalABCCompiler.Parsers
 
         protected string get_type_instance(Type t, List<string> generic_args, Dictionary<string, string> generic_param_args = null, bool no_alias = false)
         {
+            if (UseCompactPascalSignatures)
+                return FormatPascalReflectionType(t, generic_args, generic_param_args, no_alias);
             if (t.IsGenericParameter)
             {
                 if (generic_param_args != null)
