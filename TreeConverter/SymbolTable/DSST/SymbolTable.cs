@@ -6,6 +6,7 @@ using PascalABCCompiler.TreeConverter;
 using System.Collections.Generic;
 using SymbolTable;
 using System.Reflection;
+using PascalABCCompiler.PCU;
 using static PascalABCCompiler.TreeConverter.SemanticRulesConstants;
 
 namespace PascalABCCompiler.TreeRealization
@@ -105,11 +106,14 @@ namespace PascalABCCompiler.TreeRealization
         public int offset;
 		public bool is_synonim;
         public BasePCUReader PCUReader;
+        // Вид сущности из таблицы имен PCU
+        public PcuDeclarationKind declarationKind;
 
-        public wrapped_definition_node(int offset, BasePCUReader PCUReader)
+        public wrapped_definition_node(int offset, BasePCUReader pcuReader, PcuDeclarationKind declarationKind)
         {
             this.offset = offset;
-            this.PCUReader = PCUReader;
+            PCUReader = pcuReader;
+            this.declarationKind = declarationKind;
         }
 
         public override general_node_type general_node_type
