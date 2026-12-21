@@ -620,6 +620,18 @@ try
             $"{method} completion infers the lambda parameter before the member is typed");
     }
 
+    const string shortLambdaSource = "##\nReadLines('freqs.txt').Select(s -> s.";
+    const string shortLambdaUri = "untitled:ShortProgramLambda.pas";
+    await WriteDidOpenAsync(input, shortLambdaUri, shortLambdaSource, 1, timeout.Token);
+    await WriteRequestAsync(input, 1347, "textDocument/completion", shortLambdaUri,
+        GetPosition(shortLambdaSource, shortLambdaSource.Length), timeout.Token);
+    using (var completion = await ReadResponseAsync(output, 1347, timeout.Token))
+    {
+        var labels = GetCompletionLabels(completion);
+        Check(labels.Contains("Length") && labels.Contains("ToWords"),
+            "Short-program Select completion lists members of the string lambda parameter");
+    }
+
     const string extensionElementSource = """
     function StringsOnly(self: sequence of string): integer; extensionmethod := 1;
     function AnyElements<T>(self: sequence of T): sequence of T; extensionmethod := self;

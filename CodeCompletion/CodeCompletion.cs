@@ -250,21 +250,31 @@ namespace CodeCompletion
                 {
                     // Keep the member access inside the lambda so normal overload resolution
                     // can infer the parameter type even before the member name is typed.
+                    bool incompleteAtEof = false;
                     string recoveryText = IncompleteLambdaArgument.Replace(Text, match =>
                     {
                         string suffix = match.Groups["suffix"].Value;
+                        incompleteAtEof |= suffix.Length == 0;
                         string completedMember = match.Value + "pabcCompletionMember";
                         if (suffix == ")" || suffix == ",")
                             return completedMember;
                         if (suffix == ";")
                             return completedMember + ")";
-                        return completedMember + (suffix.Length == 0 ? ");\nend." : ");");
+                        return completedMember + ");";
                     });
                     if (recoveryText != Text)
                     {
                         ErrorsList.Clear();
                         Warnings.Clear();
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText, ErrorsList, Warnings, ParseMode.Normal, false);
+                        if (incompleteAtEof && (cu == null || ErrorsList.Count != 0))
+                        {
+                            // Ordinary programs need end.; short programs (## and ###) do not.
+                            ErrorsList.Clear();
+                            Warnings.Clear();
+                            cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText + "\nend.",
+                                ErrorsList, Warnings, ParseMode.Normal, false);
+                        }
                     }
                 }
                 
