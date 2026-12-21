@@ -474,26 +474,40 @@ namespace CodeCompletion
                     return;
                 }
 
-                if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function || !Local(fn.Location)) return;
+                if (!(call.function is ICommonFunctionNode fn) || fn.is_generic_function) return;
                 if (!tokens.TryGetValue(range, out var token) && !TryNameToken(loc, fn.name, out token)) return;
                 if (!string.Equals(fn.name, token.Name, StringComparison.OrdinalIgnoreCase)) return;
-                if (token.Member)
+
+                bool staticCall = call is ICommonStaticMethodCallNode;
+                bool namespaceCall = call is ICommonNamespaceFunctionCallNode;
+                if (call is ICommonMethodCallNode || staticCall)
                 {
-                    if (!(call is ICommonMethodCallNode method) || method.method.is_constructor ||
-                        method.method.common_comprehensive_type.is_generic_type_definition ||
-                        method.method.common_comprehensive_type.is_generic_type_instance) return;
+                    if (!(fn is ICommonMethodNode method) || method.is_constructor ||
+                        method.common_comprehensive_type.is_generic_type_definition ||
+                        method.common_comprehensive_type.is_generic_type_instance ||
+                        (!token.Member && !staticCall)) return;
                 }
-                else if (!(call is ICommonNamespaceFunctionCallNode || call is ICommonNestedInFunctionFunctionCallNode))
+                else if (!namespaceCall && !(call is ICommonNestedInFunctionFunctionCallNode && !token.Member))
                     return;
 
-                // The selected declaration's coordinates identify the overload, even
-                // for identical result types. Use the existing Pascal formatter.
-                var declaration = dom.FindScopeByLocation(fn.Location.begin_line_num, fn.Location.begin_column_num) as ProcScope;
-                if (declaration is ProcRealization implementation) declaration = implementation.def_proc;
-                if (declaration == null || declaration.IsExtension ||
-                    !string.Equals(declaration.Name, fn.name, StringComparison.OrdinalIgnoreCase) ||
-                    declaration.parameters.Count != fn.parameters.Length) return;
-                Save(token, declaration.Description);
+                // The selected declaration's coordinates identify local overloads.
+                if (Local(fn.Location))
+                {
+                    var declaration = dom.FindScopeByLocation(fn.Location.begin_line_num, fn.Location.begin_column_num) as ProcScope;
+                    if (declaration is ProcRealization implementation) declaration = implementation.def_proc;
+                    if (declaration != null && !declaration.IsExtension && (!staticCall || declaration.IsStatic) &&
+                        string.Equals(declaration.Name, fn.name, StringComparison.OrdinalIgnoreCase) &&
+                        declaration.parameters.Count == fn.parameters.Length)
+                    {
+                        if (!declaration.IsDocumentationHidden) Save(token, declaration.Description);
+                        return;
+                    }
+                }
+
+                // A reference to a routine in another unit has coordinates in that
+                // unit. Match the compiler-selected signature in its own scope.
+                if (namespaceCall || staticCall)
+                    Save(token, dom.FormatSemanticOrdinaryFunction(fn, loc.begin_line_num, loc.begin_column_num));
             }
 
             var visited = new HashSet<IStatementNode>();

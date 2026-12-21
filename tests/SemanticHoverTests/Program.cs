@@ -481,6 +481,82 @@ end.";
             Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
             Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
 
+            var routineUnit = Path.Combine(dir, "RoutineHoverUnit.pas");
+            File.WriteAllText(routineUnit, @"unit RoutineHoverUnit;
+interface
+function PickValue(x: integer): integer;
+function PickValue(s: string): integer;
+procedure UseValue(x: integer);
+procedure UseValue(s: string);
+function NextValue: integer;
+function PickDefault(value: integer := 7): integer;
+function PickList(items: List<integer>): integer;
+function PickList(items: List<string>): integer;
+type RemotePicker = class
+  class function Choose(x: integer): integer := 1;
+  class function Choose(s: string): integer := 2;
+end;
+implementation
+function PickValue(x: integer): integer := 1;
+function PickValue(s: string): integer := 2;
+procedure UseValue(x: integer); begin end;
+procedure UseValue(s: string); begin end;
+function NextValue: integer := 3;
+function PickDefault(value: integer): integer := value;
+function PickList(items: List<integer>): integer := 1;
+function PickList(items: List<string>): integer := 2;
+end.");
+            var importedRoutines = @"uses RoutineHoverUnit;
+begin
+  var a := PickValue(123);
+  var b := PickValue('text');
+  var c := RoutineHoverUnit.PickValue(456);
+  var d := RoutineHoverUnit.PickValue('second');
+  UseValue(123);
+  RoutineHoverUnit.UseValue('third');
+  var e := NextValue;
+  var f := RoutineHoverUnit.NextValue;
+  var g := RemotePicker.Choose('remote');
+  var h := PickList(new List<integer>);
+  var i := PickList(new List<string>);
+  var j := PickDefault;
+end.";
+            var importedRoutineModel = controller.CompileOpenDocument(file, importedRoutines, false);
+            Hover(importedRoutineModel, importedRoutines, "PickValue(123", true, "PickValue(x: integer): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue('text'", true, "PickValue(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue(456", true, "PickValue(x: integer): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue('second'", true, "PickValue(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "UseValue(123", true, "UseValue(x: integer);");
+            Hover(importedRoutineModel, importedRoutines, "UseValue('third'", true, "UseValue(s: string);");
+            Hover(importedRoutineModel, importedRoutines, "NextValue;", true, "NextValue: integer;");
+            Hover(importedRoutineModel, importedRoutines, "RoutineHoverUnit.NextValue;", true, "NextValue: integer;", 17);
+            Hover(importedRoutineModel, importedRoutines, "Choose('remote'", true, "RemotePicker.Choose(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickList(new List<integer>", true, "PickList(items: List<integer>): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickList(new List<string>", true, "PickList(items: List<string>): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickDefault;", true, "PickDefault(value: integer:=7): integer;");
+
+            var staticRoutines = @"type LocalPicker = class
+  class function Pick(x: integer): integer := 1;
+  class function Pick(s: string): integer := 2;
+  class function CallPick: integer := Pick(789);
+  class procedure Store(x: integer); begin end;
+  class procedure Store(s: string); begin end;
+end;
+begin
+  var a := LocalPicker.Pick(123);
+  var b := LocalPicker.Pick('local');
+  var c := LocalPicker.CallPick;
+  LocalPicker.Store(123);
+  LocalPicker.Store('local');
+end.";
+            var staticRoutineModel = controller.CompileOpenDocument(file, staticRoutines, false);
+            Hover(staticRoutineModel, staticRoutines, "Pick(789", true, "static function LocalPicker.Pick(x: integer): integer;");
+            Hover(staticRoutineModel, staticRoutines, "Pick(123", true, "static function LocalPicker.Pick(x: integer): integer;");
+            Hover(staticRoutineModel, staticRoutines, "Pick('local'", true, "static function LocalPicker.Pick(s: string): integer;");
+            Hover(staticRoutineModel, staticRoutines, "CallPick;", true, "static function LocalPicker.CallPick: integer;");
+            Hover(staticRoutineModel, staticRoutines, "Store(123", true, "static procedure LocalPicker.Store(x: integer);");
+            Hover(staticRoutineModel, staticRoutines, "Store('local'", true, "static procedure LocalPicker.Store(s: string);");
+
             var aliases = @"type ByteAction = byte -> ();
 var action: ByteAction;
 begin

@@ -513,6 +513,93 @@ namespace CodeCompletion
             catch (Exception) { return null; }
         }
 
+        internal string FormatSemanticOrdinaryFunction(PascalABCCompiler.SemanticTree.ICommonFunctionNode function,
+            int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                IEnumerable<SymScope> candidates;
+                bool isStatic = function is PascalABCCompiler.SemanticTree.ICommonMethodNode;
+                if (function is PascalABCCompiler.SemanticTree.ICommonNamespaceFunctionNode namespaceFunction)
+                {
+                    string unitName = namespaceFunction.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unit = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    candidates = unit != null ? unit.FindOverloadNamesOnlyInType(function.name) :
+                        scope.FindOverloadNames(function.name).Where(candidate =>
+                            string.Equals(candidate.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase));
+                }
+                else if (function is PascalABCCompiler.SemanticTree.ICommonMethodNode method)
+                {
+                    var owner = ResolveSemanticHoverType(method.common_comprehensive_type as type_node, scope);
+                    if (owner == null) return null;
+                    candidates = owner.FindOverloadNamesOnlyInType(function.name);
+                }
+                else return null;
+
+                var parameters = function.parameters;
+                var parameterTypes = parameters.Select(parameter => ResolveSemanticHoverType(parameter.type as type_node, scope)).ToArray();
+                if (parameterTypes.Any(type => type == null)) return null;
+                var resultType = function.return_value_type as type_node;
+                var returnType = resultType == null ? null : ResolveSemanticHoverType(resultType, scope);
+                if (resultType != null && returnType == null) return null;
+
+                bool SameType(TypeScope left, TypeScope right)
+                {
+                    if (left is TypeSynonim alias) left = alias.GetLeafActType();
+                    if (right is TypeSynonim otherAlias) right = otherAlias.GetLeafActType();
+                    if (ReferenceEquals(left, right)) return true;
+                    if (left == null || right == null || left is UnknownScope || right is UnknownScope) return false;
+                    bool sameDefinition = left is CompiledScope leftCompiled && right is CompiledScope rightCompiled &&
+                        leftCompiled.CompiledType.IsGenericType && rightCompiled.CompiledType.IsGenericType
+                        ? leftCompiled.CompiledType.GetGenericTypeDefinition() == rightCompiled.CompiledType.GetGenericTypeDefinition()
+                        : left.IsEqual(right);
+                    if (!sameDefinition) return false;
+                    if (left.IsArray && right.IsArray)
+                        return left.Rank == right.Rank && SameType(left.GetElementType(), right.GetElementType());
+                    var leftArguments = left.GetInstances();
+                    var rightArguments = right.GetInstances();
+                    int count = leftArguments?.Count ?? 0;
+                    if (count != (rightArguments?.Count ?? 0)) return false;
+                    for (int i = 0; i < count; i++)
+                        if (!SameType(leftArguments[i], rightArguments[i])) return false;
+                    return true;
+                }
+
+                bool Matches(ProcScope declaration)
+                {
+                    if (declaration.IsExtension || declaration.IsStatic != isStatic ||
+                        declaration.TemplateParameters?.Length > 0 || declaration.parameters.Count != parameters.Length ||
+                        !SameType(declaration.return_type, returnType)) return false;
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        var parameter = parameters[i];
+                        var kind = parameter.is_params ? parametr_kind.params_parametr :
+                            parameter.parameter_type == PascalABCCompiler.SemanticTree.parameter_type.var ? parametr_kind.var_parametr :
+                            parameter.is_const ? parametr_kind.const_parametr : parametr_kind.none;
+                        if (declaration.parameters[i].param_kind != kind ||
+                            !SameType(declaration.parameters[i].sc as TypeScope, parameterTypes[i])) return false;
+                    }
+                    return true;
+                }
+
+                var matches = candidates.OfType<ProcScope>()
+                    .Select(candidate => candidate is ProcRealization realization ? realization.def_proc : candidate)
+                    .Distinct().Where(Matches).Take(2).ToArray();
+                // Preserve the actual declaration's aliases, default values and documentation.
+                return matches.Length == 1 && !matches[0].IsDocumentationHidden ? matches[0].Description : null;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
         private TypeScope SemanticDisplayOwner(type_node owner, SymScope scope)
         {
             if (owner == null || owner.is_generic_type_definition) return null;
