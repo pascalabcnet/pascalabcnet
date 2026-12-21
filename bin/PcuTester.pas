@@ -63,8 +63,6 @@ begin
   
   var comp := new Compiler();
   comp.InternalDebug.SkipPCUErrors := False;
-  // TODO: Флаг ниже вызывает ошибку при компиляции School.pas 
-  // comp.InternalDebug.IncludeDebugInfoInPCU := False;
   comp.InternalDebug.CodeGeneration := False;
   
   var co := new CompilerOptions();

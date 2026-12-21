@@ -469,8 +469,7 @@ namespace PascalABCCompiler.PCU
             fbw.Write((Int64)0);//CRC32
             fbw.Write(pcu_file.UseRtlDll);
             fbw.Write(pcu_file.IncludeDebugInfo);
-            if (pcu_file.IncludeDebugInfo)
-                fbw.Write(pcu_file.SourceFileName);
+            fbw.Write(pcu_file.SourceFileName ?? string.Empty);
 
             fbw.Write(pcu_file.languageName);
 
@@ -2800,7 +2799,7 @@ namespace PascalABCCompiler.PCU
             internal_interface ii = tn.get_internal_interface(internal_interface_kind.unsized_array_interface);
             if (ii != null)
             {
-                return sizeof(byte) + 4 * 4 + GetSizeOfReference(tn.element_type) + 4;
+                return sizeof(byte) + (pcu_file.IncludeDebugInfo ? 4 * 4 : 0) + GetSizeOfReference(tn.element_type) + 4;
             }
             return sizeof(byte) + sizeof(int);
         }

@@ -1149,7 +1149,7 @@ internal static partial class Program
             .Replace("example.package", RootId.ToLowerInvariant(), StringComparison.Ordinal)
             .Replace("1.2.3", "1.0.0", StringComparison.Ordinal)
             .Replace("2.0.0", "1.1.0", StringComparison.Ordinal)
-            .Replace(@"..\units\u_directive_package.pas", "u_directive_package.pas", StringComparison.Ordinal);
+            .Replace(@"..\..\units\u_directive_package.pas", "u_directive_package.pas", StringComparison.Ordinal);
             // Legacy fixtures permit directives after uses/unit headers. Modern
             // copies obey the new header-only rule; original files stay untouched.
             string[] lines = text.Split('\n');
@@ -1160,7 +1160,7 @@ internal static partial class Program
         foreach (string fixture in new[] {
             "directive_package_same_version.pas",
             "usesunits/use_directive_package.pas",
-            "errors/err_directive_package_unit_conflict.pas"
+            "errors/semantic/err_directive_package_unit_conflict.pas"
         })
         {
             bool conflict = fixture.StartsWith("errors/", StringComparison.Ordinal);

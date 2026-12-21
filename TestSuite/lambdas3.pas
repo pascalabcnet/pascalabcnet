@@ -1,4 +1,4 @@
-var i: integer;
+п»їvar i: integer;
 procedure test;
 begin
   Inc(i);
@@ -6,7 +6,7 @@ end;
 
 procedure Cycle(p: procedure);
 begin
-  10.Times.ForEach(x->p()); // Всё остальное работает
+  10.Times.ForEach(x->p()); // Р’СЃС‘ РѕСЃС‚Р°Р»СЊРЅРѕРµ СЂР°Р±РѕС‚Р°РµС‚
 end;
 
 begin

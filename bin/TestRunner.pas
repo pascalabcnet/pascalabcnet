@@ -9,6 +9,7 @@
 {$reference LanguageIntegrator.dll}
 
 uses PascalABCCompiler, System.IO, System.Diagnostics;
+uses TestRunnerUtils in '..\tests\LegacyTestRunnerTests\TestRunnerUtils.pas';
 
 type
   LanguageTestsInfo = auto class
@@ -26,11 +27,6 @@ var
 var
   PathSeparator: string := Path.DirectorySeparatorChar;
 
-function IsUnix: boolean;
-begin
-  Result := (System.Environment.OSVersion.Platform = System.PlatformID.Unix) or (System.Environment.OSVersion.Platform = System.PlatformID.MacOSX);  
-end;
-
 function GetCurrentLanguageInfo(dir: string): LanguageTestsInfo;
 begin
   var configDict := &File.ReadLines(dir + PathSeparator + 'testsettings.config')
@@ -42,18 +38,11 @@ begin
   Result := new LanguageTestsInfo(languageInformation.Name, languageInformation.FilesExtensions, languageInformation.CommentSymbol);
 end;
 
-function GetFilesByExtensions(path: string; extensions: array of string; searchOption: SearchOption := System.IO.SearchOption.TopDirectoryOnly): array of string;
-begin
-  Result := extensions.SelectMany(ext -> Directory.GetFiles(path, $'*{ext}', searchOption)).ToArray();
-end;
-
 function GetCodeExamplesDir: string;
 begin
   var dir := Path.GetDirectoryName(GetEXEFileName());
   Result := (new DirectoryInfo(dir)).Parent.FullName + PathSeparator + 'CodeExamples' + PathSeparator + CurrentLanguageInfo.languageName;
 end;
-
-{$include '..\tests\LegacyTestRunnerTests\ExpectedDiagnosticHeader.inc'}
 
 procedure CompileErrorTests(withide: boolean);
 begin
@@ -62,14 +51,12 @@ begin
   if not Directory.Exists(dir) then exit;
   
   var commentSymbol := CurrentLanguageInfo.commentSymbol;
-  var files := GetFilesByExtensions(dir, CurrentLanguageInfo.languageExtensions);
+  var files := GetErrorTestFiles(dir, CurrentLanguageInfo.languageExtensions);
   for var i := 0 to files.Length - 1 do
   begin
     var comp := new Compiler();
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
-      continue;
-    if content.StartsWith(commentSymbol + 'exclude') then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var errorMessage := '';
     if content.StartsWith(commentSymbol + '!') then
@@ -92,19 +79,30 @@ begin
       System.Windows.Forms.MessageBox.Show('Compilation of error sample ' + files[i] + ' was successfull' + System.Environment.NewLine);
       Halt();
     end
-    else if comp.ErrorsList.Count = 1 then
+    else
     begin
-      if comp.ErrorsList[0].GetType() = typeof(PascalABCCompiler.Errors.CompilerInternalError) then
+      var category := GetErrorTestCategory(files[i]);
+      if not MatchesErrorCategory(comp.ErrorsList[0], category) then
       begin
+        var message := 'Error sample ' + files[i] + ' is in ' + category + ' folder, but error base class is ' + comp.ErrorsList[0].GetType().FullName;
         if nogui then
-          raise new Exception('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
-        System.Windows.Forms.MessageBox.Show('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+          raise new Exception(message);
+        System.Windows.Forms.MessageBox.Show(message);
       end;
-      if (errorMessage <> '') and not MatchesExpectedErrorDiagnostic(errorMessage, comp.ErrorsList[0].Message) then
+      if comp.ErrorsList.Count = 1 then
       begin
-        if nogui then
-          raise new Exception('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
-        System.Windows.Forms.MessageBox.Show('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+        if comp.ErrorsList[0].GetType() = typeof(PascalABCCompiler.Errors.CompilerInternalError) then
+        begin
+          if nogui then
+            raise new Exception('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+          System.Windows.Forms.MessageBox.Show('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+        end;
+        if (errorMessage <> '') and not MatchesExpectedErrorDiagnostic(errorMessage, comp.ErrorsList[0].Message) then
+        begin
+          if nogui then
+            raise new Exception('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+          System.Windows.Forms.MessageBox.Show('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+        end;
       end;
     end;
     if i mod 50 = 0 then
@@ -126,7 +124,7 @@ begin
     if IsUnix then
       Println('Compile file ' + files[i]);
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     if content.StartsWith(commentSymbol + 'nopabcrtl') and withdll then
       continue;
@@ -188,7 +186,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -300,7 +298,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -334,7 +332,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;

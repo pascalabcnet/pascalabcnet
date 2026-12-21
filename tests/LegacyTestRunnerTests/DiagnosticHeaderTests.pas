@@ -1,4 +1,7 @@
-{$include ExpectedDiagnosticHeader.inc}
+{$reference '..\..\bin\Errors.dll'}
+{$reference '..\..\bin\Compiler.dll'}
+
+uses TestRunnerUtils in 'TestRunnerUtils.pas';
 
 begin
   foreach var commentSymbol in new string[]('//', '#') do
@@ -23,5 +26,13 @@ begin
   assert(not MatchesExpectedErrorDiagnostic('contains: Eto.WinForms.dll | ', 'Eto.WinForms.dll'));
   assert(MatchesExpectedErrorDiagnostic('Exact message', ' Exact message '));
   assert(not MatchesExpectedErrorDiagnostic('Exact message', 'Exact message with an extra detail'));
-  Println('PASS diagnostic headers: CRLF, LF, CR, mixed endings and EOF; Pascal and SPython markers');
+  assert(FirstLine(#13#10'first non-empty') = 'first non-empty');
+  assert(ShouldSkipTest('//exclude' + #10, '//', false));
+  assert(ShouldSkipTest('//winonly' + #10, '//', true));
+  assert(not ShouldSkipTest('//winonly' + #10, '//', false));
+  assert(not ShouldSkipTest('begin end.', '//', true));
+  assert(GetErrorTestCategory(System.IO.Path.Combine('errors', 'syntax', 'a.pas')) = 'syntax');
+  assert(GetErrorTestCategory(System.IO.Path.Combine('errors', 'semantic', 'a.pas')) = 'semantic');
+  assert(GetErrorTestCategory(System.IO.Path.Combine('errors', 'a.pas')) = '');
+  Println('PASS TestRunnerUtils: diagnostic headers, skip markers and error test categories');
 end.
