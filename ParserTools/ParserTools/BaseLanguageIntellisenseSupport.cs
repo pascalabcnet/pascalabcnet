@@ -890,7 +890,9 @@ namespace PascalABCCompiler.Parsers
                         sb.Append("static ");
                     else
                         sb.Append("var ");
-                    sb.Append(GetTopScopeName(scope.TopScope) + scope.Name + ": " + type_name);
+                    string fieldOwner = UseCompactPascalSignatures && scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
+                        ? GetSimpleDescriptionWithoutNamespace(owner) + "." : GetTopScopeName(scope.TopScope);
+                    sb.Append(fieldOwner + scope.Name + ": " + type_name);
                     append_modifiers(sb, scope);
                     //if (scope.IsStatic) sb.Append("; static");
                     if (scope.IsReadOnly) sb.Append("; readonly");

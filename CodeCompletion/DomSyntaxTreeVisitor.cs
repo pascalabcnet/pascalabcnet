@@ -401,6 +401,9 @@ namespace CodeCompletion
                 if (resolved == null) return null;
                 var declaration = namespaceDeclaration ?? scope as ElementScope;
                 if (declaration?.IsDocumentationHidden == true) return null;
+                // Keep an explicitly declared alias when it denotes the resolved type.
+                if (declaration?.sc is TypeSynonim alias && alias.GetLeafActType()?.IsTypeStrictEqual(resolved) == true)
+                    resolved = alias;
                 var owner = kind == SymbolKind.Field || kind == SymbolKind.Constant || namespaceDeclaration != null ? declaration?.topScope : null;
                 if (kind == SymbolKind.Field && owner == null) return null;
                 var display = new ElementScope(new SymInfo(name, kind, ""), resolved, constantValue, owner);

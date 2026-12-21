@@ -417,6 +417,15 @@ end.";
             Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
             Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
 
+            var aliases = @"type ByteAction = byte -> ();
+var action: ByteAction;
+begin
+  if action <> nil then action(2);
+end.";
+            var aliasModel = controller.CompileOpenDocument(file, aliases, false);
+            Hover(aliasModel, aliases, "action: ByteAction", true, "var action: ByteAction");
+            Hover(aliasModel, aliases, "action <> nil", true, "var action: ByteAction");
+
             var genericProperties = @"type Holder<T, TKey> = class
   data: T;
   class shared: T;
