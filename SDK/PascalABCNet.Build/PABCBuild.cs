@@ -4,4 +4,5 @@ namespace PascalABCNet.Build;
 public sealed class PABCBuild
 {
     public BuildResult Build(string projectFile) => new BuildPipeline().Build(projectFile);
+    public BuildResult Build(string projectFile, string? configuration) => new BuildPipeline().Build(projectFile, configuration);
 }

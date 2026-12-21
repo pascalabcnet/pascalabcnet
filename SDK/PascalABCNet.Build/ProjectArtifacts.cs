@@ -4,9 +4,9 @@ namespace PascalABCNet.Build;
 internal static class ProjectArtifacts
 {
     public static string OutputDirectory(ProjectDescription project) =>
-        Path.Combine(project.Directory, "bin", project.TargetFramework);
+        Path.Combine(project.Directory, "bin", project.Configuration, project.TargetFramework);
     public static string IntermediateDirectory(ProjectDescription project) =>
-        Path.Combine(project.Directory, "obj", project.TargetFramework);
+        Path.Combine(project.Directory, "obj", project.Configuration, project.TargetFramework);
     public static string RestoreDirectory(ProjectDescription project) =>
         Path.Combine(IntermediateDirectory(project), "restore");
 
@@ -17,7 +17,9 @@ internal static class ProjectArtifacts
         CheckNotLink(project.Directory, project.ProjectFile);
         foreach (var directory in directories)
         {
-            CheckNotLink(Path.GetDirectoryName(directory)!, project.ProjectFile);
+            var configurationDirectory = Path.GetDirectoryName(directory)!;
+            CheckNotLink(Path.GetDirectoryName(configurationDirectory)!, project.ProjectFile);
+            CheckNotLink(configurationDirectory, project.ProjectFile);
             ValidateTree(directory, project);
         }
         foreach (var directory in directories)

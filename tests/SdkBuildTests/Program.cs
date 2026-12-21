@@ -9,6 +9,10 @@ using PascalABCNet.PackageServices;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
+// Ермаков — начало: 2026-12-21 19:21:28 +03:00. Проверка API конфигураций в отдельном процессе.
+if (args.Length == 4 && args[0] == "--configuration-api") return ConfigurationTests.ApiChild(args);
+// Ермаков — конец: 2026-12-21 19:21:28 +03:00.
+
 // Ермаков — начало: 2026-12-14 19:08:15 +03:00. Проверка стадий SDK в отдельном процессе.
 if (args.Length >= 3 && args[0] == "--pipeline")
 {
@@ -173,7 +177,7 @@ try
     await Failure(Project("unit-main", "unit Sample; interface implementation end."), "главный файл", 0);
     await Failure(Project("syntax", "begin Println(; end."), "PABC1001", 0);
     string stale = Project("stale", "begin Println(UnknownIdentifier); end.");
-    string staleOutput = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(stale)!, "bin", "net10.0")).FullName;
+    string staleOutput = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(stale)!, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0")).FullName;
     File.WriteAllText(Path.Combine(staleOutput, "Program.exe"), "old output");
     await Failure(stale, "PABC1001", 1);
     var ordinary = await Run([Self(), "--ordinary", Path.Combine(Path.GetDirectoryName(repeated)!, "Program.pas")]);
@@ -194,7 +198,7 @@ try
     string restoreProjectDirectory = Path.GetDirectoryName(restoreOnly)!;
     File.WriteAllText(Path.Combine(restoreProjectDirectory, "Unit1.pas"), "{$package Sdk.TestDependency 1.0.0}\nunit Unit1; interface implementation end.");
     var restore = await Run([Self(), "--pipeline", "restore", restoreOnly]);
-    string restoreDirectory = Path.Combine(restoreProjectDirectory, "obj", "net10.0", "restore");
+    string restoreDirectory = Path.Combine(restoreProjectDirectory, "obj", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0", "restore");
     Check(restore.Code == 0 && File.Exists(Path.Combine(restoreDirectory, "project.assets.json")), "API restore collects project and module requirements without semantic compilation: " + restore.Text);
     Check(restore.Text.Contains("RESTORE_OPERATIONS=1"), "restore performs one operation");
     Check(!Directory.Exists(Path.Combine(restoreProjectDirectory, "bin")), "restore does not compile or create bin");
@@ -240,8 +244,8 @@ try
     }
 
     string combinedDirectory = Path.GetDirectoryName(combined)!;
-    string binTarget = Path.Combine(combinedDirectory, "bin", "net10.0");
-    string objTarget = Path.Combine(combinedDirectory, "obj", "net10.0");
+    string binTarget = Path.Combine(combinedDirectory, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0");
+    string objTarget = Path.Combine(combinedDirectory, "obj", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0");
     File.WriteAllText(Path.Combine(objTarget, "extra-generated.tmp"), "artifact");
     string otherOutput = Directory.CreateDirectory(Path.Combine(combinedDirectory, "bin", "net9.0")).FullName;
     string otherIntermediate = Directory.CreateDirectory(Path.Combine(combinedDirectory, "obj", "net9.0")).FullName;
@@ -258,19 +262,19 @@ try
     Check(cleanAgain.Code == 0 && cleanAgain.Text.Contains("Clean succeeded"), "CLI clean is idempotent");
     string missingSourceProject = Project("clean-missing-source");
     File.Delete(Path.Combine(Path.GetDirectoryName(missingSourceProject)!, "Program.pas"));
-    string missingSourceArtifacts = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(missingSourceProject)!, "bin", "net10.0")).FullName;
+    string missingSourceArtifacts = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(missingSourceProject)!, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0")).FullName;
     File.WriteAllText(Path.Combine(missingSourceArtifacts, "old.exe"), "artifact");
     var missingSourceClean = await Run([cliFile, "clean", missingSourceProject]);
     Check(missingSourceClean.Code == 0 && !Directory.Exists(missingSourceArtifacts), "clean works without main source");
     string protectedProject = Project("clean-protected");
-    string protectedBin = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(protectedProject)!, "bin", "net10.0")).FullName;
-    string protectedObj = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(protectedProject)!, "obj", "net10.0")).FullName;
+    string protectedBin = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(protectedProject)!, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0")).FullName;
+    string protectedObj = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(protectedProject)!, "obj", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0")).FullName;
     File.WriteAllText(Path.Combine(protectedBin, "artifact.txt"), "keep on failed preflight");
     File.WriteAllText(Path.Combine(protectedObj, "User.pas"), "begin end.");
     var protectedClean = await Run([cliFile, "clean", protectedProject]);
     Check(protectedClean.Code == 1 && File.Exists(Path.Combine(protectedBin, "artifact.txt")) && File.Exists(Path.Combine(protectedObj, "User.pas")), "clean preflights both trees and refuses misplaced source");
     string linkProject = Project("clean-link");
-    string linkBin = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(linkProject)!, "bin", "net10.0")).FullName;
+    string linkBin = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(linkProject)!, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0")).FullName;
     string external = Directory.CreateDirectory(Path.Combine(work, "outside-artifacts")).FullName;
     File.WriteAllText(Path.Combine(external, "keep.txt"), "external data");
     string link = Path.Combine(linkBin, "external");
@@ -292,6 +296,9 @@ try
     }
     // Ермаков — конец: 2026-12-14 19:08:15 +03:00.
 
+    // Ермаков — начало: 2026-12-21 19:21:28 +03:00. Проверки Debug/Release и AssemblyName.
+    await ConfigurationTests.RunAsync(work, cliFile, Self(), Check, Run);
+    // Ермаков — конец: 2026-12-21 19:21:28 +03:00.
     Console.WriteLine($"PASS: {checks} SDK checks.");
     return 0;
 
@@ -313,12 +320,12 @@ try
         var result = await Run([Self(), "--build", file]);
         Check(result.Code == 0, "build " + file + "\n" + result.Text);
         Check(result.Text.Contains("RESTORE_OPERATIONS=1"), "exactly one restore operation\n" + result.Text);
-        string output = Path.Combine(directory, "bin", "net10.0", "Program.exe");
+        string output = Path.Combine(directory, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0", "Program.exe");
         var run = await Run([output]);
         Check(run.Code == 0 && run.Text.Trim().Replace("\r", "") == expected, "runtime " + file + "\n" + run.Text);
-        Check(File.Exists(Path.Combine(directory, "obj", "net10.0", "restore", "project.assets.json")), "restore in obj");
+        Check(File.Exists(Path.Combine(directory, "obj", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0", "restore", "project.assets.json")), "restore in obj");
         // Ермаков — начало: 2026-12-14 19:08:15 +03:00. Пакетные DLL остаются в NuGet cache.
-        Check(!File.Exists(Path.Combine(directory, "bin", "net10.0", "TestRoot.dll")) && !File.Exists(Path.Combine(directory, "bin", "net10.0", "TestDependency.dll")), "no package DLL copies in bin");
+        Check(!File.Exists(Path.Combine(directory, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0", "TestRoot.dll")) && !File.Exists(Path.Combine(directory, "bin", /* Ермаков — начало: 2026-12-21 19:21:28 +03:00. */ "Debug", /* Ермаков — конец: 2026-12-21 19:21:28 +03:00. */ "net10.0", "TestDependency.dll")), "no package DLL copies in bin");
         if (File.Exists(Path.ChangeExtension(output, ".deps.json")))
         {
             using var runtimeConfig = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.ChangeExtension(output, ".runtimeconfig.json")));

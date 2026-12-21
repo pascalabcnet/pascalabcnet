@@ -10,6 +10,8 @@ public sealed record ProjectDescription(string ProjectFile, string MainFile, str
     string OutputType, string Platform, IReadOnlyList<PackageRequirement> PackageReferences)
 {
     public string Directory => Path.GetDirectoryName(ProjectFile)!;
+    public string Configuration { get; init; } = "Debug";
+    public string AssemblyName { get; init; } = Path.GetFileNameWithoutExtension(MainFile);
 }
 
 public sealed class ProjectException(string message, string file, int line = 1, int column = 1) : Exception(message)
@@ -24,7 +26,7 @@ public static class ProjectLoader
 {
     public static ProjectDescription LoadProject(string file) => LoadProject(file, requireMainFile: true);
 
-    internal static ProjectDescription LoadProject(string file, bool requireMainFile)
+    internal static ProjectDescription LoadProject(string file, bool requireMainFile, string? configuration = null)
     {
         file = Path.GetFullPath(file);
         XDocument document;
@@ -40,7 +42,7 @@ public static class ProjectLoader
         if (root.Name != "PascalProject") Fail(root, "Ожидается корень PascalProject.");
         Attributes(root, "FormatVersion");
         if ((string?)root.Attribute("FormatVersion") != "1") Fail(root, "Поддерживается только FormatVersion=\"1\".");
-        var names = new[] { "MainFile", "TargetFramework", "OutputType", "Platform", "PackageReferences" };
+        var names = new[] { "MainFile", "TargetFramework", "OutputType", "Platform", "PackageReferences", "Configuration", "AssemblyName" };
         foreach (var child in root.Elements())
             if (!names.Contains(child.Name.ToString())) Fail(child, "Неизвестное поле: " + child.Name);
         foreach (var group in root.Elements().GroupBy(e => e.Name))
@@ -57,6 +59,16 @@ public static class ProjectLoader
         }
         string main = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, Scalar("MainFile")));
         string tfm = Scalar("TargetFramework"), type = Scalar("OutputType"), platform = Scalar("Platform");
+        string selectedConfiguration = root.Element("Configuration") == null ? "Debug" : Scalar("Configuration");
+        string assemblyName = root.Element("AssemblyName") == null ? Path.GetFileNameWithoutExtension(main) : Scalar("AssemblyName");
+        // Validate XML values even if a command-line override was supplied.
+        if (!IsConfiguration(selectedConfiguration)) Fail(root.Element("Configuration")!, "Configuration должна быть Debug или Release.");
+        if (!IsAssemblyName(assemblyName)) Fail(root.Element("AssemblyName") ?? root.Element("MainFile")!, "AssemblyName должно быть безопасным именем файла без пути и расширения .exe/.dll/.pdb.");
+        if (configuration != null)
+        {
+            if (!IsConfiguration(configuration)) Fail(root, "Configuration должна быть Debug или Release.");
+            selectedConfiguration = configuration;
+        }
         var packages = new List<PackageRequirement>();
         if (root.Element("PackageReferences") is { } references)
         {
@@ -77,7 +89,8 @@ public static class ProjectLoader
                 if (previous == null) packages.Add(new PackageRequirement(id, version));
             }
         }
-        var project = new ProjectDescription(file, main, tfm, type, platform, packages);
+        var project = new ProjectDescription(file, main, tfm, type, platform, packages)
+        { Configuration = selectedConfiguration, AssemblyName = assemblyName };
         ValidateProject(project, requireMainFile);
         return project;
 
@@ -93,6 +106,20 @@ public static class ProjectLoader
         }
     }
 
+    internal static bool IsConfiguration(string? configuration) => configuration is "Debug" or "Release";
+
+    private static bool IsAssemblyName(string? name)
+    {
+        // Use portable Windows/Unix filename rules, not the current OS's permissive subset.
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 120 || name != name.Trim() ||
+            name.EndsWith('.') || name.Any(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c))) return false;
+        if (new[] { ".exe", ".dll", ".pdb" }.Contains(Path.GetExtension(name), StringComparer.OrdinalIgnoreCase)) return false;
+        string firstPart = name.Split('.')[0].ToUpperInvariant();
+        return firstPart.Length != 0 && firstPart is not ("CON" or "PRN" or "AUX" or "NUL" or "CLOCK$") &&
+            !(firstPart.Length == 4 && (firstPart.StartsWith("COM") || firstPart.StartsWith("LPT")) &&
+              "123456789¹²³".Contains(firstPart[3]));
+    }
+
     public static void ValidateProject(ProjectDescription project) => ValidateProject(project, requireMainFile: true);
 
     private static void ValidateProject(ProjectDescription project, bool requireMainFile)
@@ -101,6 +128,8 @@ public static class ProjectLoader
         Require(project.TargetFramework == "net10.0", "Прототип поддерживает только TargetFramework=net10.0.");
         Require(project.OutputType == "Exe", "Прототип поддерживает только OutputType=Exe.");
         Require(project.Platform == "Core", "Прототип поддерживает только Platform=Core.");
+        Require(IsConfiguration(project.Configuration), "Configuration должна быть Debug или Release.");
+        Require(IsAssemblyName(project.AssemblyName), "Некорректное AssemblyName: " + project.AssemblyName);
         Require(Path.GetExtension(project.MainFile).Equals(".pas", StringComparison.OrdinalIgnoreCase), "MainFile должен быть файлом .pas.");
         if (requireMainFile)
             Require(File.Exists(project.MainFile), "Главный файл не найден: " + project.MainFile);

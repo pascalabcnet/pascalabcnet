@@ -117,9 +117,54 @@
 
 Нет --no-build/--no-restore, отмены процесса или параллельных операций на одном output. Clean не является транзакцией при IO-ошибке после начала удаления. Bin/obj данного TFM общие для проектов в одной папке и зарезервированы под generated artifacts. Cache-based build/run не является publish и не переносим без доступного NuGet cache. Не выполняется trimming по реально вызванным методам: выбираются assets NuGet для TFM/RID/графа.
 
+## 2026-12-21 19:21:28 +03:00 — Debug/Release, AssemblyName и разделение результатов
+
+### Задача и решения
+
+Первый следующий этап SDK: явная конфигурация и имя результата с использованием существующих настроек компилятора. Без MSBuild evaluation, новых optimizers, resolver и изменения cache-based модели NuGet.
+
+- Необязательные XML-поля Configuration и AssemblyName в FormatVersion=1. Приоритет Configuration: CLI/API override → XML → Debug.
+- Имя сборки по умолчанию — basename главного .pas. Явное имя не содержит пути/исполняемого расширения, недопустимых символов и Windows device names; точки, пробелы и Unicode разрешены; длина до 120 символов.
+- Старые публичные API сохранены; добавлены overloads с configuration. Новый loader валидирует XML даже при override.
+- Debug использует CompilerOptions.Debug=true: DEBUG, штатные debug attributes/Portable PDB. Release использует false: RELEASE и без PDB. Специальный ForDebugging и новые оптимизации не включаются.
+- Build/restore/run/clean выбирают одну конфигурацию, общий package collector использует тот же флаг Debug, что и parser компилятора.
+- Layout: bin/<Configuration>/net10.0 и obj/<Configuration>/net10.0/restore. Clean удаляет только выбранную конфигурацию/TFM; добавлена проверка нового уровня пути на symlink/junction.
+- Это намеренное изменение прежнего неявного Release/default layout. Старые bin/net10.0 и obj/net10.0 не удаляются и не мигрируют автоматически.
+- PackageRestoreService и compiler/runtime services не менялись; DLL пакетов остаются в локальном NuGet cache.
+
+### Файлы
+
+| Файл | Изменение |
+|---|---|
+| [ProjectDescription.cs](PascalABCNet.Build/ProjectDescription.cs) | Configuration/AssemblyName, defaults и строгая валидация |
+| [BuildPipeline.cs](PascalABCNet.Build/BuildPipeline.cs) | Общий выбор конфигурации, Debug и OutputFileName компилятора |
+| [PABCBuild.cs](PascalABCNet.Build/PABCBuild.cs) | Совместимый overload configuration |
+| [ProjectArtifacts.cs](PascalABCNet.Build/ProjectArtifacts.cs) | Config-specific bin/obj и проверки clean |
+| [CLI Program.cs](PascalABCNet.Cli/Program.cs) | --configuration до --, одинаково для четырёх команд |
+| [Configurations](Samples/Configurations/) | Пример Configured.Hello с условным выводом режима |
+| [ConfigurationTests.cs](../tests/SdkBuildTests/ConfigurationTests.cs) | Валидация, реальная сборка/запуск, PDB metadata, override, изоляция |
+| [SDK tests Program.cs](../tests/SdkBuildTests/Program.cs) | Переход SDK assertions на Debug layout; обычный compiler-сценарий оставлен без изменений |
+| [README.md](README.md), [DESIGN.md](DESIGN.md) | Контракт, команды, defaults и совместимость |
+
+Все новые изменения в tests вне SDK помечены парными комментариями «Ермаков» с временем. Исходники Compiler/NETGenerator/NuGet и старые IDE-проекты в этом этапе не изменяются.
+
+### Проверки
+
+- Первая сборка остановилась на прежнем Localization/MakeLangResFile, код 9009. Существующий генератор запущен из Utils/DefaultLanguageResMaker; исходники локализации не менялись.
+- После подготовки локализации SDK/tests собраны: 0 ошибок, 169 предупреждений существующих проектов.
+- Полный SDK smoke runner: `PASS: 180 SDK checks.` (первый расширенный прогон — 177, после дополнительных проверок — 180).
+- Реальный CLI sample Configurations в Debug и Release запущен успешно: правильный режим и AssemblyName=Configured.Hello в обоих случаях.
+- Проверены defines, условные пакеты модулей, один restore на build, custom AssemblyName с точками/кириллицей/пробелами, Portable PDB с sequence points только в Debug, раздельные bin/obj, сохранение другой конфигурации и старой раскладки, отказ clean на configuration-level junction.
+- При одном повторе build/test пересеклись во времени: Windows заблокировала SdkBuildTests.dll, MSB3021/MSB3027. Финальный последовательный прогон завершён успешно: сборка 0 предупреждений/0 ошибок, `PASS: 180 SDK checks.`
+- Полные NuGet regressions и legacy build повторно не запускаются: исходники компилятора и package services не менялись. Обычный directive-driven compiler-сценарий входит в SDK smoke tests.
+- Whitespace check прошёл. Проверена парность новых маркеров «Ермаков»: 14 пар в Program.cs и одна пара вокруг нового ConfigurationTests.cs. Коммитов не создавалось.
+
+### Ограничения
+
+Конфигурации только Debug/Release, имя результата не является DLL reference или ProjectReference. Произвольные выходные пути, новые оптимизации и debugger-интеграция не добавлены. Layout остаётся общим для проектов одной конфигурации/TFM в одной папке; разные AssemblyName не дают отдельного project graph/output ownership. Нет автопереноса или удаления результатов старой раскладки. Коммиты не создаются.
+
 ## Обсуждённые идеи — ещё не реализованы
 
-- Добавить согласованную конфигурацию Debug/Release.
 - Улучшить структурированную диагностику.
 - Затем рассмотреть Library, ProjectReference и IDE-адаптеры.
 

@@ -10,22 +10,28 @@ namespace PascalABCNet.Build;
 /// <summary>Shared stages for all SDK commands. Not safe for parallel in-process compilation.</summary>
 public sealed class BuildPipeline
 {
-    public BuildResult Build(string projectFile) => Execute(projectFile,
-        diagnostics => BuildCore(projectFile, diagnostics),
+    public BuildResult Build(string projectFile) => Build(projectFile, configuration: null);
+
+    public BuildResult Build(string projectFile, string? configuration) => Execute(projectFile,
+        diagnostics => BuildCore(projectFile, configuration, diagnostics),
         diagnostics => new BuildResult(false, null, diagnostics));
 
-    public RestoreResult Restore(string projectFile) => Execute(projectFile, diagnostics =>
+    public RestoreResult Restore(string projectFile) => Restore(projectFile, configuration: null);
+
+    public RestoreResult Restore(string projectFile, string? configuration) => Execute(projectFile, diagnostics =>
     {
-        var state = PrepareCompilation(ProjectLoader.LoadProject(projectFile));
+        var state = PrepareCompilation(ProjectLoader.LoadProject(projectFile, requireMainFile: true, configuration));
         var packages = CollectPackageRequirements(state);
         var graph = RestorePackages(state.Project, packages.Requirements, diagnostics);
         return new RestoreResult(!HasErrors(diagnostics), HasErrors(diagnostics) ? null : graph.AssetsFilePath, diagnostics);
     }, diagnostics => new RestoreResult(false, null, diagnostics));
 
     /// <summary>Builds first, inherits console streams, waits, and returns the application's exit code.</summary>
-    public RunResult Run(string projectFile, IReadOnlyList<string>? arguments = null) => Execute(projectFile, diagnostics =>
+    public RunResult Run(string projectFile, IReadOnlyList<string>? arguments = null) => Run(projectFile, arguments, configuration: null);
+
+    public RunResult Run(string projectFile, IReadOnlyList<string>? arguments, string? configuration) => Execute(projectFile, diagnostics =>
     {
-        var build = BuildCore(projectFile, diagnostics);
+        var build = BuildCore(projectFile, configuration, diagnostics);
         if (!build.Success)
             return new RunResult(false, null, diagnostics);
         var start = new ProcessStartInfo("dotnet")
@@ -41,21 +47,23 @@ public sealed class BuildPipeline
         return new RunResult(process.ExitCode == 0, process.ExitCode, diagnostics);
     }, diagnostics => new RunResult(false, null, diagnostics));
 
-    public CleanResult Clean(string projectFile)
+    public CleanResult Clean(string projectFile) => Clean(projectFile, configuration: null);
+
+    public CleanResult Clean(string projectFile, string? configuration)
     {
         var deleted = new List<string>();
         return Execute(projectFile, diagnostics =>
         {
             // Clean needs valid project metadata, but never a parser, compiler or NuGet restore.
-            var project = ProjectLoader.LoadProject(projectFile, requireMainFile: false);
+            var project = ProjectLoader.LoadProject(projectFile, requireMainFile: false, configuration);
             ProjectArtifacts.Clean(project, deleted);
             return new CleanResult(true, deleted, diagnostics);
         }, diagnostics => new CleanResult(false, deleted, diagnostics));
     }
 
-    private static BuildResult BuildCore(string projectFile, List<BuildDiagnostic> diagnostics)
+    private static BuildResult BuildCore(string projectFile, string? configuration, List<BuildDiagnostic> diagnostics)
     {
-        var state = PrepareCompilation(ProjectLoader.LoadProject(projectFile));
+        var state = PrepareCompilation(ProjectLoader.LoadProject(projectFile, requireMainFile: true, configuration));
         var packages = CollectPackageRequirements(state);
         var graph = RestorePackages(state.Project, packages.Requirements, diagnostics);
         if (HasErrors(diagnostics)) return new BuildResult(false, null, diagnostics);
@@ -71,6 +79,9 @@ public sealed class BuildPipeline
         var options = new CompilerOptions(project.MainFile, CompilerOptions.OutputType.ConsoleApplicaton)
         {
             OutputDirectory = ProjectArtifacts.OutputDirectory(project),
+            // OutputFileName's setter strips one extension: append .exe to preserve dotted AssemblyName.
+            OutputFileName = project.AssemblyName + ".exe",
+            Debug = project.Configuration == "Debug",
             SavePCU = false, SaveDocumentation = false, Rebuild = true, UseDllForSystemUnits = false
         };
         compiler.CompilerOptions = options;
