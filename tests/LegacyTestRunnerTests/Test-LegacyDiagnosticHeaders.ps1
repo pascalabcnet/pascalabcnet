@@ -26,13 +26,14 @@ if (-not $SkipRunnerBuild) {
 }
 
 $suite = Join-Path $stage 'suite'
-New-Item -ItemType Directory -Path (Join-Path $suite 'errors') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $suite 'errors\syntax') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $suite 'errors\semantic') -Force | Out-Null
 foreach ($directory in @('units', 'usesunits')) {
     New-Item -ItemType Directory -Path (Join-Path $suite $directory) -Force | Out-Null
 }
 # Exercise the same sibling-unit layout as the production package conflict test.
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'TestSuite\units\u_directive_package.pas') -Destination (Join-Path $suite 'units')
-Copy-Item -LiteralPath (Join-Path $repositoryRoot 'TestSuite\errors\err_directive_package_unit_conflict.pas') -Destination (Join-Path $suite 'errors')
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'TestSuite\errors\semantic\err_directive_package_unit_conflict.pas') -Destination (Join-Path $suite 'errors\semantic')
 # Pass 3 always bootstraps the shared reference fixtures, even in a tiny suite.
 $references = Join-Path $suite 'referencefixtures'
 New-Item -ItemType Directory -Path $references -Force | Out-Null
@@ -41,11 +42,11 @@ foreach ($name in @('ReferenceTransitiveLeaf.pas', 'ReferenceTransitiveRoot.pas'
 }
 [IO.File]::WriteAllText((Join-Path $suite 'testsettings.config'), 'languageName: PascalABC.NET')
 $warningSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot 'TestSuite\directive_unknown_warning.pas'))
-$errorSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot 'TestSuite\errors\err_directive_empty.pas'))
+$errorSource = [IO.File]::ReadAllText((Join-Path $repositoryRoot 'TestSuite\errors\syntax\err_directive_empty.pas'))
 foreach ($style in @('CRLF', 'LF', 'CR', 'mixed')) {
     foreach ($sample in @(
         @{ Source = $warningSource; Destination = (Join-Path $suite "warning_$style.pas") },
-        @{ Source = $errorSource; Destination = (Join-Path $suite "errors\error_$style.pas") }
+        @{ Source = $errorSource; Destination = (Join-Path $suite "errors\syntax\error_$style.pas") }
     )) {
         $lines = [regex]::Split($sample.Source, '\r\n|\r|\n')
         $text = New-Object Text.StringBuilder

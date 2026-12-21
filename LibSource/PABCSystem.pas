@@ -2797,7 +2797,7 @@ function Transpose<T>(a: array [,] of T): array [,] of T;
 // -----------------------------------------------------
 ///- function Rec(x1: T1, x2: T2,...): (T1,T2,...);
 /// Возвращает кортеж из элементов разных типов
-function Rec<T1, T2>(x1: T1; x2: T2): System.Tuple<T1, T2>;
+function Rec<T1, T2>(x1: T1; x2: T2): System.ValueTuple<T1, T2>;
 ///--
 function Rec<T1, T2, T3>(x1: T1; x2: T2; x3: T3): (T1, T2, T3);
 ///--
@@ -2892,38 +2892,38 @@ function __TypeCheckAndAssignForIsMatch<T>(obj: object; var res: T): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4>(
-    first: Tuple<T1, T2>; 
-    second: Tuple<T3, T4>;
+    first: System.ValueTuple<T1, T2>;
+    second: System.ValueTuple<T3, T4>;
     elemsToCompare: sequence of integer): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6>(
-    first: Tuple<T1, T2, T3>; 
-    second: Tuple<T4, T5, T6>;
+    first: System.ValueTuple<T1, T2, T3>;
+    second: System.ValueTuple<T4, T5, T6>;
     elemsToCompare: sequence of integer): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8>(
-    first: Tuple<T1, T2, T3, T4>; 
-    second: Tuple<T5, T6, T7, T8>;
+    first: System.ValueTuple<T1, T2, T3, T4>;
+    second: System.ValueTuple<T5, T6, T7, T8>;
     elemsToCompare: sequence of integer): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>(
-    first: Tuple<T1, T2, T3, T4, T5>; 
-    second: Tuple<T6, T7, T8, T9, T10>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5>;
+    second: System.ValueTuple<T6, T7, T8, T9, T10>;
     elemsToCompare: sequence of integer): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>(
-    first: Tuple<T1, T2, T3, T4, T5, T6>; 
-    second: Tuple<T7, T8, T9, T10, T11, T12>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5, T6>;
+    second: System.ValueTuple<T7, T8, T9, T10, T11, T12>;
     elemsToCompare: sequence of integer): boolean;
 
 ///--
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>(
-    first: Tuple<T1, T2, T3, T4, T5, T6, T7>; 
-    second: Tuple<T8, T9, T10, T11, T12, T13, T14>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5, T6, T7>;
+    second: System.ValueTuple<T8, T9, T10, T11, T12, T13, T14>;
     elemsToCompare: sequence of integer): boolean;
 
 
@@ -4838,7 +4838,7 @@ type
       
       // Без пробела при выводе полей
       if o_t.IsGenericType and ((o_t.GetGenericTypeDefinition=typeof(KeyValuePair<,>)) 
-        or (o_t.FullName.StartsWith('System.Tuple`')))
+        or o_t.FullName.StartsWith('System.Tuple`') or o_t.FullName.StartsWith('System.ValueTuple`'))
         then
       begin
         ContentsToString(o, prev, res);
@@ -5102,9 +5102,7 @@ begin
   
   var gen_args := t.GetGenericArguments;
   
-  //TODO t.IsClass, чтобы ValueTuple пока что не ловило
-  //if t.GetInterfaces.Contains(typeof(System.Runtime.CompilerServices.ITuple)) and t.IsClass then
-  if t.IsGenericType and t.IsClass and t.FullName.StartsWith('System.Tuple`') then  
+  if t.IsGenericType and (t.FullName.StartsWith('System.Tuple`') or t.FullName.StartsWith('System.ValueTuple`')) then
   begin
     res.Write('(');
     var any_gen_arg := false;
@@ -6429,17 +6427,17 @@ end;
 // -----------------------------------------------------------------------------
 //                Функции Rec для создания кортежей
 // -----------------------------------------------------------------------------
-function Rec<T1, T2>(x1: T1; x2: T2) := Tuple.Create(x1, x2);
+function Rec<T1, T2>(x1: T1; x2: T2) := System.ValueTuple.Create(x1, x2);
 
-function Rec<T1, T2, T3>(x1: T1; x2: T2; x3: T3) := Tuple.Create(x1, x2, x3);
+function Rec<T1, T2, T3>(x1: T1; x2: T2; x3: T3) := System.ValueTuple.Create(x1, x2, x3);
 
-function Rec<T1, T2, T3, T4>(x1: T1; x2: T2; x3: T3; x4: T4) := Tuple.Create(x1, x2, x3, x4);
+function Rec<T1, T2, T3, T4>(x1: T1; x2: T2; x3: T3; x4: T4) := System.ValueTuple.Create(x1, x2, x3, x4);
 
-function Rec<T1, T2, T3, T4, T5>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5) := Tuple.Create(x1, x2, x3, x4, x5);
+function Rec<T1, T2, T3, T4, T5>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5) := System.ValueTuple.Create(x1, x2, x3, x4, x5);
 
-function Rec<T1, T2, T3, T4, T5, T6>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5; x6: T6) := Tuple.Create(x1, x2, x3, x4, x5, x6);
+function Rec<T1, T2, T3, T4, T5, T6>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5; x6: T6) := System.ValueTuple.Create(x1, x2, x3, x4, x5, x6);
 
-function Rec<T1, T2, T3, T4, T5, T6, T7>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5; x6: T6; x7: T7) := Tuple.Create(x1, x2, x3, x4, x5, x6, x7);
+function Rec<T1, T2, T3, T4, T5, T6, T7>(x1: T1; x2: T2; x3: T3; x4: T4; x5: T5; x6: T6; x7: T7) := System.ValueTuple.Create(x1, x2, x3, x4, x5, x6, x7);
 
 // -----------------------------------------------------------------------------
 //                Функции Lst, LLst, Dict, KV, HSet, SSet
@@ -6555,8 +6553,8 @@ begin
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4>(
-    first: Tuple<T1, T2>; 
-    second: Tuple<T3, T4>;
+    first: System.ValueTuple<T1, T2>;
+    second: System.ValueTuple<T3, T4>;
     elemsToCompare: sequence of integer): boolean;
 begin
 Result := True;
@@ -6570,8 +6568,8 @@ end;
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6>(
-    first: Tuple<T1, T2, T3>; 
-    second: Tuple<T4, T5, T6>;
+    first: System.ValueTuple<T1, T2, T3>;
+    second: System.ValueTuple<T4, T5, T6>;
     elemsToCompare: sequence of integer): boolean;
 begin
   Result := True;
@@ -6586,8 +6584,8 @@ begin
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8>(
-    first: Tuple<T1, T2, T3, T4>; 
-    second: Tuple<T5, T6, T7, T8>;
+    first: System.ValueTuple<T1, T2, T3, T4>;
+    second: System.ValueTuple<T5, T6, T7, T8>;
     elemsToCompare: sequence of integer): boolean;
 begin
   Result := True;
@@ -6603,8 +6601,8 @@ begin
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>(
-    first: Tuple<T1, T2, T3, T4, T5>; 
-    second: Tuple<T6, T7, T8, T9, T10>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5>;
+    second: System.ValueTuple<T6, T7, T8, T9, T10>;
     elemsToCompare: sequence of integer): boolean;
 begin
   Result := True;
@@ -6621,8 +6619,8 @@ begin
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12>(
-    first: Tuple<T1, T2, T3, T4, T5, T6>; 
-    second: Tuple<T7, T8, T9, T10, T11, T12>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5, T6>;
+    second: System.ValueTuple<T7, T8, T9, T10, T11, T12>;
     elemsToCompare: sequence of integer): boolean;
 begin
   Result := True;
@@ -6640,8 +6638,8 @@ begin
 end;
 
 function __WildCardsTupleEqual<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14>(
-    first: Tuple<T1, T2, T3, T4, T5, T6, T7>; 
-    second: Tuple<T8, T9, T10, T11, T12, T13, T14>;
+    first: System.ValueTuple<T1, T2, T3, T4, T5, T6, T7>;
+    second: System.ValueTuple<T8, T9, T10, T11, T12, T13, T14>;
     elemsToCompare: sequence of integer): boolean;
 begin
   Result := True;
@@ -16604,13 +16602,7 @@ end;
 ///--
 function InternalEqual<T1, T2> (x: (T1,T2); y: (T1,T2)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 
 ///--
@@ -16618,7 +16610,7 @@ function operator=<T1, T2> (x: (T1,T2); y: (T1,T2)): boolean; extensionmethod :=
 ///--
 function operator<><T1, T2> (x: (T1,T2); y: (T1,T2)): boolean; extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup2<T1, T2>(v1: (T1, T2); v2: (T1, T2)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup2<T1, T2>(v1: (T1, T2); v2: (T1, T2)) := v1.CompareTo(v2);
 ///--
 function operator<<T1, T2>(Self: (T1, T2); v: (T1, T2)); extensionmethod := CompareToTup2(Self, v) < 0;
 ///--
@@ -16631,20 +16623,14 @@ function operator>=<T1, T2>(Self: (T1, T2); v: (T1, T2)); extensionmethod := Com
 ///--
 function InternalEqual<T1, T2, T3> (x: (T1,T2,T3); y: (T1,T2,T3)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 ///--
 function operator=<T1, T2, T3> (x: (T1,T2,T3); y: (T1,T2,T3)); extensionmethod := InternalEqual(x,y);
 ///--
 function operator<><T1, T2, T3> (x: (T1,T2,T3); y: (T1,T2,T3)); extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup3<T1, T2, T3>(v1: (T1, T2, T3); v2: (T1, T2, T3)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup3<T1, T2, T3>(v1: (T1, T2, T3); v2: (T1, T2, T3)) := v1.CompareTo(v2);
 ///--
 function operator<<T1,T2,T3>(Self: (T1, T2, T3); v: (T1, T2, T3)); extensionmethod := CompareToTup3(Self, v) < 0;
 ///--
@@ -16657,20 +16643,14 @@ function operator>=<T1,T2,T3>(Self: (T1, T2, T3); v: (T1, T2, T3)); extensionmet
 ///--
 function InternalEqual<T1, T2, T3, T4> (x: (T1,T2,T3,T4); y: (T1,T2,T3,T4)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 ///--
 function operator=<T1, T2, T3, T4> (x: (T1,T2,T3,T4); y: (T1,T2,T3,T4)); extensionmethod := InternalEqual(x,y);
 ///--
 function operator<><T1, T2, T3, T4> (x: (T1,T2,T3,T4); y: (T1,T2,T3,T4)); extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup4<T1, T2, T3, T4>(v1: (T1, T2, T3, T4); v2: (T1, T2, T3, T4)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup4<T1, T2, T3, T4>(v1: (T1, T2, T3, T4); v2: (T1, T2, T3, T4)) := v1.CompareTo(v2);
 ///--
 function operator<<T1,T2,T3,T4>(Self: (T1, T2, T3, T4); v: (T1, T2, T3, T4)); extensionmethod := CompareToTup4(Self, v) < 0;
 ///--
@@ -16683,20 +16663,14 @@ function operator>=<T1,T2,T3,T4>(Self: (T1, T2, T3, T4); v: (T1, T2, T3, T4)); e
 ///--
 function InternalEqual<T1, T2, T3, T4, T5> (x: (T1,T2,T3,T4,T5); y: (T1,T2,T3,T4,T5)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 ///--
 function operator=<T1, T2, T3, T4,T5> (x: (T1,T2,T3,T4,T5); y: (T1,T2,T3,T4,T5)); extensionmethod := InternalEqual(x,y);
 ///--
 function operator<><T1, T2, T3, T4,T5> (x: (T1,T2,T3,T4,T5); y: (T1,T2,T3,T4,T5)); extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup5<T1, T2, T3, T4,T5>(v1: (T1, T2, T3, T4,T5); v2: (T1, T2, T3, T4,T5)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup5<T1, T2, T3, T4,T5>(v1: (T1, T2, T3, T4,T5); v2: (T1, T2, T3, T4,T5)) := v1.CompareTo(v2);
 ///--
 function operator<<T1,T2,T3,T4,T5>(Self: (T1, T2, T3, T4,T5); v: (T1, T2, T3, T4,T5)); extensionmethod := CompareToTup5(Self, v) < 0;
 ///--
@@ -16709,20 +16683,14 @@ function operator>=<T1,T2,T3,T4,T5>(Self: (T1, T2, T3, T4,T5); v: (T1, T2, T3, T
 ///--
 function InternalEqual<T1, T2, T3, T4, T5, T6> (x: (T1,T2,T3,T4,T5,T6); y: (T1,T2,T3,T4,T5,T6)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 ///--
 function operator=<T1, T2, T3, T4,T5,T6> (x: (T1,T2,T3,T4,T5,T6); y: (T1,T2,T3,T4,T5,T6)); extensionmethod := InternalEqual(x,y);
 ///--
 function operator<><T1, T2, T3, T4,T5,T6> (x: (T1,T2,T3,T4,T5,T6); y: (T1,T2,T3,T4,T5,T6)); extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup5<T1, T2, T3, T4,T5,T6>(v1: (T1, T2, T3, T4,T5,T6); v2: (T1, T2, T3, T4,T5,T6)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup5<T1, T2, T3, T4,T5,T6>(v1: (T1, T2, T3, T4,T5,T6); v2: (T1, T2, T3, T4,T5,T6)) := v1.CompareTo(v2);
 ///--
 function operator<<T1,T2,T3,T4,T5,T6>(Self: (T1, T2, T3, T4,T5,T6); v: (T1, T2, T3, T4,T5,T6)); extensionmethod := CompareToTup5(Self, v) < 0;
 ///--
@@ -16735,20 +16703,14 @@ function operator>=<T1,T2,T3,T4,T5,T6>(Self: (T1, T2, T3, T4,T5,T6); v: (T1, T2,
 ///--
 function InternalEqual<T1, T2, T3, T4, T5, T6, T7> (x: (T1,T2,T3,T4,T5,T6,T7); y: (T1,T2,T3,T4,T5,T6,T7)): boolean; 
 begin
-  var xn := Object.ReferenceEquals(x,nil);
-  var yn := Object.ReferenceEquals(y,nil);
-  if xn then
-    Result := yn
-  else if yn then 
-    Result := xn
-  else Result := x.Equals(y);
+  Result := x.Equals(y);
 end;
 ///--
 function operator=<T1, T2, T3, T4,T5,T6,T7> (x: (T1,T2,T3,T4,T5,T6,T7); y: (T1,T2,T3,T4,T5,T6,T7)); extensionmethod := InternalEqual(x,y);
 ///--
 function operator<><T1, T2, T3, T4,T5,T6,T7> (x: (T1,T2,T3,T4,T5,T6,T7); y: (T1,T2,T3,T4,T5,T6,T7)); extensionmethod := not InternalEqual(x,y);
 ///--
-function CompareToTup5<T1, T2, T3, T4,T5,T6,T7>(v1: (T1, T2, T3, T4,T5,T6,T7); v2: (T1, T2, T3, T4,T5,T6,T7)) := (v1 as System.IComparable).CompareTo(v2);
+function CompareToTup5<T1, T2, T3, T4,T5,T6,T7>(v1: (T1, T2, T3, T4,T5,T6,T7); v2: (T1, T2, T3, T4,T5,T6,T7)) := v1.CompareTo(v2);
 ///--
 function operator<<T1,T2,T3,T4,T5,T6,T7>(Self: (T1, T2, T3, T4,T5,T6,T7); v: (T1, T2, T3, T4,T5,T6,T7)); extensionmethod := CompareToTup5(Self, v) < 0;
 ///--

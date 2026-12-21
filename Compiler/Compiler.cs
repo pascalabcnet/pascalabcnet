@@ -291,6 +291,8 @@ namespace PascalABCCompiler
         public bool Debug = false;
         public bool ForDebugging = false;
         public bool ForIntellisense = false;
+        public bool CollectIntellisenseConditions = false;
+        public bool CollectIntellisenseStatements = false;
         public bool Rebuild = false;
         public bool Optimise = false;
         public bool DisableStandardUnits = false; // true устанавливается соответствующей директивой
@@ -623,6 +625,7 @@ namespace PascalABCCompiler
         }
 
         public List<var_definition_node> CompiledVariables = new List<var_definition_node>();
+        public readonly List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> CompiledTypeReferences = new List<(location, SyntaxTree.named_type_reference, type_node)>();
 
         private uint linesCompiled;
         public uint LinesCompiled
@@ -2738,6 +2741,16 @@ namespace PascalABCCompiler
                 StandardLibraryLayout.SamePath(layout.GetCompiledPath(Path.ChangeExtension(source, CompilerOptions.CompiledUnitExtension)), pcu);
         }
 
+        private bool UseFileNameForAssert(CompilationUnit unit)
+        {
+            if (!(unit.SyntaxTree is SyntaxTree.unit_module))
+                return false;
+
+            string source = unit.SyntaxTree.file_name;
+            return CompilerOptions.LibraryLayout?.ContainsSource(source) == true ||
+                StandardLibraryLayout.IsBundledSource(source, CompilerOptions.SystemDirectory);
+        }
+
         private string FindFileWithExtensionInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
         {
             var layout = CompilerOptions.LibraryLayout;
@@ -3449,24 +3462,25 @@ namespace PascalABCCompiler
 #endif
         }
 
-        public unit_node_list GetReferences(CompilationUnit compilationUnit)
+        /// <summary>
+        /// Приводит директивы модуля к окончательному виду (разворачивает платформенные
+        /// ссылки и переименования сборок .NET 10) один раз при создании/загрузке модуля,
+        /// чтобы содержимое PCU не зависело от порядка обхода модулей.
+        /// </summary>
+        private void NormalizeUnitDirectives(CompilationUnit compilationUnit)
         {
-            unit_node_list dlls = new unit_node_list();
-            List<compiler_directive> directives;
-            if (compilationUnit.SemanticTree is common_unit_node)
-                directives = (compilationUnit.SemanticTree as common_unit_node).compiler_directives;
-            else
-                directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
-            
-            AddPlatformReferences(directives);
-            
-            DisablePABCRtlIfUsingDotnet5(directives);
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                NormalizeDirectives(unitNode.compiler_directives);
+        }
 
-            if (CompilerOptions.UseDllForSystemUnits)
-            {
-                directives.Add(new compiler_directive(StringConstants.compiler_directive_reference, "%GAC%\\PABCRtl.dll", null, "."));
-                AddReferencesToNetSystemLibraries(compilationUnit, directives);
-            }
+        /// <summary>
+        /// Разворачивает {$platform ...} в ссылки на сборки платформы и для .NET 10
+        /// заменяет mscorlib.dll/System.dll на System.Private.CoreLib.dll/System.Runtime.dll.
+        /// Возвращает директиву ядра (нужна GetReferences для расчёта ссылок).
+        /// </summary>
+        private compiler_directive NormalizeDirectives(List<compiler_directive> directives)
+        {
+            AddPlatformReferences(directives);
 
 #if PABCNET_MODERN
             compiler_directive coreLibraryDirective = null;
@@ -3483,7 +3497,53 @@ namespace PascalABCCompiler
                 else if (directive.directive.Equals("%GAC%\\System.dll", StringComparison.OrdinalIgnoreCase))
                     directive.directive = "%GAC%\\System.Runtime.dll";
             }
+            return coreLibraryDirective;
+#else
+            return null;
 #endif
+        }
+
+        /// <summary>
+        /// Копирует директивы модуля, чтобы GetReferences могла добавить к ним
+        /// контекстные ссылки, не изменяя список, сохранённый в семантическом дереве.
+        /// </summary>
+        private static List<compiler_directive> CopyDirectives(List<compiler_directive> directives)
+        {
+            var copy = new List<compiler_directive>(directives.Count);
+            foreach (compiler_directive directive in directives)
+            {
+#if PABCNET_MODERN
+                if (directive is ImplicitSystemReference implicitReference)
+                {
+                    copy.Add(new ImplicitSystemReference(implicitReference.directive, implicitReference.location, implicitReference.source_file));
+                    continue;
+                }
+#endif
+                copy.Add(new compiler_directive(directive.name, directive.directive, directive.location, directive.source_file));
+            }
+            return copy;
+        }
+
+        public unit_node_list GetReferences(CompilationUnit compilationUnit)
+        {
+            unit_node_list dlls = new unit_node_list();
+            // Работаем с копией директив семантического дерева: контекстные ссылки ниже
+            // (PABCRtl, системные библиотеки, проекты) не должны попадать в сохранённые директивы.
+            List<compiler_directive> directives;
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                directives = CopyDirectives(unitNode.compiler_directives);
+            else
+                directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
+            
+            compiler_directive coreLibraryDirective = NormalizeDirectives(directives);
+            
+            DisablePABCRtlIfUsingDotnet5(directives);
+
+            if (CompilerOptions.UseDllForSystemUnits)
+            {
+                directives.Add(new compiler_directive(StringConstants.compiler_directive_reference, "%GAC%\\PABCRtl.dll", null, "."));
+                AddReferencesToNetSystemLibraries(compilationUnit, directives);
+            }
 
             var referenceDirectives = new List<compiler_directive>();
             foreach (compiler_directive directive in directives)
@@ -3996,6 +4056,9 @@ namespace PascalABCCompiler
 
             // компилируем интерфейс текущего модуля EVA
             CompileCurrentUnitInterface(unitFileName, currentUnit, docs);
+            // фиксируем развёрнутые платформенные директивы в семантическом дереве,
+            // чтобы они не зависели от порядка обхода и одинаково попадали в PCU  EVA
+            NormalizeUnitDirectives(currentUnit);
 
             // интерфейс скомпилирован - переходим к секции реализации 
             currentUnit.State = UnitState.InterfaceCompiled;
@@ -4190,7 +4253,14 @@ namespace PascalABCCompiler
                         CompilerOptions.ForDebugging,
                         CompilerOptions.ForIntellisense,
                         currentUnit.GeneratedNamesManager
-                        ) { DisableStandardUnits = CompilerOptions.DisableStandardUnits };
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
 
                     SyntaxTreeToSemanticTreeConverter.CompileImplementation(currentUnit.Language, data, CompiledVariables);
                     CheckErrorsAndThrowTheFirstOne();
@@ -4288,7 +4358,14 @@ namespace PascalABCCompiler
                         CompilerOptions.ForDebugging,
                         CompilerOptions.ForIntellisense,
                         currentUnit.GeneratedNamesManager
-                        ) { DisableStandardUnits = CompilerOptions.DisableStandardUnits };
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
 
                     currentUnit.SemanticTree = SyntaxTreeToSemanticTreeConverter.CompileInterface(currentUnit.Language, data, CompiledVariables);
                     
@@ -4661,6 +4738,9 @@ namespace PascalABCCompiler
                     {
                         if ((currentUnit = ReadPCU(UnitFileName, previousUnitLanguage)) != null)
                         {
+                            // приводим директивы из PCU к тому же окончательному виду,
+                            // что и у модулей, скомпилированных из исходников  EVA
+                            NormalizeUnitDirectives(currentUnit);
                             AddCurrentUnitAndItsReferencesToUsesLists(unitsFromUsesSection, directUnitsFromUsesSection, 
                                                                       currentUnitNode, currentUnit, GetReferences(currentUnit));
 
@@ -4784,7 +4864,6 @@ namespace PascalABCCompiler
                                 {
                                     Directory.CreateDirectory(Path.GetDirectoryName(destination));
                                     pcu = destination;
-                                    dbginfo = true; // Keep the source identity when the target implementation changes.
                                 }
                             }
                             writer = new PCUWriter(this, pr_ChangeState);
@@ -5214,10 +5293,14 @@ namespace PascalABCCompiler
             string pas_name = FindSourceFileName(Path.ChangeExtension(pcu_name, null), null, out _, currentUnitLanguage);
             var dir = Path.GetDirectoryName(pcu_name);
 
-            if (IsLibraryPair(pas_name, pcu_name) &&
-                (!Path.IsPathRooted(pr.RecordedSourceFileName) ||
-                 !StandardLibraryLayout.SamePath(pas_name, pr.RecordedSourceFileName)))
-                return true;
+            if (IsLibraryPair(pas_name, pcu_name))
+            {
+                string recorded = pr.RecordedSourceFileName;
+                string recordedSource = Path.IsPathRooted(recorded) ? recorded :
+                    CompilerOptions.LibraryLayout.GetSharedSourcePath(pcu_name, recorded);
+                if (recordedSource == null || !StandardLibraryLayout.SamePath(pas_name, recordedSource))
+                    return true;
+            }
 
             if (UnitTable[GetCompilationUnitKey(pas_name)] != null)
                 return true;
@@ -5283,6 +5366,7 @@ namespace PascalABCCompiler
             project = null;
             StandardModules.Clear();
             CompiledVariables.Clear();
+            CompiledTypeReferences.Clear();
             if (assemblyResolveScope != null)
                 assemblyResolveScope.Dispose();
             assemblyResolveScope = null;

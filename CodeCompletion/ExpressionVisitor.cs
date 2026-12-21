@@ -28,6 +28,7 @@ namespace CodeCompletion
         private bool by_dot = false;
         private bool on_bracket;
         internal bool mouse_hover = false;
+        internal TypeScope HoverReceiver { get; private set; }
         private DomSyntaxTreeVisitor stv = null;
         private SymScope[] selected_methods = null;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
@@ -125,6 +126,11 @@ namespace CodeCompletion
         {
             if (expr is const_node && !(expr is string_const) && !(expr is char_const) && !(expr is bool_const))
                 return null;
+            return ResolveExpression(by_dot, on_bracket);
+        }
+
+        private SymScope ResolveExpression(bool by_dot, bool on_bracket)
+        {
             this.on_bracket = on_bracket;
             completingAfterDot = by_dot;
             try
@@ -332,7 +338,7 @@ namespace CodeCompletion
                     meths = extensionScope.GetExtensionMethods(name, tright);
                     foreach (ProcScope meth in meths)
                         lst.Add(meth);
-                    ProcScope ps = select_method(lst.ToArray(), tleft, tright, null, _bin_expr.left, _bin_expr.right);
+                    ProcScope ps = select_method(lst.ToArray(), tleft, tright, null, false, _bin_expr.left, _bin_expr.right);
                     if (ps != null)
                         returned_scope = new ElementScope(ps.return_type);
                     else
@@ -572,7 +578,7 @@ namespace CodeCompletion
                         TypeScope ts = es.sc as TypeScope;
                         if (es.IsIndexedProperty)
                             returned_scope = new ElementScope(ts);
-                        else if (ts.GetFullName() != null && (ts.GetFullName().IndexOf("System.Tuple") == 0 || ts.original_type != null && ts.original_type.GetFullName() != null && ts.original_type.GetFullName().IndexOf("(T1,") == 0))
+                        else if (TypeTable.IsTupleType(ts) || ts.original_type?.GetFullName()?.StartsWith("(T1,", StringComparison.Ordinal) == true)
                         {
                             if (_indexer.indexes.expressions[0] is int32_const)
                             {
@@ -1064,7 +1070,28 @@ namespace CodeCompletion
             throw new NotImplementedException();
         }
 
-        private ProcScope select_method(SymScope[] meths, TypeScope tleft, TypeScope tright, TypeScope obj, params expression[] args)
+        // Hover parses the expression separately from the document. Bind the
+        // selector parameter locally so it cannot resolve to an outer variable.
+        private TypeScope InferSelectorResult(function_lambda_definition lambda, TypeScope element)
+        {
+            if (lambda.ident_list?.idents.Count != 1 || lambda.unpacked_params != null ||
+                !(lambda.proc_body is statement_list body) || body.list.Count != 1 ||
+                !(body.list[0] is assign result) || !(result.to is ident target) ||
+                !string.Equals(target.name, CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.ResultVariableName,
+                    StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            var scope = new ProcScope(lambda.lambda_name, entry_scope);
+            string name = lambda.ident_list.idents[0].name;
+            var parameter = new ElementScope(new SymInfo(name, SymbolKind.Parameter, ""), element, scope);
+            scope.AddName(name, parameter);
+            var visitor = new ExpressionVisitor(result.from, scope, stv);
+            // Numeric literals are valid selector results even though they have no hover of their own.
+            var value = visitor.ResolveExpression(true, false);
+            return ((value as ElementScope)?.sc ?? value) as TypeScope;
+        }
+
+        private ProcScope select_method(SymScope[] meths, TypeScope tleft, TypeScope tright, TypeScope obj, bool objInstanced, params expression[] args)
         {
             List<SymScope> arg_types = new List<SymScope>();
             List<TypeScope> arg_types2 = new List<TypeScope>();
@@ -1091,8 +1118,8 @@ namespace CodeCompletion
                     returned_scopes.Clear();
                     if (returned_scope is ElementScope)
                         returned_scope = (returned_scope as ElementScope).sc;
-                    if (returned_scope is ProcScope)
-                        returned_scope = (returned_scope as ProcScope).return_type;
+                    if (returned_scope is ProcScope argument)
+                        returned_scope = argument.is_constructor ? argument.declaringType : argument.return_type;
                     arg_types.Add(returned_scope);
                     arg_types2.Add(returned_scope as TypeScope);
                 }
@@ -1152,7 +1179,7 @@ namespace CodeCompletion
                             break;
                         }
                     }
-                    if (obj.GetElementType() != null && good_procs[0].IsExtension && !(good_procs[0].parameters[0].sc is TemplateParameterScope))
+                    if (!objInstanced && obj.GetElementType() != null && good_procs[0].IsExtension && !(good_procs[0].parameters[0].sc is TemplateParameterScope))
                         obj = obj.GetElementType();
                     arg_types2.Insert(0, obj);
                     arg_types.Insert(0, obj);
@@ -1241,6 +1268,8 @@ namespace CodeCompletion
                 method_call_cache[_method_call] = returned_scope;
                 return;
             }
+            ArrayScope arrayReceiver = null;
+            bool objInstanced = false;
             TypeScope obj = null;
             foreach (SymScope ss in names)
             {
@@ -1257,6 +1286,10 @@ namespace CodeCompletion
                         else if (returned_scope is ProcScope)
                             returned_scope = (returned_scope as ProcScope).return_type;
                         obj = returned_scope as TypeScope;
+                        if (mouse_hover && (_method_call == expr || _method_call.dereferencing_value == expr))
+                            HoverReceiver = obj;
+                        arrayReceiver = obj as ArrayScope;
+                        objInstanced = false;
                         by_dot = tmp;
                         if (obj != null && proc.parameters != null && proc.parameters.Count > 0 && !(proc.parameters[0].sc is TemplateParameterScope || proc.parameters[0].sc is UnknownScope))
                         {
@@ -1269,7 +1302,10 @@ namespace CodeCompletion
                                     {
                                         List<TypeScope> generic_args = interf.GetInstances();
                                         if (generic_args != null && generic_args.Count > 0)
+                                        {
                                             obj = generic_args[0];
+                                            objInstanced = true;
+                                        }
                                     }
                                 }
                             }
@@ -1277,7 +1313,19 @@ namespace CodeCompletion
                     }
                 }
             }
-            ProcScope ps = select_method(names, null, null, obj, _method_call.parameters != null ? _method_call.parameters.expressions.ToArray() : null);
+            ProcScope ps = select_method(names, null, null, obj, objInstanced, _method_call.parameters != null ? _method_call.parameters.expressions.ToArray() : null);
+            if (arrayReceiver != null)
+                ps = ps?.BindArrayReceiver(arrayReceiver);
+            if ((by_dot || completingAfterDot || mouse_hover) && ps?.original_function is ProcScope original &&
+                (original.HasSequenceMap || original is CompiledMethodScope method &&
+                    (method.IsLinqSelect || method.IsLinqGroupBy || method.IsLinqOrdering)) &&
+                _method_call.parameters?.expressions.Count == 1 &&
+                _method_call.parameters.expressions[0] is function_lambda_definition lambda)
+            {
+                var element = (ps.parameters[1].sc as TypeScope)?.GetInstances()?.FirstOrDefault();
+                if (element != null)
+                    ps.SetSelectorResult(InferSelectorResult(lambda, element), element);
+            }
             returned_scope = ps;
             if (ps == null)
             {
@@ -1850,7 +1898,7 @@ namespace CodeCompletion
                 if (!on_bracket)
                 {
                     ProcScope[] constrs = cnstrs.ToArray();
-                    ProcScope ps = select_method(constrs, null, null, null, _new_expr.params_list != null ? _new_expr.params_list.expressions.ToArray() : null);
+                    ProcScope ps = select_method(constrs, null, null, null, false, _new_expr.params_list != null ? _new_expr.params_list.expressions.ToArray() : null);
                     if (ps != null)
                         returned_scope = ps;
                     else if (cnstrs.Count > 0)
@@ -2126,10 +2174,19 @@ namespace CodeCompletion
         }
         public override void visit(tuple_node _tuple_node)
         {
-            method_call mc = new method_call();
-            mc.parameters = _tuple_node.el;
-            mc.dereferencing_value = new dot_node(new ident("Tuple"), new ident(StringConstants.default_constructor_name));
-            mc.visit(this);
+            var elementScopes = new List<SymScope>();
+            foreach (var element in _tuple_node.el.expressions)
+            {
+                returned_scope = null;
+                element?.visit(this);
+                // An extension called as g.Count already has its receiver.
+                if (element is dot_node && returned_scope is ElementScope member && member.sc is ProcScope method &&
+                    method.IsExtension && method.parameters.Count == 1 && method.return_type != null)
+                    returned_scope = method.return_type;
+                elementScopes.Add(returned_scope);
+            }
+            var tupleType = TypeTable.GetTupleLiteralType(elementScopes);
+            returned_scope = tupleType == null ? null : new ElementScope(tupleType);
         }
 
         public override void visit(diapason_expr_new _diapason_expr_new)

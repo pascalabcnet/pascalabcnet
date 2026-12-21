@@ -22,8 +22,74 @@ namespace CodeCompletion
             int line,
             int column)
         {
+            return GetDescriptionCore(language, domConverter, fileName, text, offset, line, column, out _);
+        }
+
+        private static string GetGenericAliasTargetDescription(DomConverter model, int line, int column)
+        {
+            if (!(model?.visitor.FindScopeByLocation(line + 1, column + 1) is TypeSynonim alias) ||
+                !alias.IsInScope(alias.GenericTargetNameLocation, line + 1, column + 1))
+                return null;
+            return alias.actType?.WithRefreshedDescription().Description;
+        }
+
+        private static TemplateParameterScope FindDeclaredTemplateParameter(DomConverter model,
+            string text, int offset, int line, int column)
+        {
+            if (model == null || string.IsNullOrEmpty(text) || offset < 0 || offset >= text.Length)
+                return null;
+            int start = offset;
+            while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
+            int previous = start - 1;
+            while (previous >= 0 && char.IsWhiteSpace(text[previous])) previous--;
+            if (previous < 0 || (text[previous] != '<' && text[previous] != ','))
+                return null;
+
+            var scope = model.visitor.FindScopeByLocation(line + 1, column + 1);
+            // The right hand side of a type alias can refer to its own type parameters.
+            if (scope is TypeSynonim alias)
+            {
+                int end = start;
+                while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
+                if (offset >= end) return null;
+                return alias.FindAliasParameter(text.Substring(start, end - start));
+            }
+            if (!(scope is TemplateParameterScope parameter) ||
+                parameter.loc == null || parameter.loc.begin_line_num != line + 1 ||
+                parameter.loc.begin_column_num != column + 1 - (offset - start))
+                return null;
+            string name = parameter.Name;
+            if (string.IsNullOrEmpty(name) || start + name.Length > text.Length ||
+                offset >= start + name.Length ||
+                string.Compare(text, start, name, 0, name.Length, StringComparison.OrdinalIgnoreCase) != 0)
+                return null;
+            return parameter;
+        }
+
+        internal static string GetDescriptionCore(ILanguage language, DomConverter domConverter,
+            string fileName, string text, int offset, int line, int column, out bool fromIndex)
+        {
+            fromIndex = false;
             if (language == null)
                 return null;
+
+            if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))
+            {
+                var signature = domConverter?.HoverSnapshot?.Find(fileName, text, offset);
+                if (signature != null)
+                {
+                    fromIndex = true;
+                    return signature;
+                }
+            }
+
+            if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))
+            {
+                var parameter = FindDeclaredTemplateParameter(domConverter, text, offset, line, column);
+                if (parameter != null) return parameter.Description;
+                var aliasTarget = GetGenericAliasTargetDescription(domConverter, line, column);
+                if (aliasTarget != null) return aliasTarget;
+            }
 
             // Do not describe a routine or value as an expression when the parser
             // found its name in a type reference that did not resolve to a type.

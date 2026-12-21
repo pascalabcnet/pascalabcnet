@@ -667,6 +667,10 @@ namespace CodeFormatters
         {
             int prev_pos = GetPosition(prev_sn.source_context.end_position.line_num, prev_sn.source_context.end_position.column_num) + 1;
             int pos = GetPosition(sn.source_context.end_position.line_num, sn.source_context.end_position.column_num) + 1;
+            // With a bare external directive, only its keyword has been emitted.
+            // Copy the rest of the directive from the source, including its semicolon.
+            if (sn is external_directive && ReferenceEquals(prev_sn, sn))
+                prev_pos = GetPosition(sn.source_context.begin_position.line_num, sn.source_context.begin_position.column_num) + keyword_offset;
             if (prev_pos < pos && cur_src_off < pos)
             {
                 string comm = Text.Substring(prev_pos, pos - prev_pos);

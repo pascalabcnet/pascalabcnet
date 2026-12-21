@@ -1,6 +1,7 @@
 ﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 
+using PascalABCCompiler;
 using PascalABCCompiler.Contracts.Languages;
 using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.Contracts.CodeCompletion;
@@ -55,6 +56,7 @@ namespace Languages.Facade
 
         public virtual void SetSemanticConstants()
         {
+            SemanticRulesConstants.TupleTypeName = StringConstants.reference_tuple_type_name;
             SemanticRulesConstants.ClassBaseType = SystemLibrary.object_type;
             SemanticRulesConstants.StructBaseType = SystemLibrary.value_type;
             SemanticRulesConstants.AddResultVariable = true;

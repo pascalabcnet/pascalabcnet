@@ -1,4 +1,4 @@
-﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
+// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
@@ -114,45 +114,14 @@ namespace VisualPascalABC
             WorkbenchServiceFactory.OperationsService.AddTextToOutputWindowSync(id, string.Format(Form1StringResources.Get("OW_RUNTIME_EXCEPTION{0}_MESSAGE{1}"), ExceptionType, localiseMsg) + Environment.NewLine);
             if (StackTraceData != null)
                 WorkbenchServiceFactory.OperationsService.AddTextToOutputWindowSync(id, string.Format(Form1StringResources.Get("OW_RUNTIME_EXCEPTION_STACKTRACE{0}"), StackTraceData) + Environment.NewLine);
-            RunManager.StackTraceItem ToSend = null;
-            foreach (RunManager.StackTraceItem StackTraceItem in StackTrace)
-            {
-                if (StackTraceItem.SourceFileName != null)
-                {
-                    if (ToSend == null && File.Exists(StackTraceItem.SourceFileName))
-                        ToSend = StackTraceItem;
-                    if (Workbench.UserOptions.SkipStakTraceItemIfSourceFileInSystemDirectory && 
-                        StackTraceItem.SourceFileName.StartsWith(WorkbenchServiceFactory.BuildService.CompilerOptions.SystemDirectory))
-                        continue;
-                    if (!(bool)Workbench.VisualEnvironmentCompiler.SourceFilesProvider(StackTraceItem.SourceFileName, PascalABCCompiler.CoreUtils.SourceFileOperation.Exists))
-                    {
-                        string fn = Path.Combine(WorkbenchStorage.LibSourceDirectory, Path.GetFileName(StackTraceItem.SourceFileName));
-                        if (File.Exists(fn))
-                            StackTraceItem.SourceFileName = fn;
-                        else
-                            continue;
-                    }
-                    ToSend = StackTraceItem;
-                    break;
-                }
-            }
-            if (ToSend != null)
-            {
-                List<PascalABCCompiler.Errors.Error> list = new List<PascalABCCompiler.Errors.Error>();
-                list.Add(new RuntimeException(
-                    string.Format(
-                    Form1StringResources.Get("ERRORLIST_RUNTIME_EXCEPTION_MESSAGE{0}"),
+            var frame = RuntimeException.FindSource(StackTrace, Workbench);
+            var error = new RuntimeException(
+                string.Format(Form1StringResources.Get("ERRORLIST_RUNTIME_EXCEPTION_MESSAGE{0}"),
                     localiseMsg.Replace(Environment.NewLine, " ")),
-                    ToSend.SourceFileName,
-                    0,
-                    ToSend.LineNumber)
-                    );
-                Workbench.ErrorsListWindow.ShowErrorsSync(list, true);
-                if (RunnerManager.Count > 0)
-                {
-                    RunnerManager.KillAll();
-                }
-            }
+                frame?.SourceFileName, 0, frame?.LineNumber ?? 0);
+            Workbench.ErrorsListWindow.ShowErrorsSync(new List<PascalABCCompiler.Errors.Error> { error }, true);
+            if (frame != null && RunnerManager.Count > 0)
+                RunnerManager.KillAll();
         }
 
         void WaitCallback_DeleteEXEAndPDB(object state)

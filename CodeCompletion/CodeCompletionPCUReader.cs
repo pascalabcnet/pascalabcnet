@@ -141,9 +141,8 @@ namespace CodeCompletion
 		{
             if (!ReadPCUHead(pcu_file, br) || PCUFile.SupportedVersion != pcu_file.Version)
                 InvalidUnitDetected();
-            if(pcu_file.IncludeDebugInfo)
-                pcu_file.SourceFileName = br.ReadString();
-            else
+            pcu_file.SourceFileName = br.ReadString();
+            if (string.IsNullOrEmpty(pcu_file.SourceFileName))
                 pcu_file.SourceFileName = Path.GetFileNameWithoutExtension(FileName);
 
             pcu_file.languageName = br.ReadString();

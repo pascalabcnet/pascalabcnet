@@ -140,7 +140,7 @@ dotnet run --project tests\NuGetRestoreTests\NuGetRestoreTests.csproj -c Release
 resource assemblies пока не поддерживаются.
 Modern-эквиваленты legacy-тестов `directive_package_same_version.pas`,
 `usesunits/use_directive_package.pas` и
-`errors/err_directive_package_unit_conflict.pas` также включены в `--compiler`.
+`errors/semantic/err_directive_package_unit_conflict.pas` также включены в `--compiler`.
 Тест читает исходные примеры из `TestSuite`, заменяет фиктивный `Example.Package`
 на локальный `PascalABC.TestRoot` с версиями 1.0.0/1.1.0 и компилирует отдельные
 копии. Проверяются регистронезависимое объединение одинаковых директив,

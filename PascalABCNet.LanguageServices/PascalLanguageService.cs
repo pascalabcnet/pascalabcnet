@@ -145,6 +145,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
             Documents.TryGet(documentId, out var document);
             _states.Remove(documentId);
             SetPackageRestoreRequired(documentId, false);
+            if (document != null)
+                CodeCompletionController.InvalidateSemanticHover(document.FileName);
             var removed = Documents.Remove(documentId);
 
             if (document is not null)
@@ -173,6 +175,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 return true;
             }
 
+            CodeCompletionController.InvalidateSemanticHover(fileName);
             var document = Documents.Set(documentId, fileName, text, version);
 
             if (_states.TryGetValue(documentId, out var state))

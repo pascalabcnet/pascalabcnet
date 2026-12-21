@@ -1049,7 +1049,7 @@ namespace Languages.SPython.Frontend.Data
                     return getLambdaRepresentation(ctn, false, new List<string>());
                 else if (ctn.Name == "IEnumerable`1")
                     return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                else if (ctn.Name.Contains("Tuple`"))
+                else if (IsRuntimeTuple(ctn))
                     return get_tuple_string(ctn);
             }
             int gen_pos = ctn.Name.IndexOf("`");
@@ -1130,7 +1130,7 @@ namespace Languages.SPython.Frontend.Data
                         return getLambdaRepresentation(ctn, false, new List<string>());
                     else if (ctn.Name == "IEnumerable`1")
                         return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                    else if (ctn.Name.Contains("Tuple`"))
+                    else if (IsRuntimeTuple(ctn))
                         return get_tuple_string(ctn);
                 }
                 int len = ctn.GetGenericArguments().Length;

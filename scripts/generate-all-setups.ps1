@@ -20,6 +20,13 @@ function Invoke-Checked([string]$File, [string[]]$Arguments = @()) {
     if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE." }
 }
 
+function Clear-LegacySPythonPcu {
+    $directory = Join-Path $legacy 'Lib\SPython'
+    if (Test-Path -LiteralPath $directory -PathType Container) {
+        Get-ChildItem -LiteralPath $directory -File -Filter '*.pcu' | Remove-Item -Force
+    }
+}
+
 function Format-ReleaseDuration([TimeSpan]$Elapsed) {
     return ('{0} мин {1} с' -f [long][Math]::Floor($Elapsed.TotalMinutes), $Elapsed.Seconds)
 }
@@ -91,7 +98,7 @@ try {
             Push-Location $generators
             try {
                 Invoke-Checked (Join-Path $legacy 'pabcnetc.exe') @('RebuildStandartModules.pas', '/rebuild', '/pcuonly')
-                Get-ChildItem -LiteralPath (Join-Path $legacy 'Lib\SPython') -File -Filter '*.pcu' | Remove-Item -Force
+                Clear-LegacySPythonPcu
                 Invoke-Checked (Join-Path $legacy 'pabcnetc.exe') @('RebuildStandartModulesSPython.pas', '/pcuonly')
             }
             finally { Pop-Location }
@@ -114,7 +121,7 @@ try {
             Push-Location $generators
             try {
                 Invoke-Checked (Join-Path $legacy 'pabcnetc.exe') @('RebuildStandartModules.pas', '/rebuild', '/pcuonly')
-                Get-ChildItem -LiteralPath (Join-Path $legacy 'Lib\SPython') -File -Filter '*.pcu' | Remove-Item -Force
+                Clear-LegacySPythonPcu
                 Invoke-Checked (Join-Path $legacy 'pabcnetc.exe') @('RebuildStandartModulesSPython.pas', '/pcuonly')
             }
             finally { Pop-Location }

@@ -143,6 +143,7 @@ namespace CodeCompletion
         public int cur_col = -1;
         public SymScope declaringUnit;
         public string documentation;
+        internal bool IsDocumentationHidden => documentation?.StartsWith("--", StringComparison.Ordinal) == true;
         public access_modifer acc_mod;
         public bool is_static = false;
         public bool is_virtual = false;
@@ -760,7 +761,7 @@ namespace CodeCompletion
                 if (!string.IsNullOrEmpty(doc))
                 {
                     doc = doc.Trim(' ', '\n', '\t', '\r');
-                    if (!string.IsNullOrEmpty(doc))
+                    if (!string.IsNullOrEmpty(doc) && !doc.StartsWith("--", StringComparison.Ordinal))
                     {
                         string[] arr = doc.Split(new string[]{"!!"},StringSplitOptions.None);
                         if (CodeCompletionController.currentLanguageISO == "en")
@@ -1848,6 +1849,11 @@ namespace CodeCompletion
 
         public void MakeDescription()
         {
+            if (IsDocumentationHidden)
+            {
+                si.description = null;
+                return;
+            }
             si.description = CodeCompletionController.CurrentLanguage?.LanguageIntellisenseSupport.GetDescription(this);
             if (!string.IsNullOrEmpty(documentation))
                 si.description += Environment.NewLine + documentation;
@@ -2608,7 +2614,7 @@ namespace CodeCompletion
             return false;
         }
 
-        internal SymInfo GetExtensionCompletionInfo(TypeScope receiver)
+        internal SymInfo GetExtensionCompletionInfo(TypeScope receiver, bool requireComplete = false)
         {
             var original = WithRefreshedDescription().si;
             if (!IsExtension || template_parameters == null || template_parameters.Count == 0 ||
@@ -2625,9 +2631,23 @@ namespace CodeCompletion
             {
                 for (var current = receiver.baseScope; current != null; current = current.baseScope)
                     candidates.Add(current);
-                var interfaces = receiver.GetAllImplementedInterfaces();
-                if (interfaces != null)
-                    candidates.AddRange(interfaces);
+                // Bind inherited interfaces using the receiver's type arguments, not the
+                // arguments of the call which produced it (e.g. OrderBy or GroupBy).
+                if (receiver is CompiledScope actual && actual.ctn.IsGenericType &&
+                    pattern is CompiledScope expected && expected.ctn.IsGenericType && expected.ctn.IsInterface &&
+                    actual.GetInstances().Count == actual.ctn.GetGenericArguments().Length)
+                {
+                    var definition = expected.ctn.GetGenericTypeDefinition();
+                    foreach (var iface in actual.ctn.GetGenericTypeDefinition().GetInterfaces())
+                        if (iface.IsGenericType && iface.GetGenericTypeDefinition() == definition)
+                            candidates.Add(CompiledScope.get_type_instance(iface, actual.GetInstances()));
+                }
+                else
+                {
+                    var interfaces = receiver.GetAllImplementedInterfaces();
+                    if (interfaces != null)
+                        candidates.AddRange(interfaces);
+                }
             }
 
             Dictionary<string, TypeScope> inferred = null;
@@ -2645,7 +2665,7 @@ namespace CodeCompletion
                     !MatchCompletionReceiver(binding.Value, type, null)))
                     return original;
             }
-            if (inferred == null || inferred.Count == 0)
+            if (inferred == null || inferred.Count == 0 || requireComplete && inferred.Count != template_parameters.Count)
                 return original;
 
             var display = SubstituteCompletionSignature(this, inferred);
@@ -2755,10 +2775,127 @@ namespace CodeCompletion
             return instance;
         }
 
+        // Pascal extensions such as PrintLines<T,T1>(Self: sequence of T; map: T->T1).
+        internal bool HasSequenceMap
+        {
+            get
+            {
+                if (!IsExtension || this is CompiledMethodScope || template_parameters?.Count != 2 || parameters.Count != 2 ||
+                    !(parameters[0].sc is CompiledScope source) || source.CompiledType != typeof(IEnumerable<>) ||
+                    !(parameters[1].sc is CompiledScope map) || map.CompiledType != typeof(Func<,>))
+                    return false;
+                var args = map.GetInstances();
+                return args.Count == 2 && source.GetInstances().FirstOrDefault()?.Name == template_parameters[0] &&
+                    (return_type?.Name == template_parameters[0] ||
+                     return_type is CompiledScope result && result.CompiledType == typeof(IEnumerable<>) &&
+                     result.GetInstances().FirstOrDefault()?.Name == template_parameters[0]) &&
+                    args[0].Name == template_parameters[0] && args[1].Name == template_parameters[1];
+            }
+        }
+
+        internal bool HasInferredSignature { get; private set; }
+
+        internal void SetSelectorResult(TypeScope result, TypeScope element = null)
+        {
+            if (!IsKnownCompletionType(result))
+                return;
+            // For ordering and extrema the selector determines the key, not the return type.
+            if (original_function is CompiledMethodScope method && !method.IsLinqOrdering)
+            {
+                var item = method.IsLinqGroupBy ? GetGroupingType(element, result) : result;
+                return_type = TypeTable.get_compiled_type(typeof(IEnumerable<>)).GetInstance(
+                    new List<TypeScope> { item }, exact: true);
+            }
+            if (IsKnownCompletionType(element))
+            {
+                si = new SymInfo(si) { name = original_function.Name };
+                parameters[1].sc = TypeTable.get_compiled_type(typeof(Func<,>)).GetInstance(
+                    new List<TypeScope> { element, result }, exact: true);
+                HasInferredSignature = true;
+            }
+        }
+
+        internal ProcScope BindArrayReceiver(ArrayScope receiver)
+        {
+            // An exact overload can be selected using only the explicit arguments.
+            // Infer T from Self: array of T, not from e.g. the size in Permutations(3).
+            var method = original_function ?? this;
+            if (receiver == null || !method.IsExtension || method is CompiledMethodScope ||
+                method.template_parameters?.Count != 1 || !(method.parameters[0].sc is ArrayScope pattern))
+                return this;
+
+            var bindings = new Dictionary<string, TypeScope>(StringComparer.OrdinalIgnoreCase);
+            if (!method.MatchCompletionReceiver(pattern, receiver, bindings) || bindings.Count != 1)
+                return this;
+            var bound = method.SubstituteCompletionSignature(method, bindings);
+            bound.original_function = method;
+            bound.template_parameters = null;
+            bound.HasInferredSignature = true;
+            return bound;
+        }
+
+        internal ProcScope GetHoverSignature()
+        {
+            if (original_function == null || HasInferredSignature)
+                return this;
+
+            // Cast and OfType take their only type argument from the result sequence.
+            if (original_function is CompiledMethodScope method && method.mi.DeclaringType == typeof(Enumerable) &&
+                (method.mi.Name == nameof(Enumerable.Cast) || method.mi.Name == nameof(Enumerable.OfType)) &&
+                return_type?.GetInstances()?.FirstOrDefault() is TypeScope item && IsKnownCompletionType(item))
+            {
+                var signature = (ProcScope)MemberwiseClone();
+                signature.si = new SymInfo(si) { name = method.mi.Name };
+                signature.template_parameters = new List<string> { CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetSimpleDescription(item) };
+                return signature;
+            }
+            return original_function;
+        }
+
         public ProcScope GetInstance(List<TypeScope> gen_args)
         {
-            if (this is CompiledMethodScope compiled && compiled.mi.DeclaringType == typeof(Enumerable) &&
-                compiled.mi.Name == nameof(Enumerable.GroupBy) && this.parameters.Count == 2 &&
+            // Pascal extension f<T,U>(self: sequence of T; value: U): U.
+            if (IsExtension && !(this is CompiledMethodScope) && this.template_parameters?.Count == 2 &&
+                parameters.Count == 2 && gen_args.Count == 2 &&
+                parameters[0].sc is CompiledScope source && source.CompiledType == typeof(IEnumerable<>) &&
+                source.GetInstances().FirstOrDefault()?.Name == this.template_parameters[0] &&
+                parameters[1].sc?.Name == this.template_parameters[1] && return_type?.Name == this.template_parameters[1] &&
+                gen_args.All(IsKnownCompletionType))
+            {
+                var bound = SubstituteCompletionSignature(this, new Dictionary<string, TypeScope>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [this.template_parameters[0]] = gen_args[0],
+                    [this.template_parameters[1]] = gen_args[1]
+                });
+                bound.original_function = this;
+                bound.template_parameters = null;
+                bound.HasInferredSignature = true;
+                return bound;
+            }
+
+            if (gen_args.Count == 2 && gen_args[1] is ProcType map && HasSequenceMap && IsKnownCompletionType(gen_args[0]))
+            {
+                // Bind the entire element, including all tuple fields, to T.
+                var bindings = new Dictionary<string, TypeScope>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [this.template_parameters[0]] = gen_args[0]
+                };
+                if (IsKnownCompletionType(map.target.return_type))
+                    bindings[this.template_parameters[1]] = map.target.return_type;
+                var mapped = SubstituteCompletionSignature(this, bindings);
+                mapped.original_function = this;
+                mapped.template_parameters = null;
+                return mapped;
+            }
+
+            // Select returns IEnumerable<TResult>. Substituting by position alone
+            // binds its only type argument to TSource instead of the lambda result.
+            TypeScope projection = null;
+            if (this is CompiledMethodScope select && select.IsLinqSelect && gen_args.Count == 2 &&
+                gen_args[1] is ProcType lambda)
+                projection = lambda.target.return_type;
+
+            if (this is CompiledMethodScope compiled && compiled.IsLinqGroupBy &&
                 gen_args.Count == 2 && gen_args[0] != null && gen_args[1] is ProcType selector)
                 return InstantiateGroupBy(gen_args[0], selector.target.return_type);
 
@@ -2787,6 +2924,12 @@ namespace CodeCompletion
             instance.loc = this.loc;
             instance.body_loc = this.body_loc;
             instance.parameters = new List<ElementScope>(this.parameters.Count);
+            // Check the whole params list before GetInstance reduces it to one argument.
+            bool inferredParams = this.template_parameters?.Count == 1 && parameters.Count == 1 &&
+                parameters[0].param_kind == parametr_kind.params_parametr && parameters[0].sc is ArrayScope array &&
+                IsCompletionTypeParameter(array.GetElementType()) && gen_args.Count > 0 &&
+                IsKnownCompletionType(gen_args[0]) && !gen_args[0].IsArray &&
+                gen_args.All(type => type != null && gen_args[0].IsEqual(type));
             int i = 0;
             foreach (ElementScope parameter in this.parameters)
             {
@@ -2820,7 +2963,12 @@ namespace CodeCompletion
                 if (parameter.param_kind == parametr_kind.params_parametr && i < gen_args.Count)
                     gen_args.RemoveRange(i, gen_args.Count - i);
             }
-            instance.si = this.si;
+            instance.si = inferredParams ? new SymInfo(si) { name = Name } : si;
+            if (inferredParams)
+            {
+                instance.parameters[0].param_kind = parametr_kind.params_parametr;
+                instance.HasInferredSignature = true;
+            }
             if (this.return_type != null)
             {
                 bool exact = true;
@@ -2902,9 +3050,19 @@ namespace CodeCompletion
                     instance.return_type = gen_args[0];
                 else
                     instance.return_type = this.return_type.GetInstance(gen_args, exact);
+                if (projection != null)
+                    instance.SetSelectorResult(projection);
             }
 
             return instance;
+        }
+
+        private static TypeScope GetGroupingType(TypeScope element, TypeScope key)
+        {
+            var grouping = TypeTable.get_compiled_type(typeof(IGrouping<,>)).GetInstance(
+                new List<TypeScope> { key, element }, exact: true);
+            grouping.elementType = element;
+            return grouping;
         }
 
         private ProcScope InstantiateGroupBy(TypeScope element, TypeScope key)
@@ -2914,9 +3072,7 @@ namespace CodeCompletion
                 new List<TypeScope> { element }, exact: true);
             var selector = TypeTable.get_compiled_type(typeof(Func<,>)).GetInstance(
                 new List<TypeScope> { element, key }, exact: true);
-            var grouping = TypeTable.get_compiled_type(typeof(IGrouping<,>)).GetInstance(
-                new List<TypeScope> { key, element }, exact: true);
-            grouping.elementType = element;
+            var grouping = GetGroupingType(element, key);
             return new ProcScope(name, topScope, is_constructor)
             {
                 is_extension = is_extension,
@@ -3562,11 +3718,13 @@ namespace CodeCompletion
     public class TemplateParameterScope : TypeScope, ITemplateParameterScope
     {
         private SymScope declScope;
+        private readonly string constraints;
 
-        public TemplateParameterScope(string name, TypeScope baseType, SymScope declScope)
+        public TemplateParameterScope(string name, TypeScope baseType, SymScope declScope, string constraints = null)
             : base(SymbolKind.Type, null, baseType)
         {
             this.declScope = declScope;
+            this.constraints = constraints;
             this.topScope = declScope;
             this.name = name;
             BuildDescription();
@@ -3589,7 +3747,22 @@ namespace CodeCompletion
 
         public override void BuildDescription()
         {
-            si.description = name + " in " + declScope.si.name;
+            string owner = declScope.si.name ?? "";
+            var parameters = declScope is ProcScope procedure ? procedure.TemplateParameters :
+                (declScope as TypeScope)?.TemplateArguments;
+            if (parameters != null && parameters.Length != 0)
+            {
+                int genericSuffix = owner.IndexOfAny(new[] { '<', '`' });
+                if (genericSuffix >= 0) owner = owner.Substring(0, genericSuffix);
+                owner += "<" + string.Join(", ", parameters) + ">";
+            }
+            const string resourceKey = "CODE_COMPLETION_TYPE_PARAMETER_IN";
+            string format = PascalABCCompiler.StringResources.Get(resourceKey);
+            if (format == resourceKey)
+                format = CodeCompletionController.currentLanguageISO == "ru" ? "{0} в {1}" : "{0} in {1}";
+            si.description = string.Format(format, name, owner);
+            if (!string.IsNullOrEmpty(constraints))
+                si.description += " where " + name + ": " + constraints;
         }
     }
 
@@ -3597,6 +3770,12 @@ namespace CodeCompletion
     public class TypeSynonim : TypeScope, ITypeSynonimScope
     {
         public TypeScope actType;
+        internal location GenericTargetNameLocation;
+
+        internal TemplateParameterScope FindAliasParameter(string name)
+        {
+            return base.FindNameOnlyInThisType(name) as TemplateParameterScope;
+        }
 
         public TypeSynonim(SymInfo si, SymScope actType, List<string> generic_params)
             : base(SymbolKind.Type, null, null)
@@ -3655,6 +3834,8 @@ namespace CodeCompletion
 
         public override SymScope FindName(string name)
         {
+            if (FindAliasParameter(name) is TemplateParameterScope parameter)
+                return parameter;
             SymScope ss = actType.FindName(name);
             if (ss != null) return ss;
             if (topScope != null) return topScope.FindName(name);
@@ -4861,7 +5042,7 @@ namespace CodeCompletion
         {
             get
             {
-                return instances.ToArray();
+                return instances?.ToArray() ?? Array.Empty<TypeScope>();
             }
         }
 
@@ -5228,11 +5409,11 @@ namespace CodeCompletion
                 instances.Clear();
         }
 
-        public virtual void AddGenericParameter(string name, location loc)
+        public virtual void AddGenericParameter(string name, location loc, string constraints = null)
         {
             if (generic_params == null) generic_params = new List<string>();
             generic_params.Add(name);
-            var ts = new TemplateParameterScope(name, TypeTable.obj_type, this);
+            var ts = new TemplateParameterScope(name, TypeTable.obj_type, this, constraints);
             ts.loc = loc;
             AddName(name, ts);
         }
@@ -5786,6 +5967,11 @@ namespace CodeCompletion
                 {
                     names.AddRange(ts.FindOverloadNamesOnlyInType(name));
                 }
+            // Ranges inherit both IEnumerable and IEnumerable<T> through ICollection<T>.
+            if (string.Equals(name, nameof(ParallelEnumerable.AsParallel), StringComparison.OrdinalIgnoreCase) &&
+                names.Count > 1 && GetElementType() != null &&
+                names.Any(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable) && m.mi.IsGenericMethod))
+                names.RemoveAll(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable) && !m.mi.IsGenericMethod);
             return names;
         }
 
@@ -7072,6 +7258,15 @@ namespace CodeCompletion
             return syms.ToArray();
         }
 
+        // IEnumerator<T>.Current hides IEnumerator.Current.
+        internal PropertyInfo HidingInterfaceProperty(PropertyInfo property)
+        {
+            if (!ctn.IsInterface || property.DeclaringType == ctn || property.GetIndexParameters().Length != 0)
+                return null;
+            return ctn.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+                .FirstOrDefault(p => p.Name == property.Name && p.GetIndexParameters().Length == 0);
+        }
+
         public override SymInfo[] GetNamesAsInObject(ExpressionVisitor ev)
         {
             List<SymInfo> syms = new List<SymInfo>();
@@ -7120,6 +7315,8 @@ namespace CodeCompletion
                             break;
                         case MemberTypes.Property:
                             {
+                                if (HidingInterfaceProperty((PropertyInfo)mi) != null)
+                                    break;
                                 SymInfo si2 = new SymInfo(null, SymbolKind.Property, null);
 
                                 AddSymInfoWithAccessCheck(syms, new CompiledPropertyScope(si2, mi as PropertyInfo, this).si, ev);
@@ -7656,6 +7853,10 @@ namespace CodeCompletion
                 //case semantic_node_type.compiled_event: return new CompiledScope(null,(si.sym_info as compiled_event).
             }
             
+            // ParallelQuery<T> also implements IEnumerable<T>. Prefer its own Where overloads.
+            if (ctn.IsGenericType && ctn.GetGenericTypeDefinition() == typeof(ParallelQuery<>) &&
+                string.Equals(name, nameof(ParallelEnumerable.Where), StringComparison.OrdinalIgnoreCase))
+                return names.OrderByDescending(n => n is CompiledMethodScope m && m.mi.DeclaringType == typeof(ParallelEnumerable)).ToList();
             return names;
         }
 
@@ -7843,9 +8044,9 @@ namespace CodeCompletion
             if (si.name == null)
                 AssemblyDocCache.AddDescribeToComplete(this.si, fi);
             this.si.name = fi.Name;
+            this.topScope = declaringType;
             this.si.description = this.ToString();
             //this.si.describe += "\n"+AssemblyDocCache.GetDocumentation(fi.DeclaringType.Assembly,"F:"+fi.DeclaringType.FullName+"."+fi.Name);
-            this.topScope = declaringType;
             if (fi.IsPrivate)
             {
                 this.acc_mod = access_modifer.private_modifer;
@@ -7886,9 +8087,9 @@ namespace CodeCompletion
                 AssemblyDocCache.AddDescribeToComplete(this.si, fi);
             this.si.name = fi.Name;
             this.is_global = is_global;
+            this.topScope = declaringType;
             this.si.description = this.ToString();
             //this.si.describe += "\n"+AssemblyDocCache.GetDocumentation(fi.DeclaringType.Assembly,"F:"+fi.DeclaringType.FullName+"."+fi.Name);
-            this.topScope = declaringType;
             if (fi.IsPrivate)
             {
                 this.acc_mod = access_modifer.private_modifer;
@@ -8055,6 +8256,7 @@ namespace CodeCompletion
         public CompiledPropertyScope(SymInfo si, PropertyInfo pi, CompiledScope declaringType)
         {
             this.si = si;
+            pi = declaringType.HidingInterfaceProperty(pi) ?? pi;
             this.pi = pi;
             string[] args = declaringType.TemplateArguments;
             if (args != null)
@@ -8181,6 +8383,11 @@ namespace CodeCompletion
     public class CompiledMethodScope : ProcScope, ICompiledMethodScope
     {
         public MethodInfo mi;
+        internal bool IsLinqGroupBy => mi.DeclaringType == typeof(Enumerable) && mi.Name == nameof(Enumerable.GroupBy) && parameters.Count == 2;
+        internal bool IsLinqOrdering => mi.DeclaringType == typeof(Enumerable) && parameters.Count == 2 &&
+            (mi.Name == nameof(Enumerable.OrderBy) || mi.Name == nameof(Enumerable.OrderByDescending) ||
+             mi.Name == "MaxBy" || mi.Name == "MinBy");
+        internal bool IsLinqSelect => mi.DeclaringType == typeof(Enumerable) && mi.Name == nameof(Enumerable.Select);
         public bool is_global;
         //private CompiledScope ret_type;
         
@@ -8189,14 +8396,15 @@ namespace CodeCompletion
         {
             this.si = si;
             this.mi = mi;
-            // A string scope can be a language-specific clone of the standard scope.
-            if (declaringType is CompiledScope receiver && receiver.ctn == typeof(string) &&
+            // Bind IEnumerable<T> for strings and CLR vectors such as String.Split results.
+            if (declaringType is CompiledScope receiver &&
+                (receiver.ctn == typeof(string) || receiver.ctn.IsArray && receiver.ctn.GetArrayRank() == 1) &&
                 mi.GetParameters().FirstOrDefault()?.ParameterType is Type receiverType && receiverType.IsGenericType &&
                 receiverType.GetGenericTypeDefinition() == typeof(IEnumerable<>))
             {
-                List<TypeScope> type_list = new List<TypeScope>();
-                type_list.Add(TypeTable.char_type);
-                declaringType = TypeTable.get_compiled_type(typeof(IEnumerable<>)).GetInstance(type_list);
+                var element = receiver.ctn == typeof(string) ? TypeTable.char_type
+                    : TypeTable.get_compiled_type(receiver.ctn.GetElementType());
+                declaringType = TypeTable.get_compiled_type(typeof(IEnumerable<>)).GetInstance(new List<TypeScope> { element });
             }
             string[] args = declaringType.TemplateArguments;
             this.declaringType = declaringType;
@@ -8467,9 +8675,9 @@ namespace CodeCompletion
             foreach (ParameterInfo pi in mi.GetParameters())
                 parameters.Add(new CompiledParameterScope(new SymInfo(pi.Name, SymbolKind.Parameter, pi.Name), pi));
 
+            this.topScope = declaringType;
             this.si.name = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetShortName(this);
             this.si.description = this.ToString();//+"\n"+AssemblyDocCache.GetDocumentation(mi.DeclaringType.Assembly,"M:"+mi.DeclaringType.FullName+".#ctor"+GetParamNames());
-            this.topScope = declaringType;
             if (mi.IsPrivate)
             {
                 this.si.acc_mod = access_modifer.private_modifer;

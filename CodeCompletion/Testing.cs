@@ -102,8 +102,12 @@ namespace CodeCompletion
                     var pos = ind-1;
                     var line = GetLineByPos(lines, pos);
                     var col = GetColByPos(lines, pos);
+                    // A marker between Cast and &<T> breaks extraction of the explicit type arguments.
+                    int afterMarker = tmp.IndexOf("@}") + 2;
+                    var hoverText = tmp.IndexOf("&<", afterMarker, StringComparison.Ordinal) == afterMarker
+                        ? tmp.Remove(ind, afterMarker - ind) : tmp;
                     var desc = HoverService.GetDescription(CodeCompletionController.CurrentLanguage,
-                        dc, FileName, tmp, pos, line, col);
+                        dc, FileName, hoverText, pos, line, col);
                     var should_desc = tmp.Substring(ind + 2, tmp.IndexOf("@}") - ind - 2);
                     // A fixture can specify Framework||.NET 10 when the runtime types differ.
                     int targetSeparator = should_desc.IndexOf("||", StringComparison.Ordinal);
@@ -1185,7 +1189,7 @@ namespace CodeCompletion
 			string output_dir = Path.Combine(test_dir, "output");
             Directory.CreateDirectory(output_dir);
 			string[] files = Directory.GetFiles(Path.Combine(test_dir, "input"), "*.pas");
-            StreamWriter log = new StreamWriter(Path.Combine(output_dir, "log.txt"), false, Encoding.GetEncoding(1251));
+            StreamWriter log = new StreamWriter(Path.Combine(output_dir, "log.txt"), false, Encoding.UTF8);
             SyntaxTreeComparer stc = new SyntaxTreeComparer();
 
             // Поддержка только PascalABC.NET пока
@@ -1193,7 +1197,7 @@ namespace CodeCompletion
 
             foreach (string s in files)
             {
-                string Text = new StreamReader(s,System.Text.Encoding.GetEncoding(1251)).ReadToEnd();
+                string Text = File.ReadAllText(s);
                 List<Error> Errors = new List<Error>();
                 List<CompilerWarning> Warnings = new List<CompilerWarning>();
 
@@ -1202,7 +1206,7 @@ namespace CodeCompletion
                 {
                     CodeFormatters.CodeFormatter cf = new CodeFormatters.CodeFormatter(2);
                     Text = cf.FormatTree(Text, cu, 1, 1);
-                    StreamWriter sw = new StreamWriter(Path.Combine(output_dir, Path.GetFileName(s)), false, Encoding.GetEncoding(1251));
+                    StreamWriter sw = new StreamWriter(Path.Combine(output_dir, Path.GetFileName(s)), false, Encoding.UTF8);
                     sw.Write(Text);
                     sw.Close();
                     Errors.Clear();
@@ -1231,9 +1235,7 @@ namespace CodeCompletion
             files = Directory.GetFiles(output_dir, "*.pas");
             foreach (string s in files)
             {
-                var sr = new StreamReader(s, System.Text.Encoding.GetEncoding(1251));
-                string Text = sr.ReadToEnd();
-                sr.Close();
+                string Text = File.ReadAllText(s);
                 List<Error> Errors = new List<Error>();
                 List<CompilerWarning> Warnings = new List<CompilerWarning>();
                 compilation_unit cu = parser.GetCompilationUnitForFormatter(s, Text, Errors, Warnings);
@@ -1261,19 +1263,7 @@ namespace CodeCompletion
                 string shouldFileName = Path.Combine(test_dir + @"\should",Path.GetFileName(s));
                 if (File.Exists(shouldFileName))
                 {
-                    sr = new StreamReader(shouldFileName, System.Text.Encoding.GetEncoding(1251));
-                    string shouldText = sr.ReadToEnd();
-                    sr.Close();
-                    if (Text.Replace("\r\n","\n") != shouldText.Replace("\r\n","\n"))
-                    {
-                        sr = new StreamReader(s, System.Text.Encoding.UTF8);
-                        Text = sr.ReadToEnd();
-                        sr.Close();
-                        sr = new StreamReader(shouldFileName, System.Text.Encoding.UTF8);
-                        shouldText = sr.ReadToEnd();
-                        sr.Close();
-                    }
-                        
+                    string shouldText = File.ReadAllText(shouldFileName);
                     if (Text.Replace("\r\n","\n") != shouldText.Replace("\r\n","\n"))
                         log.WriteLine("Invalid formatting of File (text not equal) " + s);
                 }

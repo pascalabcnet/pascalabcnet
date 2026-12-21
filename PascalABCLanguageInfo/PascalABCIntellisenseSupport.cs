@@ -237,6 +237,10 @@ namespace Languages.Pascal.Frontend.Data
 
         protected override string GetFullTypeName(Type ctn, bool no_alias = true)
         {
+            if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
+                return get_tuple_string(ctn);
+            if (IsPascalFunc(ctn) && !ctn.IsGenericTypeDefinition)
+                return getLambdaRepresentation(ctn, true, new List<string>());
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -276,7 +280,7 @@ namespace Languages.Pascal.Frontend.Data
                     return getLambdaRepresentation(ctn, false, new List<string>());
                 else if (ctn.Name == "IEnumerable`1")
                     return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                else if (ctn.Name.Contains("Tuple`"))
+                else if (IsRuntimeTuple(ctn))
                     return get_tuple_string(ctn);
             }
             int gen_pos = ctn.Name.IndexOf("`");
@@ -308,6 +312,8 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string GetShortTypeName(Type ctn, bool noalias = true)
         {
+            if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
+                return get_tuple_string(ctn);
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -348,7 +354,7 @@ namespace Languages.Pascal.Frontend.Data
                         return getLambdaRepresentation(ctn, false, new List<string>());
                     else if (ctn.Name == "IEnumerable`1")
                         return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                    else if (ctn.Name.Contains("Tuple`"))
+                    else if (IsRuntimeTuple(ctn))
                         return get_tuple_string(ctn);
                 }
                 int len = ctn.GetGenericArguments().Length;
@@ -430,6 +436,8 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
+                return GetSimpleDescriptionForCompiledType(scope, true);
             string s = GetFullTypeName(scope.CompiledType);
             ITypeScope[] instances = scope.GenericInstances;
             if (instances.Length > 0)

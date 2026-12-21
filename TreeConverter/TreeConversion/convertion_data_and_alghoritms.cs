@@ -1253,9 +1253,9 @@ namespace PascalABCCompiler.TreeConverter
                             // SSM 20/01/25 - Tuple<int,int> -> Tuple<double,double>
                             // А если уже один такой conv есть? Как сливать несколько в один???
                             if (formal_param_type.original_generic != null 
-                                && formal_param_type.original_generic.BaseFullName.StartsWith("System.Tuple`")
+                                && StringConstants.IsTupleTypeName(formal_param_type.original_generic.BaseFullName)
                                 && factparams[i].type.original_generic != null
-                                && factparams[i].type.original_generic.BaseFullName.StartsWith("System.Tuple`")
+                                && formal_param_type.original_generic.BaseFullName == factparams[i].type.original_generic.BaseFullName
                                 && formal_param_type.instance_params.Count == factparams[i].type.instance_params.Count
                                 )
                             {

@@ -7,8 +7,8 @@
   end;
   
 begin
-  foreach var o{@var o: real;@} in new t1 do
+  foreach var o{@var o: real@} in new t1 do
     writeln(o.GetType);
-  foreach var o{@var o: Object;@} in new t2 do
+  foreach var o{@var o: Object@} in new t2 do
     writeln(o.GetType);
 end.

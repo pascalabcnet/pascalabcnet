@@ -1,0 +1,549 @@
+using System;
+using System.IO;
+using CodeCompletion;
+using Languages.Pascal;
+
+internal static class Program
+{
+    private const string Source = @"type C = class
+  function M(x: integer): integer := 1;
+  function M(s: string): integer := 2;
+end;
+function Pick(x: integer): integer := 1;
+function Pick(s: string): integer := 2;
+begin
+  var obj := new C;
+  var b := Pick('xx');
+  var i := Pick(12);
+  var j := obj.M('xx');
+  var k := obj.M(
+    12);
+  var z := Pick(
+    'yy');
+  obj.M('omitted');
+  Println(b);
+end.";
+    private static void Check(bool ok, string detail)
+    {
+        if (!ok) throw new Exception(detail);
+        Console.WriteLine("PASS " + detail);
+    }
+
+    private static int Main()
+    {
+        var language = PascalLanguageRegistration.RegisterPascalLanguage();
+        CodeCompletionBootstrap.Initialize("en");
+        DomSyntaxTreeVisitor.use_semantic_for_intellisense = true;
+        var controller = new CodeCompletionController();
+        var dir = Path.Combine(Path.GetTempPath(), "pabc-hover-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "Program1.pas");
+        try
+        {
+            void Hover(DomConverter model, string source, string marker, bool semantic, string expected = null, int delta = 0, bool hidden = false)
+            {
+                int offset = source.IndexOf(marker, StringComparison.Ordinal);
+                if (offset < 0) throw new Exception("Missing marker " + marker);
+                offset += delta;
+                var line = source.Substring(0, offset).Split('\n').Length - 1;
+                int col = offset - source.LastIndexOf('\n', offset) - 1;
+                long count = DomSyntaxTreeVisitor.SemanticCompilationCount;
+                var result = HoverService.GetDescriptionCore(language, model, file, source,
+                    offset, line, col, out var fromIndex);
+                string signature = result?.Split('\n')[0].TrimEnd();
+                Check(fromIndex == semantic && (hidden ? string.IsNullOrEmpty(result) :
+                    expected == null || signature?.Contains(expected) == true)
+                    && (expected == null || !(expected.StartsWith("var ") || expected.StartsWith("parameter ") || expected.StartsWith("параметр ")) || !signature.EndsWith(";"))
+                    && DomSyntaxTreeVisitor.SemanticCompilationCount == count,
+                    marker.Replace("\n"," ") + " index=" + fromIndex + " " + signature);
+            }
+
+            var text = Source.Replace("\r", "");
+            var changed = text.Replace("'xx'", "1234");
+            File.WriteAllText(file, changed);
+            var first = controller.CompileOpenDocument(file, text, false);
+            Hover(first, text, "Pick('xx'", true, "Pick(s: string)", 2);
+            Hover(first, text, "Pick(12", true, "Pick(x: integer)");
+            Hover(first, text, "M('xx'", true, "C.M(s: string)");
+            Hover(first, text, "M(\n", true, "C.M(x: integer)");
+            Hover(first, text, "Pick(\n", true, "Pick(s: string)");
+            Hover(first, text, "Pick(12", false, null, 4);
+            Hover(first, text, "M('omitted'", true, "C.M(s: string)");
+            Hover(first, changed, "Pick(1234", false);
+            var delayedIndex = first.HoverSnapshot.Index;
+            var late = new SemanticHoverSnapshot(file, text);
+            var second = controller.CompileOpenDocument(file, changed, false);
+            Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
+            Hover(first, text, "Pick(12", false);
+            Check(delayedIndex != null && !late.Publish(delayedIndex) && late.Index == null, "late publication rejected");
+            Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
+            var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
+            var incomplete = controller.CompileOpenDocument(file, unfinished, false);
+            Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
+            Hover(second, changed, "Pick(1234", false);
+
+            var example = @"function Pick(x: integer): integer := 1;
+function Pick(s: string): string := 'ok';
+begin
+  var b := Pick('x');
+  Println(b);
+end.";
+            Hover(controller.CompileOpenDocument(file, example, false), example, "Pick('x'", true, "Pick(s: string): string");
+
+            var extensions = @"function Echo<T,U>(self: sequence of T; value: U): U; extensionmethod := value;
+begin
+  var a := Arr(1, 2, 3);
+  var b := a.Echo('abc');
+  var c := a.Select(x -> x.ToString);
+  var d := c.Where(x -> x.Length > 0);
+  var e := d.ToArray;
+end.";
+            var extensionModel = controller.CompileOpenDocument(file, extensions, false);
+            Hover(extensionModel, extensions, "Echo('abc'", true, "(extension sequence of integer) function Echo(value: string): string;");
+            Hover(extensionModel, extensions, "Select(x", true, "function Select(selector: integer -> string): sequence of string;");
+            Hover(extensionModel, extensions, "Where(x", true, "function Where(predicate: string -> boolean): sequence of string;");
+            Hover(extensionModel, extensions, "ToArray;", true, "function ToArray: array of string;");
+            Hover(extensionModel, extensions, "Arr(1", true, "function Arr(params a: array of integer): array of integer;");
+
+            var genericFunctions = @"function Identity<T>(x: T): T := x;
+begin
+  var a := Identity(12);
+  var b := Identity('abc');
+  var c := Identity&<real>(1);
+end.";
+            var genericModel = controller.CompileOpenDocument(file, genericFunctions, false);
+            Hover(genericModel, genericFunctions, "Identity(12", true, "Identity(x: integer): integer;");
+            Hover(genericModel, genericFunctions, "Identity('abc'", true, "Identity(x: string): string;");
+            Hover(genericModel, genericFunctions, "Identity&<real>", true, "Identity(x: real): real;");
+            var properties = @"type Holder = class
+  function GetValue: integer := 42;
+  property Value: integer read GetValue;
+end;
+begin
+  var e: IEnumerator<byte>;
+  var x := e.Current;
+  var list := new List<string>;
+  var n := list.Count;
+  var h := new Holder;
+  var v := h.Value;
+end.";
+            var propertyModel = controller.CompileOpenDocument(file, properties, false);
+            Hover(propertyModel, properties, "Current;", true, "property IEnumerator<byte>.Current: byte; readonly;");
+            Hover(propertyModel, properties, "Count;", true, "property List<string>.Count: integer;");
+            Hover(propertyModel, properties, "h.Value;", true, "Value: integer;", 2);
+            var lambdas = @"begin
+  var a := Arr(1, 2).Select(x -> x + 1);
+  var b := Arr('abc', 'def').Where(x -> x.Length > 0);
+end.";
+            var lambdaModel = controller.CompileOpenDocument(file, lambdas, false);
+            Hover(lambdaModel, lambdas, "x -> x +", true, "parameter x: integer");
+            Hover(lambdaModel, lambdas, "x + 1", true, "parameter x: integer");
+            Hover(lambdaModel, lambdas, "x -> x.Length", true, "parameter x: string");
+            Hover(lambdaModel, lambdas, "x.Length", true, "parameter x: string");
+            var locals = @"begin
+  begin
+    var data := Arr(1, 2).Select(x -> x.ToString).ToArray;
+    var count := data.Length;
+    var again := data;
+  end;
+  begin
+    var data := 12;
+    var inner := data;
+  end;
+end.";
+            var localModel = controller.CompileOpenDocument(file, locals, false);
+            Hover(localModel, locals, "data := Arr", true, "var data: array of string");
+            Hover(localModel, locals, "data.Length", true, "var data: array of string");
+            Hover(localModel, locals, "data := 12", true, "var data: integer");
+            Hover(localModel, locals, "inner := data", true, "var data: integer", 9);
+            Hover(localModel, locals, "again := data", true, "var data: array of string", 9);
+            var members = @"const Limit = 2 + 3;
+type Box = class
+  Value: integer;
+end;
+function Calculate(var x: integer; y: integer := 2): integer;
+const Bonus = 4;
+begin
+  Result := x + y + Bonus;
+end;
+begin
+  var b := new Box;
+  var n := b.Value + Limit;
+  var result := Calculate(n);
+  var d := System.DateTime.MinValue;
+end.";
+            var memberModel = controller.CompileOpenDocument(file, members, false);
+            Hover(memberModel, members, "Value: integer", true, "var Box.Value: integer");
+            Hover(memberModel, members, "b.Value", true, "var Box.Value: integer", 2);
+            Hover(memberModel, members, "Limit = ", true, "const Limit: integer = 5");
+            Hover(memberModel, members, "+ Limit", true, "const Limit: integer = 5", 2);
+            Hover(memberModel, members, "Bonus = ", true, "const Bonus: integer = 4");
+            Hover(memberModel, members, "+ Bonus", true, "const Bonus: integer = 4", 2);
+            Hover(memberModel, members, "x: integer", true, "var parameter x: integer");
+            Hover(memberModel, members, "x + y", true, "var parameter x: integer");
+            Hover(memberModel, members, "y: integer", true, "parameter y: integer:=2");
+            Hover(memberModel, members, "y + Bonus", true, "parameter y: integer:=2");
+            Hover(memberModel, members, "MinValue", true, "static DateTime.MinValue: DateTime");
+
+            var genericMembers = @"type Box<T> = class
+  Value: T;
+  constructor(x: T); begin Value := x; end;
+  constructor(x: T; unused: boolean); begin Value := x; end;
+  function GetValue: T := Value;
+  function Combine<U>(item: U): U := item;
+end;
+begin
+  var b := new Box<integer>(1);
+  var b2 := new Box<string>('abc', true);
+  var v := b.Value;
+  var v2 := b2.Value;
+  var n := b.GetValue;
+  var s := b.Combine('abc');
+  var list := new List<string>;
+  var q := list.Contains('abc');
+  var strong := new System.Runtime.CompilerServices.StrongBox<integer>(1);
+  var stored := strong.Value;
+end.";
+            var genericMemberModel = controller.CompileOpenDocument(file, genericMembers, false);
+            Hover(genericMemberModel, genericMembers, "Box<integer>", true, "constructor Box<integer>(x: integer);");
+            Hover(genericMemberModel, genericMembers, "Box<string>", true, "constructor Box<string>(x: string; unused: boolean);");
+            Hover(genericMemberModel, genericMembers, "b2.Value", true, "var Box<string>.Value: string", 3);
+            Hover(genericMemberModel, genericMembers, "b.Value", true, "var Box<integer>.Value: integer", 2);
+            Hover(genericMemberModel, genericMembers, "GetValue;", true, "function Box<integer>.GetValue: integer;");
+            Hover(genericMemberModel, genericMembers, "Combine('abc'", true, "function Box<integer>.Combine(item: string): string;");
+            Hover(genericMemberModel, genericMembers, "List<string>", true, "constructor List<string>;");
+            Hover(genericMemberModel, genericMembers, "Contains('abc'", true, "function List<string>.Contains(item: string): boolean;");
+            Hover(genericMemberModel, genericMembers, "strong.Value", true, "StrongBox<integer>.Value: integer", 7);
+
+            var statements = @"label done;
+function Pick(x: integer): integer := x;
+function Pick(s: string): integer := 0;
+function Gate(x: integer): Object := new Object;
+function Failure(x: integer): Exception := new Exception;
+begin
+  foreach var x in Arr(Pick(101)) do
+  begin
+    var y := Pick(102);
+  end;
+  foreach var x in Arr(1) do Pick(103);
+  for var i := Pick(201) to Pick(202) do
+  begin
+    var y := Pick(203);
+  end;
+  while Pick(301) < 0 do
+  begin
+    var y := Pick(302);
+  end;
+  repeat
+    var y := Pick(401);
+  until Pick(402) > 0;
+  if Pick(501) > 0 then
+  begin
+    var y := Pick(502);
+  end
+  else
+  begin
+    var y := Pick(503);
+  end;
+  case Pick(601) of
+    1: begin var y := Pick(602); end;
+    2..3: begin var y := Pick(603); end;
+  else
+    begin var y := Pick(604); end;
+  end;
+  try
+    var y := Pick(701);
+    if y < 0 then raise Failure(702);
+  except
+    on e: Exception do begin var y := Pick(703); end;
+  end;
+  try
+    var y := Pick(704);
+  finally
+    var y := Pick(705);
+  end;
+  lock Gate(801) do
+  begin
+    var y := Pick(802);
+  end;
+  var a := Arr(1, 2);
+  var n := a[Pick(901)];
+  var c := Pick(902) > 0 ? Pick(903) : Pick(904);
+  var arr := [Pick(905), Pick(906)];
+  var o := Gate(907) as Object;
+  var check := Gate(908) is Object;
+  var coalesced := Gate(909) ?? Gate(910);
+  done: begin var y := Pick(1001); end;
+end.";
+            var statementModel = controller.CompileOpenDocument(file, statements, false);
+            foreach (int argument in new[] { 101, 102, 103, 201, 202, 203, 302, 401,
+                502, 503, 601, 602, 603, 604, 701, 703, 704, 705, 802,
+                901, 902, 903, 904, 905, 906, 1001 })
+                Hover(statementModel, statements, "Pick(" + argument, true, "function Pick(x: integer): integer;");
+            Hover(statementModel, statements, "Failure(702", true, "function Failure(x: integer): Exception;");
+            foreach (int argument in new[] { 801, 907, 908, 909, 910 })
+                Hover(statementModel, statements, "Gate(" + argument, true, "function Gate(x: integer): Object;");
+
+            foreach (int argument in new[] { 301, 402, 501 })
+                Hover(statementModel, statements, "Pick(" + argument, true, "function Pick(x: integer): integer;");
+
+            var invalidCondition = statements.Replace("Pick(301) < 0", "UnknownCondition");
+            var invalidConditionModel = controller.CompileOpenDocument(file, invalidCondition, false);
+            Hover(invalidConditionModel, invalidCondition, "Pick(302", false);
+
+            var ordinaryStatements = @"type Holder = class
+  procedure Reset; begin end;
+end;
+function Pick(x: integer): integer := x;
+function Pick(s: string): integer := 0;
+function GetNumber: integer := 42;
+procedure Show(x: integer); begin end;
+procedure Show(s: string); begin end;
+procedure Ping; begin end;
+function Failure(x: integer): Exception := new Exception;
+begin
+  var v := 0;
+  v := Pick(11);
+  v := Pick('abc');
+  v := GetNumber;
+  Show(v);
+  Show('abc');
+  Ping;
+  var h := new Holder;
+  h.Reset;
+  var items := new List<integer>;
+  items.Add(33);
+  try
+    raise Failure(44);
+  except
+    Ping;
+  end;
+end.";
+            var ordinaryModel = controller.CompileOpenDocument(file, ordinaryStatements, false);
+            Hover(ordinaryModel, ordinaryStatements, "Pick(11", true, "function Pick(x: integer): integer;");
+            Hover(ordinaryModel, ordinaryStatements, "Pick('abc'", true, "function Pick(s: string): integer;");
+            Hover(ordinaryModel, ordinaryStatements, "GetNumber;", true, "function GetNumber: integer;");
+            Hover(ordinaryModel, ordinaryStatements, "Show(v)", true, "procedure Show(x: integer);");
+            Hover(ordinaryModel, ordinaryStatements, "Show('abc'", true, "procedure Show(s: string);");
+            Hover(ordinaryModel, ordinaryStatements, "  Ping;", true, "procedure Ping;", 2);
+            Hover(ordinaryModel, ordinaryStatements, "h.Reset", true, "procedure Holder.Reset;", 2);
+            Hover(ordinaryModel, ordinaryStatements, "Add(33", true, "procedure List<integer>.Add(item: integer);");
+            Hover(ordinaryModel, ordinaryStatements, "Failure(44", true, "function Failure(x: integer): Exception;");
+            var invalidAssignment = ordinaryStatements.Replace("v := Pick(11)", "v := UnknownValue");
+            Hover(controller.CompileOpenDocument(file, invalidAssignment, false), invalidAssignment,
+                "Show(v)", false);
+
+            var clrMethods = @"begin
+  var s := 'first second';
+  var i := 1;
+  var j := 2;
+  var r := 1.5;
+  var t := 2.5;
+  var a := s.Substring(i);
+  var b := s.Substring(i, j);
+  var words := s.Split(Arr(' ', ','));
+  var trimmed := s.Trim(Arr(' '));
+  var upper := s.ToUpperInvariant;
+  var n := System.Math.Max(i, j);
+  var m := System.Math.Max(r, t);
+  var parsed := System.Int32.TryParse(s, i);
+  var converted := System.Convert.ToInt32(s);
+  var rounded := System.Convert.ToInt32(r);
+end.";
+            var clrModel = controller.CompileOpenDocument(file, clrMethods, false);
+            Hover(clrModel, clrMethods, "Substring(i)", true, "function string.Substring(startIndex: integer): string;");
+            Hover(clrModel, clrMethods, "Substring(i, j)", true, "function string.Substring(startIndex: integer; length: integer): string;");
+            Hover(clrModel, clrMethods, "Split(Arr", true, "function string.Split(params separator: array of char): array of string;");
+            Hover(clrModel, clrMethods, "Trim(Arr", true, "function string.Trim(params trimChars: array of char): string;");
+            Hover(clrModel, clrMethods, "ToUpperInvariant;", true, "function string.ToUpperInvariant: string;");
+            Hover(clrModel, clrMethods, "Max(i, j)", true, "static function Math.Max(val1: integer; val2: integer): integer;");
+            Hover(clrModel, clrMethods, "Max(r, t)", true, "static function Math.Max(val1: real; val2: real): real;");
+            Hover(clrModel, clrMethods, "TryParse(s, i)", true, "static function integer.TryParse(s: string; var result: integer): boolean;");
+            Hover(clrModel, clrMethods, "ToInt32(s)", true, "static function Convert.ToInt32(value: string): integer;");
+            Hover(clrModel, clrMethods, "ToInt32(r)", true, "static function Convert.ToInt32(value: real): integer;");
+
+            var globalTypes = @"type
+  Meter = integer;
+  Item = class end;
+  Box<T> = class end;
+var globalCount: integer := 5;
+var globalData := Arr(1, 2);
+procedure CheckGlobal;
+begin
+  var globalCount := 'local';
+  var local := globalCount;
+  globalData := Arr(3, 4);
+end;
+begin
+  var number: Meter := globalCount;
+  globalCount := 7;
+  var itemValue: Item;
+  var boxValue: Box<integer>;
+  var listValue: List<string>;
+  var objectValue: Object := new Item;
+  var cast := objectValue as Item;
+  var test := objectValue is Item;
+  var reflectionType := typeof(Item);
+  var maximum := System.Math.Max(globalCount, 2);
+  var minValue := System.Int32.MinValue;
+end.";
+            var globalModel = controller.CompileOpenDocument(file, globalTypes, false);
+            Hover(globalModel, globalTypes, "globalCount: integer", true, "globalCount: integer");
+            Hover(globalModel, globalTypes, "globalData := Arr(1", true, "globalData: array of integer");
+            Hover(globalModel, globalTypes, "globalData := Arr(3", true, "globalData: array of integer");
+            Hover(globalModel, globalTypes, "globalCount := 7", true, "globalCount: integer");
+            Hover(globalModel, globalTypes, "local := globalCount", true, "globalCount: string", 9);
+            Hover(globalModel, globalTypes, "Meter = integer", true, "type Meter = integer");
+            Hover(globalModel, globalTypes, "Item = class", true, "class Item");
+            Hover(globalModel, globalTypes, "Box<T> = class", true, "class Box<T>");
+            Hover(globalModel, globalTypes, "globalCount: integer", true, "integer", 13);
+            Hover(globalModel, globalTypes, "number: Meter", true, "type Meter = integer", 8);
+            Hover(globalModel, globalTypes, "itemValue: Item", true, "class Item", 11);
+            Hover(globalModel, globalTypes, "boxValue: Box<integer>", true, "class Box<integer>", 10);
+            Hover(globalModel, globalTypes, "listValue: List<string>", true, "class List<string>", 11);
+            Hover(globalModel, globalTypes, "Box<integer>", true, "integer", 4);
+            Hover(globalModel, globalTypes, "new Item", true, "constructor Item", 4);
+            Hover(globalModel, globalTypes, "as Item", true, "class Item", 3);
+            Hover(globalModel, globalTypes, "is Item", true, "class Item", 3);
+            Hover(globalModel, globalTypes, "typeof(Item)", true, "class Item", 7);
+            Hover(globalModel, globalTypes, "Math.Max", true, "class Math");
+            Hover(globalModel, globalTypes, "Int32.MinValue", true, "type integer");
+
+            var globalUnit = Path.Combine(dir, "GlobalHoverUnit.pas");
+            File.WriteAllText(globalUnit, "unit GlobalHoverUnit; interface type SharedType = class end; var shared: integer; implementation end.");
+            var importedGlobals = "uses GlobalHoverUnit; begin var a := shared; var b := GlobalHoverUnit.shared; var t: SharedType; end.";
+            var importedGlobalsModel = controller.CompileOpenDocument(file, importedGlobals, false);
+            Hover(importedGlobalsModel, importedGlobals, "a := shared", true, "shared: integer", 5);
+            Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
+            Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
+
+            var aliases = @"type ByteAction = byte -> ();
+var action: ByteAction;
+begin
+  if action <> nil then action(2);
+end.";
+            var aliasModel = controller.CompileOpenDocument(file, aliases, false);
+            Hover(aliasModel, aliases, "action: ByteAction", true, "var action: ByteAction");
+            Hover(aliasModel, aliases, "action <> nil", true, "var action: ByteAction");
+
+            var genericProperties = @"type Holder<T, TKey> = class
+  data: T;
+  class shared: T;
+  function GetAt(key: TKey): T := data;
+  procedure SetAt(key: TKey; value: T); begin data := value; end;
+  function GetPair(key: TKey; number: integer): T := data;
+  procedure SetPair(key: TKey; number: integer; value: T); begin data := value; end;
+  property Value: T read data write data;
+  property ReadOnlyValue: T read data;
+  ///--
+  property Secret: T read data;
+  property At[key: TKey]: T read GetAt write SetAt; default;
+  property Pair[key: TKey; number: integer]: T read GetPair write SetPair;
+  class property SharedValue: T read shared write shared;
+end;
+begin
+  var h := new Holder<integer,string>;
+  var x := h.Value;
+  h.Value := 1;
+  h.Value += 2;
+  var y := h.ReadOnlyValue;
+  var secretValue := h.Secret;
+  var z := h.At['key'];
+  h.At['key'] := 2;
+  var d := h['key'];
+  h['key'] := 3;
+  var At := new Holder<integer,string>;
+  var sameName := At['key'];
+  At['key'] := 9;
+  var p := h.Pair['key', 1];
+  h.Pair['key', 1] := 4;
+  var h2 := new Holder<string,integer>;
+  var w := h2.At[1];
+  h2.At[1] := 'abc';
+  var st := Holder&<integer,string>.SharedValue;
+  Holder&<integer,string>.SharedValue := 42;
+  var arr := Arr(1, 2);
+  var arrElement := arr[0];
+end.";
+            var genericPropertyModel = controller.CompileOpenDocument(file, genericProperties, false);
+            foreach (string marker in new[] { "Value;", "Value := 1", "Value += 2" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.Value: integer;");
+            Hover(genericPropertyModel, genericProperties, "ReadOnlyValue;", true, "property Holder<integer, string>.ReadOnlyValue: integer; readonly;");
+            foreach (string marker in new[] { "At['key'];", "At['key'] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.At[string]: integer;");
+            foreach (string marker in new[] { "h['key'];", "h['key'] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.At[string]: integer;", 1);
+            foreach (string marker in new[] { "Pair['key', 1];", "Pair['key', 1] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<integer, string>.Pair[string,integer]: integer;");
+            foreach (string marker in new[] { "At[1];", "At[1] :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "property Holder<string, integer>.At[integer]: string;");
+            foreach (string marker in new[] { "SharedValue;", "SharedValue :=" })
+                Hover(genericPropertyModel, genericProperties, marker, true, "static property Holder<integer, string>.SharedValue: integer;");
+            Hover(genericPropertyModel, genericProperties, "h['key'];", true, "var h: Holder<integer, string>");
+            Hover(genericPropertyModel, genericProperties, "sameName := At", true, "var At: Holder<integer, string>", 12);
+            Hover(genericPropertyModel, genericProperties, "sameName := At[", true, "property Holder<integer, string>.At[string]: integer;", 14);
+            Hover(genericPropertyModel, genericProperties, "At['key'] := 9", true, "property Holder<integer, string>.At[string]: integer;", 2);
+            Hover(genericPropertyModel, genericProperties, "arr[0]", false, delta: 3);
+            Hover(genericPropertyModel, genericProperties, "h.Secret", false, delta: 2, hidden: true);
+
+            var propertyUnit = Path.Combine(dir, "PropertyHoverUnit.pas");
+            File.WriteAllText(propertyUnit, "unit PropertyHoverUnit; interface type Container<T> = class data: T; property Value: T read data write data; end; implementation end.");
+            var importedProperties = "uses PropertyHoverUnit; begin var box := new Container<integer>; var x := box.Value; box.Value := 1; end.";
+            var importedPropertyModel = controller.CompileOpenDocument(file, importedProperties, false);
+            Hover(importedPropertyModel, importedProperties, "Value;", true, "Container<integer>.Value: integer;");
+            Hover(importedPropertyModel, importedProperties, "Value :=", true, "Container<integer>.Value: integer;");
+
+            var constrainedType = @"type MyList<T> = class where T: System.IComparable<T>;
+  value: T;
+end;
+begin
+end.";
+            var constrainedModel = controller.CompileOpenDocument(file, constrainedType, false);
+            Hover(constrainedModel, constrainedType, "value: T;", false, "T in MyList<T> where T: IComparable<T>", 7);
+
+            var hiddenSource = @"var
+  ///--
+  hiddenValue: string := 'abc';
+begin
+  var x := hiddenValue;
+end.";
+            foreach (string iso in new[] { "ru", "en" })
+            {
+                CodeCompletionBootstrap.Initialize(iso);
+                var localizedLambda = controller.CompileOpenDocument(file, lambdas, false);
+                string parameterLabel = iso == "ru" ? "параметр" : "parameter";
+                Hover(localizedLambda, lambdas, "x -> x +", true, parameterLabel + " x: integer");
+                var hiddenModel = controller.CompileOpenDocument(file, hiddenSource, false);
+                var hiddenScope = hiddenModel.visitor.FindScopeByLocation(3, 3) as ElementScope;
+                Check(hiddenScope?.si.not_include == true && hiddenScope.Description == null,
+                    "///-- suppresses description and completion in " + iso);
+                Hover(hiddenModel, hiddenSource, "hiddenValue:", false, hidden: true);
+                Hover(hiddenModel, hiddenSource, "hiddenValue;", false, hidden: true);
+            }
+            CodeCompletionBootstrap.Initialize("en");
+            string unit = Path.Combine(dir, "HoverUnit.pas");
+            File.WriteAllText(unit, "unit HoverUnit; interface const arg = 12; implementation end.");
+            string imported = "uses HoverUnit;\r\n" + text.Replace("Pick(12)", "Pick(arg)").Replace("\n","\r\n");
+            var dependent = controller.CompileOpenDocument(file, imported, false);
+            Hover(dependent, imported, "Pick(arg", true, "Pick(x: integer)");
+            File.WriteAllText(unit, "unit HoverUnit; interface const arg = 'str'; implementation end.");
+            File.SetLastWriteTimeUtc(unit, DateTime.UtcNow.AddSeconds(3));
+            Hover(dependent, imported, "Pick(arg", false);
+            var rebuilt = controller.CompileOpenDocument(file, imported, false);
+            Hover(rebuilt, imported, "Pick(arg", true, "Pick(s: string)");
+            CodeCompletionController.InvalidateSemanticHover(unit);
+            Hover(rebuilt, imported, "Pick(arg", false);
+            var restored = controller.CompileOpenDocument(file, text, false);
+            Hover(restored, text, "Pick(12", true);
+            CodeCompletionController.InvalidateSemanticHover();
+            Hover(restored, text, "Pick(12", false);
+            DomSyntaxTreeVisitor.use_semantic_for_intellisense = false;
+            Hover(controller.CompileOpenDocument(file, text, false), text, "Pick(12", false, "Pick(");
+            return 0;
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}

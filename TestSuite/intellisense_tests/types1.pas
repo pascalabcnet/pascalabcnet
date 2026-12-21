@@ -15,21 +15,21 @@ begin
   var l: mylst;
   var a: myarr;
   l.Add{@procedure List<>.Add(item: integer);@}(2);
-  foreach var el{@var el: char;@} in myset do
+  foreach var el{@var el: char@} in myset do
   begin
     
   end;
-  foreach var el{@var el: integer;@} in l do
+  foreach var el{@var el: integer@} in l do
   begin
     
   end;
-  foreach var el{@var el: (integer,integer);@} in a do
+  foreach var el{@var el: (integer,integer)@} in a do
   begin
     
   end;
   var ptr: myptr;
-  var r{@var r: real;@} := ptr^;
+  var r{@var r: real@} := ptr^;
   var i: myint;
-  var ptr2{@var ptr2: ^myint;@} := @i;
-  var i2{@var i2: myint;@} := ptr2^;
+  var ptr2{@var ptr2: ^myint@} := @i;
+  var i2{@var i2: myint@} := ptr2^;
 end.

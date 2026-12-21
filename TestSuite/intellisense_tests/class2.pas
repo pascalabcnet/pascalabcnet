@@ -7,7 +7,7 @@ type
   
   end;
 
-procedure t1.p1 := writeln(i{@var t1.i: integer;@});
+procedure t1.p1 := writeln(i{@var t1.i: integer@});
 
 begin
 end.

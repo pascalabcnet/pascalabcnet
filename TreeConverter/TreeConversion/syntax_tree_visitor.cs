@@ -95,6 +95,9 @@ namespace PascalABCCompiler.TreeConverter
 		internal bool debug=true;
 		public bool debugging=false;
         public bool for_intellisense = false;
+        private bool collectIntellisenseConditions;
+        private bool collectIntellisenseStatements;
+        private List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> intellisenseTypeReferences;
         private bool disableStandardUnits;
         private List<var_definition_node> compiledVariables = new List<var_definition_node>();
         internal List<Errors.Error> ErrorsList;
@@ -111,6 +114,7 @@ namespace PascalABCCompiler.TreeConverter
         #endregion
 
         private GeneratedNamesManager generatedNamesManager;
+        private bool useFileNameForAssert;
 
         public GeneratedNamesManager GeneratedNamesManager => generatedNamesManager;
 
@@ -163,7 +167,11 @@ namespace PascalABCCompiler.TreeConverter
             this.debug = initializationData.debug;
             this.debugging = initializationData.debugging;
             this.for_intellisense = initializationData.forIntellisense;
+            collectIntellisenseConditions = initializationData.CollectIntellisenseConditions;
+            collectIntellisenseStatements = initializationData.CollectIntellisenseStatements;
+            intellisenseTypeReferences = initializationData.IntellisenseTypeReferences;
             disableStandardUnits = initializationData.DisableStandardUnits;
+            useFileNameForAssert = initializationData.UseFileNameForAssert;
             
             // Возможно, это тоже вызывает ошибки, если присваивается не паскалевский визитор, пока непонятно EVA
             SystemLibrary.SystemLibrary.syn_visitor = this;
@@ -677,6 +685,7 @@ namespace PascalABCCompiler.TreeConverter
         public void Reset()
         {
             _system_unit = null;
+            intellisenseTypeReferences = null;
             SystemLibrary.SystemLibrary.system_unit = null;
             //SystemLibrary.SystemLibrary.Reset();
             SystemUnitAssigned = false;
@@ -1854,7 +1863,34 @@ namespace PascalABCCompiler.TreeConverter
             di = context.check_name_node_type(lastname.name, sil?.FirstOrDefault(), get_location(lastname), general_node_type.type_node);
             if (di == null)
                 return new undefined_type(lastname.name, loc);
-            return (type_node)di;
+            return RecordIntellisenseTypeReference(names, (type_node)di);
+        }
+
+        private type_node RecordIntellisenseTypeReference(SyntaxTree.named_type_reference reference, type_node type)
+        {
+            if (intellisenseTypeReferences != null && type != null && reference?.names.Count > 0)
+            {
+                var loc = get_location(reference.names[reference.names.Count - 1]);
+                if (loc != null) intellisenseTypeReferences.Add((loc, reference, type));
+            }
+            return type;
+        }
+
+        private void RecordIntellisenseTypeQualifier(SyntaxTree.addressed_value expression, type_node type)
+        {
+            if (intellisenseTypeReferences == null) return;
+            var names = new List<SyntaxTree.ident>();
+            while (expression is SyntaxTree.dot_node dot && dot.right is SyntaxTree.ident right)
+            {
+                names.Add(new SyntaxTree.ident(right.name, right.source_context));
+                expression = dot.left;
+            }
+            if (expression is SyntaxTree.ident_with_templateparams generic)
+                expression = generic.name;
+            if (!(expression is SyntaxTree.ident first)) return;
+            names.Add(new SyntaxTree.ident(first.name, first.source_context));
+            names.Reverse();
+            RecordIntellisenseTypeReference(new SyntaxTree.named_type_reference(names), type);
         }
 
         public void check_possible_generic_names(SyntaxTree.named_type_reference names, location loc)
@@ -3560,6 +3596,16 @@ namespace PascalABCCompiler.TreeConverter
             if (sn is base_function_call bfc && bfc.IsExplicitConversion)
                 AddError(get_location(_procedure_call), "STATEMENT_EXPECTED");
 
+            // Для многострочной цепочки вызовов отладочная позиция оператора
+            // начинается с выражения слева от точки, а не с последнего метода.
+            if (sn is base_function_call && mc.dereferencing_value is SyntaxTree.dot_node && sn.location != null)
+            {
+                var statementLocation = get_location(_procedure_call);
+                if (statementLocation != null && statementLocation.file_name == sn.location.file_name &&
+                    statementLocation.begin_line_num > 0 && statementLocation.begin_line_num < sn.location.begin_line_num)
+                    sn.location = statementLocation;
+            }
+
             return_value(sn);
             //_procedure_call.func_name.visit(this);
         }
@@ -3718,10 +3764,10 @@ namespace PascalABCCompiler.TreeConverter
 
                 var l = new List<ident>();
                 l.Add(new ident("?System")); // System не должно быть найдено в пользовательском коде
-                l.Add(new ident("Tuple"));
+                l.Add(new ident(SemanticRulesConstants.TupleTypeName));
 
                 var tp = new template_param_list(lt);
-                // значит, это Tuple - создать его, обойти и выйти
+                // Построить тип кортежа, выбранный для текущего языка.
                 var ttr = new SyntaxTree.template_type_reference(new named_type_reference(l), tp, _enum_type_definition.source_context);
                 visit(ttr);
                 return;
@@ -6399,7 +6445,7 @@ namespace PascalABCCompiler.TreeConverter
                             case general_node_type.type_node:
                                 {
                                     type_node tn = (type_node)sn;
-                                    
+                                    RecordIntellisenseTypeQualifier(_dot_node.left, tn);
                                     check_for_type_allowed(tn, get_location(id_right));
                                     SyntaxTree.operator_name_ident oni_right = id_right as SyntaxTree.operator_name_ident;
                                     if (oni_right != null)
@@ -7675,7 +7721,10 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 if (SystemLibrary.SystemLibInitializer.AssertProcedure != null && SystemLibrary.SystemLibInitializer.AssertProcedure.Equal(sil) && _method_call.source_context != null)
                 {
-                    exprs.AddElement(new string_const_node(_method_call.source_context.FileName, null));
+                    string sourceFile = _method_call.source_context.FileName;
+                    if (useFileNameForAssert)
+                        sourceFile = System.IO.Path.GetFileName(sourceFile);
+                    exprs.AddElement(new string_const_node(sourceFile, null));
                     exprs.AddElement(new int_const_node(_method_call.source_context.begin_position.line_num, null));
                 }
             }
@@ -10017,6 +10066,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10068,6 +10118,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10612,6 +10663,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10645,6 +10697,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10737,6 +10790,7 @@ namespace PascalABCCompiler.TreeConverter
                     if (ret_node is type_node)
                     {
                         type_node tn = ret.visit((SyntaxTree.syntax_tree_node)iwt) as type_node;
+                        RecordIntellisenseTypeQualifier(iwt, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -16450,12 +16504,14 @@ namespace PascalABCCompiler.TreeConverter
         public override void visit(SyntaxTree.if_node _if_node)
         {
             expression_node condition = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 condition = convert_strong(_if_node.condition);
                 condition = convertion_data_and_alghoritms.convert_type(condition, SystemLibrary.SystemLibrary.bool_type);
                 try_convert_typed_expression_to_function_call(ref condition, true);
-
+            }
+            if (!for_intellisense)
+            {
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.then_body);
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.else_body);
             }
@@ -16502,13 +16558,14 @@ namespace PascalABCCompiler.TreeConverter
         public override void visit(SyntaxTree.while_node _while_node)
         {
             expression_node expr = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 expr = convert_strong(_while_node.expr);
                 expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
                 try_convert_typed_expression_to_function_call(ref expr, true);
-                CheckToEmbeddedStatementCannotBeADeclaration(_while_node.statements);
             }
+            if (!for_intellisense)
+                CheckToEmbeddedStatementCannotBeADeclaration(_while_node.statements);
 
             while_node wn = new while_node(expr, get_location(_while_node));
             context.enter_in_cycle(wn);
@@ -16554,7 +16611,7 @@ namespace PascalABCCompiler.TreeConverter
 
             rep.body = st;
             expression_node expr = null;
-            if (!for_intellisense)
+            if (!for_intellisense || collectIntellisenseConditions)
             {
                 expr = convert_strong(_repeat_node.expr);
                 expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
@@ -17452,11 +17509,14 @@ namespace PascalABCCompiler.TreeConverter
             {
                 if (tn == null)
                     return expr;
-                if (expr is SyntaxTree.array_const && tn.BaseFullName != null && tn.BaseFullName.StartsWith("System.Tuple") && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
+                if (expr is SyntaxTree.array_const && StringConstants.IsTupleTypeName(tn.BaseFullName) && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
                 {
                     method_call mc = new method_call();
                     mc.parameters = (expr as SyntaxTree.array_const).elements;
-                    mc.dereferencing_value = new dot_node(new ident("Tuple", expr.source_context), new ident("Create", expr.source_context), expr.source_context);
+                    var tupleTypeName = tn.BaseFullName.StartsWith(StringConstants.tuple_full_type_name, StringComparison.Ordinal)
+                        ? StringConstants.tuple_type_name : StringConstants.reference_tuple_type_name;
+                    mc.dereferencing_value = new dot_node(new dot_node(new ident("?System", expr.source_context),
+                        new ident(tupleTypeName, expr.source_context)), new ident("Create", expr.source_context), expr.source_context);
                     return mc;
                 }
                 else if (expr is SyntaxTree.bracket_expr && (tn.type_special_kind == SemanticTree.type_special_kind.array_kind || tn.type_special_kind == SemanticTree.type_special_kind.array_wrapper))
@@ -17567,7 +17627,7 @@ namespace PascalABCCompiler.TreeConverter
 
                 if (tn.type_special_kind != SemanticTree.type_special_kind.array_kind &&
                     tn.type_special_kind != SemanticTree.type_special_kind.array_wrapper && 
-                    !tn.BaseFullName.StartsWith("System.Tuple") &&
+                    !StringConstants.IsTupleTypeName(tn.BaseFullName) &&
                     _var_def_statement.inital_value is SyntaxTree.array_const ac)
                 {
                     AddError(get_location(_var_def_statement), "IMPOSSIBLE_TO_CONVERT_ARRAY_CONST_TO_{0}", tn);
@@ -18762,7 +18822,7 @@ namespace PascalABCCompiler.TreeConverter
                 statement syntax_statement = _statement_list.subnodes[i];
                 try
                 {
-                    if (for_intellisense)
+                    if (for_intellisense && !collectIntellisenseStatements)
                     {
                         if (syntax_statement is assign && !(context.converted_func_stack.FirstOrDefault() != null && context.converted_func_stack.Peek().return_value_type is undefined_type) 
                             || syntax_statement is procedure_call || syntax_statement is raise_statement)
@@ -19720,7 +19780,7 @@ namespace PascalABCCompiler.TreeConverter
                 foreach (type_definition td in _template_type_reference.params_list.params_list)
                     if (td is named_type_reference && (td as named_type_reference).names.Count > 0 && (td as named_type_reference).names[0].name == "")
                     {
-                        return_value(rez_type);
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                         return;
                     }
                 rez_type = get_generic_instance(sil?.FirstOrDefault(), _template_type_reference.params_list.params_list);
@@ -19733,7 +19793,7 @@ namespace PascalABCCompiler.TreeConverter
                             new type_instance_and_location(gitn, loc));
                     }
                 }
-                return_value(rez_type);
+                return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                 return;
             }
             _template_type_reference.name.names[last_num - 1].name = temp_name;
@@ -19763,12 +19823,12 @@ namespace PascalABCCompiler.TreeConverter
                         if (ttr.name.names.Count >= 1 && ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`') != -1)
                             ttr.name.names[ttr.name.names.Count - 1].name = ttr.name.names[ttr.name.names.Count - 1].name.Substring(0, ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`'));
 
-                        return_value(convert_strong(ttr));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(ttr)));
                         return;
                     }
                     else if (tclass.type_dec.type_def is named_type_reference)
                     {
-                        return_value(convert_strong(tclass.type_dec.type_def));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(tclass.type_dec.type_def)));
                         return;
                     }
                 }
@@ -19776,7 +19836,7 @@ namespace PascalABCCompiler.TreeConverter
             tparams = visit_type_list(_template_type_reference.params_list.params_list);
 
             type_node t = instance_any(tclass, tparams, get_location(_template_type_reference), _template_type_reference);
-            return_value(t);
+            return_value(RecordIntellisenseTypeReference(_template_type_reference.name, t));
         }
 
         public type_node instance_any(template_class tc, List<type_node> template_params, location loc, template_type_reference ttr=null)
@@ -22462,7 +22522,7 @@ namespace PascalABCCompiler.TreeConverter
 
         public bool IsTupleType(Type t)
         {
-            return !t.IsArray && (t.FullName.StartsWith("System.Tuple") || t.FullName.StartsWith("System.ValueTuple"));
+            return t.IsGenericType && StringConstants.IsTupleTypeName(t.GetGenericTypeDefinition().FullName);
         }
 
         public bool IsKeyValuePairType(Type t)

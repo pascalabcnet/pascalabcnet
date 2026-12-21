@@ -101,6 +101,7 @@ namespace VisualPascalABC
 
         public void CloseFile(string FileName)
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             if (CodeCompletion.CodeCompletionController.comp_modules[FileName] != null)
                 CodeCompletion.CodeCompletionController.comp_modules.Remove(FileName);
             filesToParse.TryRemove(FileName, out _);
@@ -108,12 +109,14 @@ namespace VisualPascalABC
 
         public void SetAsChanged(string FileName)
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             if (FileName != null)
                 filesToParse.TryUpdate(FileName, true, false);
         }
 
         public void SetAllInProjectChanged()
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover();
             try
             {
                 foreach (string s in filesToParse.Keys.ToArray())

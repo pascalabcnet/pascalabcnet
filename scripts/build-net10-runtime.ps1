@@ -64,7 +64,8 @@ foreach ($asset in $assets) {
     $extension = [IO.Path]::GetExtension($asset)
     if ($extension -in @('.pcu', '.dll', '.exe', '.pdb')) { continue }
     if ($asset.StartsWith('LibSource/')) {
-        if ($DeveloperLayout -or $asset.StartsWith('LibSource/Targets/')) { continue }
+        if ($asset.StartsWith('LibSource/Targets/')) { continue }
+        if ($DeveloperLayout -and $extension -notin @('.pas', '.pys', '.vb')) { continue }
         $relativePath = 'Lib/' + $asset.Substring('LibSource/'.Length)
     }
     else {
@@ -78,15 +79,19 @@ foreach ($asset in $assets) {
     }
     $runtimeAssets[$relativePath] = $asset
 }
-if (-not $DeveloperLayout) {
-    foreach ($asset in $assets) {
-        if ($asset.StartsWith($targetSourcePrefix) -and [IO.Path]::GetExtension($asset) -in @('.pas', '.pys', '.vb')) {
-            $runtimeAssets['Lib/' + $asset.Substring($targetSourcePrefix.Length)] = $asset
-        }
+foreach ($asset in $assets) {
+    if ($asset.StartsWith($targetSourcePrefix) -and [IO.Path]::GetExtension($asset) -in @('.pas', '.pys', '.vb')) {
+        $runtimeAssets['Lib/' + $asset.Substring($targetSourcePrefix.Length)] = $asset
     }
 }
+$librarySources = @()
 foreach ($relativePath in $runtimeAssets.Keys) {
     $asset = $runtimeAssets[$relativePath]
+    # В манифесте остаётся путь внутри комплекта, а не путь на машине разработчика.
+    if ($asset.StartsWith('LibSource/') -and [IO.Path]::GetExtension($asset) -in @('.pas', '.pys', '.vb')) {
+        $librarySources += [ordered]@{ path = $relativePath.Replace('/', '\'); sha256 = Get-Sha256Hex (Join-Path $repositoryRoot $asset) }
+        continue
+    }
     $target = Join-Path $stage $relativePath
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $asset) -Destination $target -Force
@@ -114,14 +119,30 @@ $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
 })
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 & (Join-Path $PSScriptRoot 'clean-net10-runtime-resources.ps1') -RuntimeDirectory $destination
-foreach ($file in $files) {
+foreach ($file in $librarySources) {
     $target = Join-Path $destination $file.path
-    if ($file.path.StartsWith('Lib\') -and [IO.Path]::GetExtension($target) -eq '.pas') {
+    # Удаляем только совпадающие копии из прежней раскладки.
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        $item = Get-Item -LiteralPath $target -Force
+        while ($item -and $item.FullName -ne $repositoryRoot) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link: $($item.FullName)" }
+            $item = if ($item -is [IO.DirectoryInfo]) { $item.Parent } else { $item.Directory }
+        }
+        if ((Get-Sha256Hex $target) -eq $file.sha256) {
+            Remove-Item -LiteralPath $target -Force
+        } else {
+            Write-Warning "Preserved differing file: $target"
+        }
+    }
+    if (-not $DeveloperLayout -and [IO.Path]::GetExtension($target) -eq '.pas') {
         # Standard PCUs are compiler caches, not user sources. A unified rebuild
         # must not reuse units produced by an earlier compiler/source snapshot.
         $pcu = [IO.Path]::ChangeExtension($target, '.pcu')
         if (Test-Path -LiteralPath $pcu) { Remove-Item -LiteralPath $pcu -Force }
     }
+}
+foreach ($file in $files) {
+    $target = Join-Path $destination $file.path
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $stage $file.path) -Destination $target -Force
 }
@@ -129,5 +150,9 @@ foreach ($file in $files) {
 # the authoritative kit and prevents those files entering exported packages.
 $manifest = [ordered]@{ configuration = $Configuration; files = $files }
 if ($DeveloperLayout) { $manifest.sharedLibrarySources = $true }
+else {
+    $manifest.sourcesInLibSource = $true
+    $manifest.files = $files + $librarySources
+}
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $destination 'net10-runtime.manifest.json') -Encoding UTF8
 Write-Host "Unified .NET 10 runtime: $destination"

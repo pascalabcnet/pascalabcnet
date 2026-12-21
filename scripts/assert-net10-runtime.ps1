@@ -4,7 +4,8 @@ param(
     [ValidateSet('Debug', 'Release')][string]$Configuration,
     [switch]$RequireCompiledUnits,
     [switch]$DeveloperLayout,
-    [string]$SharedSourceDirectory
+    [string]$SharedSourceDirectory,
+    [hashtable]$ResolvedFiles
 )
 
 Set-StrictMode -Version Latest
@@ -29,6 +30,8 @@ if ($sharedSources -and -not $DeveloperLayout) {
 if ($Configuration -and $manifest.configuration -ne $Configuration) {
     throw "Expected $Configuration runtime, found $($manifest.configuration). Prepare it first."
 }
+$sourcesInLibSource = $null -ne $manifest.PSObject.Properties['sourcesInLibSource'] -and $manifest.sourcesInLibSource
+$libraryRoot = Join-Path $repositoryRoot 'LibSource'
 $listed = @{}
 foreach ($file in $manifest.files) {
     $path = [IO.Path]::GetFullPath((Join-Path $RuntimeDirectory $file.path))
@@ -36,9 +39,18 @@ foreach ($file in $manifest.files) {
         throw "Invalid runtime manifest path: $($file.path)"
     }
     $listed[$file.path] = $true
+    if ($sourcesInLibSource -and $file.path.StartsWith('Lib\') -and [IO.Path]::GetExtension($file.path) -in @('.pas', '.pys', '.vb')) {
+        $relative = $file.path.Substring(4)
+        if ($relative -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($relative)) {
+            throw "Invalid runtime manifest path: $($file.path)"
+        }
+        $path = Join-Path $libraryRoot "Targets\net10\$relative"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $path = Join-Path $libraryRoot $relative }
+    }
     if ((Get-RuntimeHash $path) -ne $file.sha256) {
         throw "Runtime changed after preparation: $path. Prepare it again."
     }
+    if ($null -ne $ResolvedFiles) { $ResolvedFiles[$file.path] = $path }
 }
 foreach ($entry in @('pabcnetc', 'pabcnetcclear', 'PABCCompilerController', 'PABCCompilerWorker', 'PascalABCNet.LanguageServer')) {
     foreach ($suffix in @('.dll', '.deps.json', '.runtimeconfig.json')) {

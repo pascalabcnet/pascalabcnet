@@ -32,7 +32,13 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
         
         public readonly bool forIntellisense;
 
+        public bool CollectIntellisenseConditions { get; set; }
+        public bool CollectIntellisenseStatements { get; set; }
+        public List<(TreeRealization.location Location, named_type_reference Reference, TreeRealization.type_node Type)> IntellisenseTypeReferences { get; set; }
+
         public bool DisableStandardUnits { get; set; }
+
+        public bool UseFileNameForAssert { get; set; }
 
         public readonly GeneratedNamesManager generatedNamesManager;
 

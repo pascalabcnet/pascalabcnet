@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using PascalABCCompiler;
 using PascalABCCompiler.CoreUtils;
 using PascalABCCompiler.SyntaxTree;
 
@@ -80,10 +81,7 @@ namespace SyntaxVisitors.SugarVisitors
                 var tupleIdent = new ident(GenerateNewName("@tpar"));
                 // SSM 08.05.22 - один параметр не надо оборачивать в кортеж
 
-                // SSM 09.05.22 - для реализации кортежа используется ValueTuple если он определен
-                var TupleName = "Tuple";
-                if (System.Type.GetType("System.ValueTuple") != null)
-                    TupleName = "ValueTuple";
+                const string TupleName = StringConstants.tuple_type_name;
 
                 var_statement vs;
                 if (pp.Length == 1)

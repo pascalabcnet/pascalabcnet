@@ -724,7 +724,7 @@ namespace PascalABCCompiler.Parsers
 				}
 				sb.Append('>');
 			}*/
-            sb.Append(GetGenericString(scope.TemplateParameters));
+            sb.Append(GetGenericString(GetVisibleTemplateParameters(scope)));
             IElementScope[] parameters = scope.Parameters;
             int firstParameter = scope.IsExtension ? 1 : 0;
             bool showParameters = !UseCompactPascalSignatures || parameters.Length > firstParameter;
@@ -864,7 +864,15 @@ namespace PascalABCCompiler.Parsers
             switch (scope.ElemKind)
             {
                 case SymbolKind.Variable: sb.Append("var " + GetTopScopeName(scope.TopScope) + scope.Name + ((type_name != "") ? ": " + type_name : "")); break;
-                case SymbolKind.Parameter: sb.Append(kind_of_param(scope) + "parameter " + scope.Name + ": " + type_name + (scope.ConstantValue != null ? (":=" + scope.ConstantValue.ToString()) : "")); break;
+                case SymbolKind.Parameter:
+                    string parameterLabel = UseCompactPascalSignatures
+                        ? PascalABCCompiler.StringResources.Get("CODE_COMPLETION_PARAMETER")
+                        : "parameter";
+                    if (parameterLabel == "CODE_COMPLETION_PARAMETER") parameterLabel = "parameter";
+                    string parameterPrefix = kind_of_param(scope);
+                    if (!UseCompactPascalSignatures || scope.ParamKind != parametr_kind.params_parametr)
+                        parameterPrefix += parameterLabel.Trim().ToLowerInvariant() + " ";
+                    sb.Append(parameterPrefix + scope.Name + ": " + type_name + (scope.ConstantValue != null ? (":=" + scope.ConstantValue.ToString()) : "")); break;
                 case SymbolKind.Constant:
                     {
                         if (scope.ConstantValue == null)
@@ -882,7 +890,9 @@ namespace PascalABCCompiler.Parsers
                         sb.Append("static ");
                     else
                         sb.Append("var ");
-                    sb.Append(GetTopScopeName(scope.TopScope) + scope.Name + ": " + type_name);
+                    string fieldOwner = UseCompactPascalSignatures && scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
+                        ? GetSimpleDescriptionWithoutNamespace(owner) + "." : GetTopScopeName(scope.TopScope);
+                    sb.Append(fieldOwner + scope.Name + ": " + type_name);
                     append_modifiers(sb, scope);
                     //if (scope.IsStatic) sb.Append("; static");
                     if (scope.IsReadOnly) sb.Append("; readonly");
@@ -897,7 +907,9 @@ namespace PascalABCCompiler.Parsers
                     break;
 
             }
-            sb.Append(';');
+            if (!UseCompactPascalSignatures || (scope.ElemKind != SymbolKind.Variable && scope.ElemKind != SymbolKind.Constant &&
+                scope.ElemKind != SymbolKind.Parameter && scope.ElemKind != SymbolKind.Field))
+                sb.Append(';');
             return sb.ToString();
         }
 
@@ -991,6 +1003,9 @@ namespace PascalABCCompiler.Parsers
 
         public string GetShortName(ICompiledMethodScope scope)
         {
+            if (UseCompactPascalSignatures && scope.IsExtension)
+                return scope.CompiledMethod.Name + (GetVisibleCompiledTypeArguments(scope).Length > 0
+                    ? GenericTypesStartBracket + GenericTypesEndBracket : "");
             return GetShortTypeName(scope.CompiledMethod);
         }
 
@@ -999,7 +1014,7 @@ namespace PascalABCCompiler.Parsers
         {
             StringBuilder sb = new StringBuilder();
             sb.Append(scope.Name);
-            if (scope.TemplateParameters != null && scope.TemplateParameters.Length > 0)
+            if (GetVisibleTemplateParameters(scope)?.Length > 0)
                 sb.Append("<>");
             return sb.ToString();
         }
@@ -1025,18 +1040,37 @@ namespace PascalABCCompiler.Parsers
             Type declaringType = scope.CompiledMethod.DeclaringType;
             bool interfaceMember = UseCompactPascalSignatures && declaringType.IsInterface;
             string extensionType = null;
+            string extensionReceiver = null;
+            string parallelReceiver = null;
             Type arrayElementParameter = null;
             string arrayElementType = null;
             var genericArgs = scope.GenericArgs;
+            // Arrays have an element type but no generic arguments of their own.
+            var receiverArguments = scope.IsExtension && genericArgs?.Count > 0 && !(scope.DeclaringType is IArrayScope)
+                ? scope.DeclaringType.GenericInstances
+                : Array.Empty<ITypeScope>();
             if (scope.IsExtension && scope.Parameters.Length > 0)
             {
                 Type receiver = pis[0].ParameterType;
+                // IGrouping<TKey, TElement> implements IEnumerable<TElement>.
+                if (UseCompactPascalSignatures && receiver.IsGenericType && receiver.GetGenericTypeDefinition() == typeof(IEnumerable<>) &&
+                    scope.DeclaringType is ICompiledTypeScope group && group.CompiledType.IsGenericType &&
+                    group.CompiledType.GetGenericTypeDefinition() == typeof(IGrouping<,>) && receiverArguments.Length == 2)
+                    receiverArguments = new[] { receiverArguments[1] };
                 // A closed sequence receiver has a concrete element type even if its scope
                 // has not yet populated GenericInstances.
                 extensionType = receiver.IsGenericType && !receiver.ContainsGenericParameters &&
                     receiver.GetGenericTypeDefinition() == typeof(IEnumerable<>)
                     ? GetShortTypeName(receiver, false)
                     : GetSimpleDescription(scope.Parameters[0].Type);
+                if (UseCompactPascalSignatures && declaringType == typeof(ParallelEnumerable) &&
+                    genericArgs?.Count == 1 && receiver.IsGenericType &&
+                    (scope.CompiledMethod.Name == nameof(ParallelEnumerable.AsParallel) ||
+                     scope.CompiledMethod.Name == nameof(ParallelEnumerable.Where)))
+                {
+                    parallelReceiver = get_type_instance(receiver, genericArgs);
+                    extensionType = parallelReceiver;
+                }
                 if (receiver.IsArray && receiver.GetElementType() is Type elementParameter &&
                     elementParameter.IsGenericParameter && scope.DeclaringType is IArrayScope array &&
                     array.ElementType != null)
@@ -1056,6 +1090,7 @@ namespace PascalABCCompiler.Parsers
                 else
                 {
                     sb.Append("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + ") ");
+                    if (UseCompactPascalSignatures) extensionReceiver = extensionType;
                     extensionType = null;
                 }
             }
@@ -1067,15 +1102,7 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(FunctionName + " ");
             Dictionary<string, string> generic_param_args = null;
             Dictionary<string, int> class_generic_table = new Dictionary<string, int>();
-            Type[] tt = scope.CompiledMethod.GetGenericArguments();
-            if (UseCompactPascalSignatures && extensionType != null && tt.Length > 0 &&
-                pis[0].ParameterType.IsGenericType && !pis[0].ParameterType.ContainsGenericParameters)
-            {
-                var definition = scope.CompiledMethod.GetGenericMethodDefinition();
-                var receiverParameters = definition.GetParameters()[0].ParameterType.GetGenericArguments();
-                var methodParameters = definition.GetGenericArguments();
-                tt = tt.Where((argument, index) => !receiverParameters.Contains(methodParameters[index])).ToArray();
-            }
+            Type[] tt = GetVisibleCompiledTypeArguments(scope);
             int gen_ind = 0;
             if (!scope.IsExtension)
             {
@@ -1111,27 +1138,27 @@ namespace PascalABCCompiler.Parsers
                         Type[] class_generic_args = pis[i].ParameterType.GetGenericArguments();
                         for (int j = 0; j < class_generic_args.Length; j++)
                         {
-                            if (!class_generic_table.ContainsKey(class_generic_args[i].Name))
-                                class_generic_table.Add(class_generic_args[i].Name, j);
+                            if (!class_generic_table.ContainsKey(class_generic_args[j].Name))
+                                class_generic_table.Add(class_generic_args[j].Name, j);
                             if (scope.GenericArgs != null && scope.GenericArgs.Count > j)
                             {
-                                if (scope.DeclaringType.GenericInstances.Length > 0)
-                                    generic_param_args[class_generic_args[i].Name] = GetSimpleDescription(scope.DeclaringType.GenericInstances[0]);
+                                if (receiverArguments.Length > j)
+                                    generic_param_args[class_generic_args[j].Name] = GetSimpleDescription(receiverArguments[j]);
                                 else if (scope.DeclaringType is ICompiledTypeScope)
                                 {
                                     Type ctn = (scope.DeclaringType as ICompiledTypeScope).CompiledType;
-                                    if (ctn.IsGenericType && !ctn.IsGenericTypeDefinition)
-                                        generic_param_args[class_generic_args[i].Name] = GetSimpleDescriptionForCompiledType((scope.DeclaringType as ICompiledTypeScope).GetCompiledGenericArguments()[0]);
+                                    if (ctn.IsGenericType && !ctn.IsGenericTypeDefinition && ctn.GetGenericArguments().Length > j)
+                                        generic_param_args[class_generic_args[j].Name] = GetSimpleDescriptionForCompiledType((scope.DeclaringType as ICompiledTypeScope).GetCompiledGenericArguments()[j]);
                                 }
                             }
                             else if (scope.DeclaringType.TemplateArguments != null && scope.DeclaringType.TemplateArguments.Length > j)
-                                generic_param_args[class_generic_args[i].Name] = scope.DeclaringType.TemplateArguments[j];
+                                generic_param_args[class_generic_args[j].Name] = scope.DeclaringType.TemplateArguments[j];
                         }
                         break;
                     }
                 }
                 if (extensionType == null)
-                    sb.Append(GetShortTypeName(scope.CompiledMethod.GetParameters()[0].ParameterType));
+                    sb.Append(parallelReceiver ?? extensionReceiver ?? GetShortTypeName(pis[0].ParameterType));
             }
             //if (scope.Name != "Invoke")
             {
@@ -1140,7 +1167,7 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(scope.Name);
             }
 
-            if (tt.Length > 0)
+            if (tt.Length > 0 && parallelReceiver == null)
             {
                 sb.Append(GenericTypesStartBracket);
                 for (int i = gen_ind; i < tt.Length; i++)
@@ -1152,11 +1179,11 @@ namespace PascalABCCompiler.Parsers
                         int ind = class_generic_table[tt[i].Name];
                         if (scope.GenericArgs != null && scope.GenericArgs.Count > ind)
                         {
-                            if (scope.DeclaringType.GenericInstances.Length > ind)
+                            if (receiverArguments.Length > ind)
                             {
-                                sb.Append(GetSimpleDescription(scope.DeclaringType.GenericInstances[ind]));
+                                sb.Append(GetSimpleDescription(receiverArguments[ind]));
                                 if (!generic_param_args.ContainsKey(tt[i].Name))
-                                    generic_param_args.Add(tt[i].Name, GetSimpleDescription(scope.DeclaringType.GenericInstances[ind]));
+                                    generic_param_args.Add(tt[i].Name, GetSimpleDescription(receiverArguments[ind]));
                             }
                             else if (scope.DeclaringType is ICompiledTypeScope)
                             {
@@ -1358,13 +1385,17 @@ namespace PascalABCCompiler.Parsers
             {
                 inst_type = get_type_instance(scope.CompiledField.FieldType, scope.GenericArgs);
             }
+            var declaringType = scope.CompiledField.DeclaringType;
+            string ownerName = UseCompactPascalSignatures && declaringType.IsGenericType &&
+                scope.TopScope is ITypeScope owner && owner.GenericInstances?.Length > 0
+                ? GetSimpleDescriptionWithoutNamespace(owner) : GetShortTypeName(declaringType);
             if (!scope.CompiledField.IsLiteral)
-                sb.Append(GetShortTypeName(scope.CompiledField.DeclaringType) + "." + scope.CompiledField.Name + ": " + (inst_type != null ? inst_type : GetSimpleDescription(scope.Type)));
+                sb.Append(ownerName + "." + scope.CompiledField.Name + ": " + (inst_type != null ? inst_type : GetSimpleDescription(scope.Type)));
             else
-                sb.Append("const " + GetShortTypeName(scope.CompiledField.DeclaringType) + "." + scope.CompiledField.Name + ": " + GetSimpleDescription(scope.Type));
+                sb.Append("const " + ownerName + "." + scope.CompiledField.Name + ": " + GetSimpleDescription(scope.Type));
             //if (scope.CompiledField.IsStatic) sb.Append("; static");
             if (scope.IsReadOnly) sb.Append("; readonly");
-            sb.Append(';');
+            if (!UseCompactPascalSignatures) sb.Append(';');
             return sb.ToString();
         }
 
@@ -1380,7 +1411,12 @@ namespace PascalABCCompiler.Parsers
                 Type t = (scope.Type as ICompiledTypeScope).CompiledType;
                 inst_type = get_type_instance(t, scope.GenericArgs);
             }
-            sb.Append("property " + GetShortTypeName(scope.CompiledProperty.DeclaringType) + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope));
+            var owner = scope.CompiledProperty.DeclaringType;
+            var ownerName = owner.IsGenericType && scope.GenericArgs != null &&
+                scope.TopScope is ICompiledTypeScope receiver && receiver.CompiledType == owner
+                ? get_type_instance(owner, scope.GenericArgs, no_alias: true)
+                : GetShortTypeName(owner);
+            sb.Append("property " + ownerName + "." + scope.CompiledProperty.Name + get_indexer_for_prop(scope));
             if (inst_type == null)
             {
                 if (scope.Type is ICompiledTypeScope)
@@ -1392,8 +1428,8 @@ namespace PascalABCCompiler.Parsers
                 sb.Append(": " + inst_type);
             if (acc != null)
                 //if (acc.IsStatic) sb.Append("; static");
-                if (acc.IsVirtual) sb.Append("; virtual");
-                else if (acc.IsAbstract) sb.Append("; abstract");
+                if (!owner.IsInterface && acc.IsVirtual) sb.Append("; virtual");
+                else if (!owner.IsInterface && acc.IsAbstract) sb.Append("; abstract");
             if (scope.IsReadOnly) sb.Append("; readonly");
             sb.Append(';');
             return sb.ToString();
@@ -1403,11 +1439,16 @@ namespace PascalABCCompiler.Parsers
         {
             StringBuilder sb = new StringBuilder();
             sb.Append("constructor ");
-            sb.Append(GetShortTypeName(scope.CompiledConstructor.DeclaringType));
-            //sb.Append(".");
-            //sb.Append("Create");
-            sb.Append('(');
+            var declaringType = scope.CompiledConstructor.DeclaringType;
+            var owner = scope.TopScope as ICompiledTypeScope;
+            var genericArguments = owner?.GenericInstances?.Select(GetSimpleDescriptionWithoutNamespace).ToList();
+            bool constructedPascalOwner = UseCompactPascalSignatures && declaringType.IsGenericType &&
+                genericArguments != null && genericArguments.Count > 0;
+            sb.Append(constructedPascalOwner ? GetSimpleDescriptionWithoutNamespace(owner) :
+                GetShortTypeName(declaringType, !UseCompactPascalSignatures));
             ParameterInfo[] pis = scope.CompiledConstructor.GetParameters();
+            bool showParameters = !UseCompactPascalSignatures || pis.Length > 0;
+            if (showParameters) sb.Append('(');
             for (int i = 0; i < pis.Length; i++)
             {
                 if (pis[i].ParameterType.IsByRef)
@@ -1416,13 +1457,13 @@ namespace PascalABCCompiler.Parsers
                     sb.Append("params ");
                 sb.Append(pis[i].Name);
                 sb.Append(": ");
-                if (!pis[i].ParameterType.IsByRef)
-                    sb.Append(GetFullTypeName(pis[i].ParameterType));
-                else sb.Append(GetFullTypeName(pis[i].ParameterType.GetElementType()));
+                var parameterType = pis[i].ParameterType.IsByRef ? pis[i].ParameterType.GetElementType() : pis[i].ParameterType;
+                sb.Append(constructedPascalOwner ? get_type_instance(parameterType, genericArguments) :
+                    GetFullTypeName(parameterType));
                 if (i < pis.Length - 1)
                     sb.Append(ParameterDelimiter + " ");
             }
-            sb.Append(')');
+            if (showParameters) sb.Append(')');
             sb.Append(';');
             return sb.ToString();
         }
@@ -1465,7 +1506,7 @@ namespace PascalABCCompiler.Parsers
             {
                 return getLambdaRepresentation(scope, false);
             }
-            else if (scope.CompiledType.Name == "IEnumerable`1")
+            else if (IsPascalSequence(scope.CompiledType) || scope.CompiledType.Name == "IEnumerable`1")
             {
                 ITypeScope[] instances = scope.GenericInstances;
                 if (instances != null && instances.Length > 0)
@@ -1473,9 +1514,9 @@ namespace PascalABCCompiler.Parsers
                     return "sequence of " + GetSimpleDescriptionWithoutNamespace(instances[0]);
                 }
                 else
-                    return "sequence of T";
+                    return "sequence of " + GetShortTypeName(scope.CompiledType.GetGenericArguments()[0], false);
             }
-            else if (scope.CompiledType.Name != null && scope.CompiledType.Name.Contains("Tuple`"))
+            else if (IsRuntimeTuple(scope.CompiledType))
             {
                 ITypeScope[] instances = scope.GenericInstances;
                 if (instances != null && instances.Length > 0)
@@ -1483,7 +1524,7 @@ namespace PascalABCCompiler.Parsers
                     return get_tuple_string(instances);
                 }
                 else
-                    return "(T1,...)";
+                    return scope.CompiledType.IsGenericTypeDefinition ? "(T1,...)" : get_tuple_string(scope.CompiledType);
             }
             else
             {
@@ -1598,7 +1639,7 @@ namespace PascalABCCompiler.Parsers
             if (scope.TopScope is ITypeScope && scope.Realization == null)
                 sb.Append(GetTopScopeName(scope.TopScope));
             sb.Append(scope.Name);
-            sb.Append(GetGenericString(scope.TemplateParameters));
+            sb.Append(GetGenericString(GetVisibleTemplateParameters(scope)));
             IElementScope[] parameters = scope.Parameters;
             bool showParameters = !UseCompactPascalSignatures || parameters.Length > 0;
             if (showParameters) sb.Append('(');
@@ -1613,6 +1654,12 @@ namespace PascalABCCompiler.Parsers
             if (showParameters) sb.Append(')');
             return sb.ToString();
         }
+
+        protected bool IsPascalSequence(Type type) => UseCompactPascalSignatures && type.IsGenericType &&
+            type.GetGenericTypeDefinition().FullName == "System.Collections.Generic.IEnumerable`1";
+
+        protected static bool IsRuntimeTuple(Type type) =>
+            type.IsGenericType && StringConstants.IsTupleTypeName(type.GetGenericTypeDefinition().FullName);
 
         protected string get_tuple_string(ITypeScope[] generic_args)
         {
@@ -1643,6 +1690,80 @@ namespace PascalABCCompiler.Parsers
             return sb.ToString();
         }
 
+        // Omit generic parameters that are already displayed in the extension receiver.
+        private string[] GetVisibleTemplateParameters(IProcScope method)
+        {
+            var parameters = method.TemplateParameters;
+            if (!UseCompactPascalSignatures || !method.IsExtension || parameters == null ||
+                parameters.Length == 0 || method.Parameters == null || method.Parameters.Length == 0)
+                return parameters;
+
+            var receiverParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<ITypeScope>();
+            void Collect(ITypeScope type)
+            {
+                if (type == null || !visited.Add(type)) return;
+                if (type is ITemplateParameterScope)
+                {
+                    receiverParameters.Add(type.Name.TrimStart('$'));
+                    return;
+                }
+                var instances = type.GenericInstances;
+                if (instances != null && instances.Length != 0)
+                {
+                    foreach (var argument in instances) Collect(argument);
+                }
+                else if (type is ICompiledTypeScope compiled && !compiled.CompiledType.IsGenericTypeDefinition)
+                {
+                    foreach (var argument in GetTypeParameters(compiled.CompiledType))
+                        receiverParameters.Add(argument.Name);
+                }
+
+                if (type is IArrayScope || type is ISetScope || type is IFileScope || type is IPointerScope)
+                    Collect(type.ElementType);
+                if (type is IProcType lambda)
+                {
+                    foreach (var parameter in lambda.Target.Parameters ?? Array.Empty<IElementScope>())
+                        Collect(parameter.Type as ITypeScope);
+                    Collect(lambda.Target.ReturnType);
+                }
+            }
+
+            Collect(method.Parameters[0].Type as ITypeScope);
+            var visible = parameters.Where(name => !receiverParameters.Contains(name)).ToArray();
+            return visible.Length == 0 ? null : visible;
+        }
+
+        private static IEnumerable<Type> GetTypeParameters(Type type)
+        {
+            if (type.IsGenericParameter)
+                yield return type;
+            else if (type.HasElementType)
+            {
+                foreach (var argument in GetTypeParameters(type.GetElementType()))
+                    yield return argument;
+            }
+            else if (type.IsGenericType)
+            {
+                foreach (var component in type.GetGenericArguments())
+                    foreach (var argument in GetTypeParameters(component))
+                        yield return argument;
+            }
+        }
+
+        private Type[] GetVisibleCompiledTypeArguments(ICompiledMethodScope scope)
+        {
+            var method = scope.CompiledMethod;
+            var arguments = method.GetGenericArguments();
+            if (!UseCompactPascalSignatures || !scope.IsExtension || arguments.Length == 0 ||
+                method.GetParameters().Length == 0)
+                return arguments;
+            var definition = method.GetGenericMethodDefinition();
+            var receiverParameters = new HashSet<Type>(GetTypeParameters(definition.GetParameters()[0].ParameterType));
+            var declarationParameters = definition.GetGenericArguments();
+            return arguments.Where((argument, index) => !receiverParameters.Contains(declarationParameters[index])).ToArray();
+        }
+
         protected string GetGenericString(string[] template_args)
         {
             StringBuilder sb = new StringBuilder();
@@ -1665,8 +1786,7 @@ namespace PascalABCCompiler.Parsers
             ICompiledTypeScope cts = scope as ICompiledTypeScope;
             if (cts == null)
                 return GetSimpleDescription(scope);
-            if (cts.CompiledType.Namespace == "System" &&
-                cts.CompiledType.Name.StartsWith("Tuple`", StringComparison.Ordinal))
+            if (IsRuntimeTuple(cts.CompiledType) || IsPascalFunc(cts.CompiledType) || IsPascalSequence(cts.CompiledType))
                 return GetSimpleDescriptionForCompiledType(cts, false);
             string s = GetShortName(cts);
             ITypeScope[] instances = scope.GenericInstances;
@@ -1869,70 +1989,40 @@ namespace PascalABCCompiler.Parsers
             return char.IsPunctuation(Text[ind]);
         }
 
+        protected bool IsPascalFunc(Type type) => UseCompactPascalSignatures && type.IsGenericType &&
+            type.Namespace == "System" && type.Name.StartsWith("Func`", StringComparison.Ordinal);
+
         protected string getLambdaRepresentation(Type t, bool has_return_value, List<string> parameters, Dictionary<string, string> generic_param_args = null)
         {
-            StringBuilder sb = new StringBuilder();
-            if (parameters.Count != t.GetGenericArguments().Length || true)
+            var arguments = new List<string>();
+            int index = 0;
+            foreach (Type argument in t.GetGenericArguments())
             {
-                List<string> old_parameters = parameters;
-                parameters = new List<string>();
-                int ind = 0;
-                foreach (Type generic_arg in t.GetGenericArguments())
-                {
-                    if (generic_arg.IsGenericParameter)
-                    {
-                        if (generic_param_args != null)
-                        {
-                            if (generic_param_args.ContainsKey(generic_arg.Name))
-                                parameters.Add(generic_param_args[generic_arg.Name]);
-                            else
-                                parameters.Add(generic_arg.Name);
-                        }
-                        else if (ind < old_parameters.Count)
-                        {
-                            parameters.Add(old_parameters[ind]);
-                            ind++;
-                        }
-                        else
-                            parameters.Add(generic_arg.Name);
-                    }
-                    else
-                        //parameters.Add(GetShortTypeName(generic_arg, false));
-                        parameters.Add(get_type_instance(generic_arg, parameters, generic_param_args));
-                }
-            }
-            foreach (string parameter in parameters)
-            {
-                if (!isIdentifier(parameter))
-                    return get_type_instance(t, parameters, generic_param_args, true);
-            }
-            if (has_return_value)
-            {
-                if (parameters.Count > 2)
-                    sb.Append("(" + string.Join(",", parameters.GetRange(0, parameters.Count - 1).ToArray()) + ")->" + parameters[parameters.Count - 1]);
-                else if (parameters.Count > 1)
-                    sb.Append(parameters[0] + "->" + parameters[1]);
-                else if (parameters.Count == 1)
-                {
-                    if (t.FullName == "System.Predicate`1" || t.Name == "Predicate`1")
-                        sb.Append(parameters[0] + "->boolean");
-                    else
-                        sb.Append("()->" + parameters[0]);
-                }
-
-            }
-            else if (parameters.Count > 0)
-            {
-                if (t.FullName == "System.Predicate`1" || t.Name == "Predicate`1")
-                    sb.Append(parameters[0] + "->boolean");
-                else if (parameters.Count > 1)
-                    sb.Append("(" + string.Join(",", parameters.ToArray()) + ")->()");
+                if (!argument.IsGenericParameter)
+                    arguments.Add(get_type_instance(argument, arguments, generic_param_args));
+                else if (generic_param_args != null)
+                    arguments.Add(generic_param_args.TryGetValue(argument.Name, out var bound) ? bound : argument.Name);
                 else
-                    sb.Append(parameters[0] + "->()");
+                    arguments.Add(index < parameters.Count ? parameters[index++] : argument.Name);
             }
-            if (sb.Length == 0)
-                sb.Append(t.Name);
-            return sb.ToString();
+
+            if (arguments.Count == 0)
+                return t.Name;
+            bool complex = arguments.Any(argument => !isIdentifier(argument));
+            if (complex && !IsPascalFunc(t))
+                return get_type_instance(t, arguments, generic_param_args, true);
+
+            bool predicate = t.Name == "Predicate`1";
+            int count = arguments.Count - (has_return_value && !predicate ? 1 : 0);
+            string input = string.Join(UseCompactPascalSignatures ? ", " : ",", arguments.Take(count));
+            if (count != 1 ||
+                (count == 1 && (input.StartsWith("array of ", StringComparison.Ordinal) ||
+                                input.StartsWith("array[", StringComparison.Ordinal) ||
+                                input.StartsWith("set of ", StringComparison.Ordinal) ||
+                                input.StartsWith("file of ", StringComparison.Ordinal))))
+                input = "(" + input + ")";
+            string output = predicate ? "boolean" : has_return_value ? arguments[count] : "()";
+            return input + (UseCompactPascalSignatures ? " -> " : "->") + output;
         }
 
         protected string getLambdaRepresentation(ICompiledTypeScope scope, bool has_return_value)
@@ -1981,6 +2071,9 @@ namespace PascalABCCompiler.Parsers
             }
             if (t.IsArray)
                 return "array of " + get_type_instance(t.GetElementType(), generic_args, generic_param_args, no_alias);
+            if (IsRuntimeTuple(t) && (!no_alias || !t.IsGenericTypeDefinition))
+                return "(" + string.Join(", ", t.GetGenericArguments().Select(
+                    argument => get_type_instance(argument, generic_args, generic_param_args))) + ")";
             if (t.ContainsGenericParameters)
             {
                 if (!no_alias)
@@ -2002,8 +2095,6 @@ namespace PascalABCCompiler.Parsers
                         return getLambdaRepresentation(t, true, generic_args, generic_param_args);
                     else if (t.Name.Contains("Action`"))
                         return getLambdaRepresentation(t, false, generic_args, generic_param_args);
-                    else if (t.Name.Contains("Tuple`"))
-                        return get_tuple_string(t);
                 }
                 string name = GetShortTypeName(t);
                 StringBuilder sb = new StringBuilder();

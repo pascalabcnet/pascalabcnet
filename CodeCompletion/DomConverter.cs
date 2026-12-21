@@ -40,6 +40,7 @@ namespace CodeCompletion
         //TreeConverterSymbolTable tcst;
         public CodeCompletionController controller;
         internal bool PublishModule { get; set; } = true;
+        internal SemanticHoverSnapshot HoverSnapshot;
         public bool is_compiled = false;
         private Exception preparationError;
 #if PABCNET_MODERN
@@ -1039,6 +1040,7 @@ namespace CodeCompletion
                 if (expr == null || Errors.Count > 0)
                     return null;
             }
+            TypeScope hoverReceiver = null;
             bool on_proc = false;
             SetCurrentUsedAssemblies();
             if (keyword == KeywordKind.Function || keyword == KeywordKind.Constructor || keyword == KeywordKind.Destructor)
@@ -1066,6 +1068,7 @@ namespace CodeCompletion
                 ExpressionVisitor ev = new ExpressionVisitor(expr, ss, visitor);
                 ev.mouse_hover = true;
                 ss = ev.GetScopeOfExpression();
+                hoverReceiver = ev.HoverReceiver;
                 if (ss == null && keyword == KeywordKind.SquareBracket && 
                     expr is ident && !(expr as ident).name.EndsWith("Attribute"))
                 {
@@ -1075,18 +1078,20 @@ namespace CodeCompletion
             }
             if (ss != null && ss.si != null)
             {
+                if (ss.IsDocumentationHidden)
+                {
+                    RestoreCurrentUsedAssemblies();
+                    return null;
+                }
+
                 // в случае операции преобразования типа эта ветка срабатывает
                 if (ss is ElementScope && string.IsNullOrEmpty(ss.si.description) && (ss as ElementScope).sc is TypeScope)
                 {
                     ss.si.description = (ss as ElementScope).sc.Description;
                 }
-                // к сожалению, при текущей реализации обновлять описание для инстансов функций не представляется возможным
-                // описания типов аргументов составляются неправильно
-                // обновляем описание для исходной функции EVA
-                else if (ss is ProcScope procScope && procScope.original_function != null)
+                else if (ss is ProcScope procScope)
                 {
-                    // обновление описания
-                    ss = procScope.original_function.WithRefreshedDescription();
+                    ss = procScope.GetHoverSignature().WithRefreshedDescription();
                 }
                 else
                 {
@@ -1137,7 +1142,9 @@ namespace CodeCompletion
 #endif
                 }
                 RestoreCurrentUsedAssemblies();
-                string description = ss.si.description;
+                string description = hoverReceiver != null && ss is ProcScope extension && extension.IsExtension && !extension.HasInferredSignature
+                    ? extension.GetExtensionCompletionInfo(hoverReceiver, requireComplete: true).description
+                    : ss.si.description;
                 if (description != null)
                 {
                     description = description.Replace("!#", "");

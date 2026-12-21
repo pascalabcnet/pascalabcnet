@@ -2,6 +2,7 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 
 using Languages.Facade;
+using PascalABCCompiler;
 using PascalABCCompiler.SyntaxTreeConverters;
 using PascalABCCompiler.SystemLibrary;
 using PascalABCCompiler.TreeConverter;
@@ -37,6 +38,7 @@ namespace Languages.Pascal
 
         public override void SetSemanticConstants()
         {
+            SemanticRulesConstants.TupleTypeName = StringConstants.tuple_type_name;
             SemanticRulesConstants.ClassBaseType = SystemLibrary.object_type;
             SemanticRulesConstants.StructBaseType = SystemLibrary.value_type;
             SemanticRulesConstants.AddResultVariable = true;

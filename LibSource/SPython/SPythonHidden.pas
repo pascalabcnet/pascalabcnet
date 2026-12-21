@@ -33,7 +33,7 @@ function &set(): empty_set;
 
 function dict<TKey, TVal>(params pairs: array of (TKey, TVal)): dict<TKey, TVal>;
 
-function dict<TKey, TVal>(seqOfPairs: IEnumerable<System.Tuple<TKey, TVal>>) : dict<TKey, TVal>;
+function dict<TKey, TVal>(seqOfPairs: IEnumerable<System.ValueTuple<TKey, TVal>>) : dict<TKey, TVal>;
 
 implementation
 

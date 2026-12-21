@@ -201,6 +201,7 @@ namespace PascalABCCompiler.NETGenerator
         private bool safe_block = false;
         private int cur_line = 0;
         private ISymbolDocumentWriter new_doc;
+        private ILGenerator lastSequencePointIL;
         private bool pabc_rtl_converted = false;
         bool has_unmanaged_resources = false;
 
@@ -265,8 +266,10 @@ namespace PascalABCCompiler.NETGenerator
 
         private bool OnNextLine(ILocation loc)
         {
-            if (doc != new_doc)
+            // A lambda and its caller may start on the same line in different methods.
+            if (doc != new_doc || il != lastSequencePointIL)
             {
+                lastSequencePointIL = il;
                 new_doc = doc;
                 cur_line = loc.begin_line_num;
                 return true;

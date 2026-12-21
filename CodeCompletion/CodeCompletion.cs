@@ -41,10 +41,16 @@ namespace CodeCompletion
         // A headless consumer can release DOMs that hold the old collectible context.
         public event Action BeforeIntelliSenseReferenceReload;
 
+        private void ReferenceContextChanged()
+        {
+            InvalidateSemanticHover();
+            BeforeIntelliSenseReferenceReload?.Invoke();
+        }
+
         public void RefreshReferenceAssemblies()
         {
             PascalABCCompiler.NetHelper.NetHelper.RegisterIntelliSenseReferencePaths(
-                Array.Empty<string>(), () => BeforeIntelliSenseReferenceReload?.Invoke());
+                Array.Empty<string>(), ReferenceContextChanged);
         }
 #else
         internal CodeCompletionController CreateDependencyController() { return new CodeCompletionController(); }
@@ -93,6 +99,7 @@ namespace CodeCompletion
 		
         public void ResetNamespaces()
         {
+            InvalidateSemanticHover();
             pabcNamespaces.Clear();
         }
 		
@@ -123,11 +130,17 @@ namespace CodeCompletion
         private static readonly object compilationLock = new object();
         private static bool standardEnvironmentReady;
 
+        public static void InvalidateSemanticHover(string fileName = null)
+        {
+            SemanticHoverSnapshot.Invalidate(fileName);
+        }
+
         public DomConverter CompileOpenDocument(string fileName, string text, bool publishModule = true)
         {
+            var snapshot = new SemanticHoverSnapshot(fileName, text);
             lock (compilationLock)
             {
-                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule);
+                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule, snapshot: snapshot);
                 if (!standardEnvironmentReady && LanguageProvider.SelectLanguageByExtensionSafe(fileName) == LanguageProvider.MainLanguage)
                 {
                     // A file can already contain unfinished code when it is first opened.
@@ -158,8 +171,9 @@ namespace CodeCompletion
 
         public DomConverter Compile(string FileName, string Text)
         {
+            var snapshot = new SemanticHoverSnapshot(FileName, Text);
             lock (compilationLock)
-                return CompileCore(FileName, Text, ParseMode.Normal, true);
+                return CompileCore(FileName, Text, ParseMode.Normal, true, snapshot: snapshot);
         }
 
         public DomConverter CompileForDotCompletion(string fileName, string text, int receiverEnd, bool tryWholeFile)
@@ -214,7 +228,7 @@ namespace CodeCompletion
         }
 
         private DomConverter CompileCore(string FileName, string Text, ParseMode mode, bool publishModule,
-            bool standardEnvironmentOnly = false, bool deferSemanticCorrection = false)
+            bool standardEnvironmentOnly = false, bool deferSemanticCorrection = false, SemanticHoverSnapshot snapshot = null)
         {
 #if PABCNET_MODERN
             RefreshReferenceAssemblies();
@@ -230,6 +244,8 @@ namespace CodeCompletion
             {
                 cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, mode, false);
 
+                if (cu == null || ErrorsList.Count != 0 || currentLanguage != LanguageProvider.MainLanguage)
+                    snapshot = null;
                 if (cu == null && mode == ParseMode.Normal && currentLanguage == LanguageProvider.MainLanguage)
                 {
                     // Keep the member access inside the lambda so normal overload resolution
@@ -286,6 +302,8 @@ namespace CodeCompletion
 #endif
                 PascalABCCompiler.NetHelper.NetHelper.reset();
                 
+                if (snapshot?.FileName != null && dconv.visitor.CanApplySemanticCorrection)
+                    dconv.HoverSnapshot = snapshot;
                 dconv.ConvertToDom(cu, deferSemanticCorrection);
             }
             // Попытка поменять текст программы ниже сработает только для PascalABC.NET
@@ -340,7 +358,7 @@ namespace CodeCompletion
                 {
                     if (packageReferences == null) packageReferences = new NuGetIntelliSenseReferences();
                     preparedReferencePaths = packageReferences.Resolve(cu,
-                        () => BeforeIntelliSenseReferenceReload?.Invoke(), RestorePackagesAutomatically);
+                        ReferenceContextChanged, RestorePackagesAutomatically);
                     PackageRestoreRequired = packageReferences.RestoreRequired;
                     preparedSourceFiles = new HashSet<string>(packageReferences.SourceFiles, StringComparer.OrdinalIgnoreCase);
                     // Reuse an unchanged module only in the same package graph.

@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -19,6 +20,50 @@ namespace SyntaxVisitors.SugarVisitors
 
         public static AssignTuplesDesugarVisitor Create(GeneratedNamesManager generatedNamesManager) => new AssignTuplesDesugarVisitor(generatedNamesManager);
 
+        internal static List<(indexer Target, int Position)> FindDependentIndices(addressed_value_list targets)
+        {
+            var writtenNames = new HashSet<string>(
+                targets.variables.OfType<ident>().Select(id => id.name), StringComparer.OrdinalIgnoreCase);
+            var result = new List<(indexer Target, int Position)>();
+            if (writtenNames.Count == 0)
+                return result;
+
+            foreach (var target in targets.variables)
+                Collect(target);
+            return result;
+
+            void Collect(syntax_tree_node target)
+            {
+                if (target is indexer access)
+                {
+                    Collect(access.dereferencing_value);
+                    for (int i = 0; i < access.indexes.Count; i++)
+                    {
+                        var names = new FindMainIdentsVisitor();
+                        names.ProcessNode(access.indexes.expressions[i]);
+                        if (writtenNames.Overlaps(names.vars))
+                            result.Add((access, i));
+                    }
+                }
+                else if (target is dot_node member)
+                {
+                    Collect(member.left);
+                    Collect(member.right);
+                }
+            }
+        }
+
+        protected void SaveDependentIndices(IEnumerable<(indexer Target, int Position)> indices, List<statement> statements)
+        {
+            foreach (var (target, position) in indices)
+            {
+                var index = target.indexes.expressions[position];
+                var name = generatedNamesManager.GenerateName("#tuple_index");
+                statements.Add(new var_statement(new ident(name, index.source_context), index, index.source_context));
+                target.indexes.expressions[position] = new ident(name, index.source_context);
+            }
+        }
+
         public override void visit(assign_tuple asstup)
         {
             // тут возможно ошибка более глубокая - в semantic_check_sugared_statement_node(asstup) возможно остаются во вложенных лямбдах другие assign_tuple
@@ -28,6 +73,7 @@ namespace SyntaxVisitors.SugarVisitors
             var tname = generatedNamesManager.GenerateName("#temp_var");
             var tt = new var_statement(new ident(tname, asstup.expr.source_context), asstup.expr, asstup.expr.source_context);
             sl.Add(tt);
+            SaveDependentIndices(FindDependentIndices(asstup.vars), sl);
 
             var n = asstup.vars.variables.Count();
             for (var i = 0; i < n; i++)

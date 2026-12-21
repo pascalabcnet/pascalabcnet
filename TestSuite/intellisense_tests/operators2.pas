@@ -10,5 +10,5 @@
 begin
   var a := new t1;
   var b := new t2;
-  var c{@var c: t1;@} := a / b;//тут у b неявно приводится тип
+  var c{@var c: t1@} := a / b;//тут у b неявно приводится тип
 end.
