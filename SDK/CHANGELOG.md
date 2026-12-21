@@ -75,9 +75,50 @@
 - Проверка tracked diff/whitespace прошла; подтверждена парность маркеров: пять пар в Compiler.cs и одна в ProjectPackageContext.cs.
 - Компиляция и тесты заново не запускаются: изменения исходников состоят только из комментариев.
 
+## 2026-12-14 19:08:15 +03:00 — общие стадии и restore/run/clean
+
+### Задача и идея
+
+Выделить стадии pipeline и добавить команды без повторной реализации NuGet resolver, parser и compiler. По уточнению пользователя пакетные DLL не копируются целиком или выборочно в bin при обычном build/run: используются выбранные assets из локального NuGet cache через существующий runtime manifest/probing.
+
+### Выполнено
+
+- BuildPipeline: общие PrepareCompilation, CollectPackageRequirements, RestorePackages и Compile; BuildCore переиспользуется build/run; преобразование ожидаемых ошибок в diagnostics общее.
+- Restore: load/collect/restore без semantic compilation и EXE. Сбор требований сохраняет packages из XML и reachable Pascal-модулей; единственный backend — PackageRestoreService.
+- Run: build перед каждым запуском, без запуска старого EXE при ошибке; dotnet из PATH, ArgumentList без shell, наследуемые stdin/stdout/stderr, cwd каталога проекта, возврат кода приложения.
+- Clean: без компилятора и restore; главный исходник может отсутствовать. Удаляются только bin/net10.0 и obj/net10.0. Оба дерева предварительно проверяются на symlink/junction и пользовательские исходники/PCU; при обнаружении очистка не начинается. Другие TFM, .pabcproj и стандартный NuGet cache сохраняются.
+- PABCBuild.Build оставлен совместимым фасадом. Public сигнатуры LoadProject/ValidateProject также сохранены, relaxed-проверка существования main доступна только внутри SDK для clean.
+- Результаты операций выделены в отдельные records. CLI лишь разбирает команды, вызывает API и печатает diagnostics.
+- Новые проверки используют локальный feed и изолированный кэш; пакетные DLL не появляются в bin, runtime probing направлен в кэш.
+
+### Файлы
+
+| Файл | Изменение |
+|---|---|
+| [BuildPipeline.cs](PascalABCNet.Build/BuildPipeline.cs) | Новое общее ядро команд и стадий |
+| [OperationResults.cs](PascalABCNet.Build/OperationResults.cs) | Build/restore/run/clean results и общая диагностика |
+| [ProjectArtifacts.cs](PascalABCNet.Build/ProjectArtifacts.cs) | Общие output/intermediate/restore пути и безопасная очистка |
+| [PABCBuild.cs](PascalABCNet.Build/PABCBuild.cs) | Совместимый фасад вместо дублирования pipeline |
+| [ProjectDescription.cs](PascalABCNet.Build/ProjectDescription.cs) | Внутренняя загрузка для clean без требования существования main |
+| [CLI Program.cs](PascalABCNet.Cli/Program.cs) | Команды restore/build/run/clean, separator --, help и exit codes |
+| [SDK tests](../tests/SdkBuildTests/Program.cs) | Проверки новых команд, cache-based runtime и защиты clean; новые блоки обрамлены «Ермаков» с временем |
+| [README.md](README.md), [DESIGN.md](DESIGN.md) | Команды, стадии, cache-based model и ограничения |
+
+### Проверки и результат
+
+- Первый dotnet build завершился ошибкой старого Localization/MakeLangResFile (9009). Запущен существующий LanguageResMaker.exe из Utils/DefaultLanguageResMaker; исходники локализации не изменялись.
+- После подготовки ресурсов CLI собран успешно (предупреждения существующих проектов, 0 ошибок).
+- `dotnet build tests/SdkBuildTests/SdkBuildTests.csproj -c Release -p:TargetFramework=net10.0 -p:PABCNET_LEGACY_ONLY=false -v:q`: успешно, 0 предупреждений, 0 ошибок в последнем инкрементальном прогоне.
+- `dotnet bin-net10/SdkBuildTests.dll`: `PASS: 116 SDK checks.`
+- Среди проверок — реальные CLI restore/run/clean, один restore при run, cached restore, ошибка локального feed, аргументы с пробелами/кавычками/пустой строкой, stdin/stderr, cwd, exit code 7, запрет stale EXE, clean без исходника, отсутствие изменений кэша/других TFM, отказ на junction и misplaced source до удаления.
+- Полные NuGet regressions и legacy compiler build в этом шаге повторно не запускались: компилятор и NuGet services не менялись. Коммитов не создавалось.
+
+### Ограничения
+
+Нет --no-build/--no-restore, отмены процесса или параллельных операций на одном output. Clean не является транзакцией при IO-ошибке после начала удаления. Bin/obj данного TFM общие для проектов в одной папке и зарезервированы под generated artifacts. Cache-based build/run не является publish и не переносим без доступного NuGet cache. Не выполняется trimming по реально вызванным методам: выбираются assets NuGet для TFM/RID/графа.
+
 ## Обсуждённые идеи — ещё не реализованы
 
-- Выделить общие стадии pipeline и добавить restore/run/clean без дублирования существующих сервисов.
 - Добавить согласованную конфигурацию Debug/Release.
 - Улучшить структурированную диагностику.
 - Затем рассмотреть Library, ProjectReference и IDE-адаптеры.

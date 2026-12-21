@@ -22,7 +22,9 @@ public sealed class ProjectException(string message, string file, int line = 1, 
 /// <summary>A deliberately small format, not an MSBuild XML evaluator.</summary>
 public static class ProjectLoader
 {
-    public static ProjectDescription LoadProject(string file)
+    public static ProjectDescription LoadProject(string file) => LoadProject(file, requireMainFile: true);
+
+    internal static ProjectDescription LoadProject(string file, bool requireMainFile)
     {
         file = Path.GetFullPath(file);
         XDocument document;
@@ -76,7 +78,7 @@ public static class ProjectLoader
             }
         }
         var project = new ProjectDescription(file, main, tfm, type, platform, packages);
-        ValidateProject(project);
+        ValidateProject(project, requireMainFile);
         return project;
 
         void Fail(XObject node, string message)
@@ -91,13 +93,16 @@ public static class ProjectLoader
         }
     }
 
-    public static void ValidateProject(ProjectDescription project)
+    public static void ValidateProject(ProjectDescription project) => ValidateProject(project, requireMainFile: true);
+
+    private static void ValidateProject(ProjectDescription project, bool requireMainFile)
     {
         void Require(bool condition, string message) { if (!condition) throw new ProjectException(message, project.ProjectFile); }
         Require(project.TargetFramework == "net10.0", "Прототип поддерживает только TargetFramework=net10.0.");
         Require(project.OutputType == "Exe", "Прототип поддерживает только OutputType=Exe.");
         Require(project.Platform == "Core", "Прототип поддерживает только Platform=Core.");
         Require(Path.GetExtension(project.MainFile).Equals(".pas", StringComparison.OrdinalIgnoreCase), "MainFile должен быть файлом .pas.");
-        Require(File.Exists(project.MainFile), "Главный файл не найден: " + project.MainFile);
+        if (requireMainFile)
+            Require(File.Exists(project.MainFile), "Главный файл не найден: " + project.MainFile);
     }
 }
