@@ -68,6 +68,20 @@ partial class Program
                         area.SimulateKeyPress('S');area.SimulateKeyPress('u');area.SimulateKeyPress('b');area.ExecuteDialogKey(key);
                         Check(doc.Text==(key==Keys.Escape?"s.Sub":"s.Substring") && popup()==null,"prefix filtering and insertion/cancellation: "+key);
                     }
+                    source("s");client.Completion=()=>Task.FromResult(CompletionResponse());area.SimulateKeyPress('.');
+                    PumpUntil(()=>popup()!=null);
+                    area.ExecuteDialogKey(Keys.Escape);
+                    Check(doc.Text=="s." && popup()==null,"Escape closes completion after the dot");
+                    Check(area.ExecuteDialogKey(Keys.Control | Keys.Space),"Ctrl+Space requests member completion again");
+                    PumpUntil(()=>popup()!=null);
+                    Check(doc.Text=="s." && area.Focused,"reopened completion keeps the existing dot and keyboard focus");
+                    area.SimulateKeyPress('S');area.SimulateKeyPress('u');area.ExecuteDialogKey(Keys.Enter);
+                    Check(doc.Text=="s.Substring" && popup()==null,"reopened completion inserts the member once");
+                    source("s.Sub");
+                    Check(area.ExecuteDialogKey(Keys.Control | Keys.Space),"Ctrl+Space requests completion with a typed member prefix");
+                    PumpUntil(()=>popup()!=null);
+                    area.ExecuteDialogKey(Keys.Enter);
+                    Check(doc.Text=="s.Substring" && popup()==null,"manual completion replaces the existing member prefix");
                     source("s");var pending=new TaskCompletionSource<object>();client.Completion=()=>pending.Task;
                     area.SimulateKeyPress('.');Application.DoEvents();area.Caret.Position=new ICSharpCode.TextEditor.TextLocation(0,0);pending.SetResult(CompletionResponse());
                     Wait(session.Documents.WhenIdleAsync());Application.DoEvents();

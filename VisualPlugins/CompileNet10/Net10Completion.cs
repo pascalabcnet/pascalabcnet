@@ -19,12 +19,13 @@ namespace VisualPascalABCPlugins
         internal readonly ICodeFileDocument Document;
         internal readonly string FileName, Text;
         internal readonly int Offset;
-        internal Net10CompletionContext(ICodeFileDocument document)
+        internal Net10CompletionContext(ICodeFileDocument document, int? memberStart = null)
         {
             Document = document;
             FileName = document.FileName;
-            Text = document.TextEditor.Document.TextContent;
-            Offset = document.TextEditor.ActiveTextAreaControl.Caret.Offset;
+            int caret = document.TextEditor.ActiveTextAreaControl.Caret.Offset;
+            Offset = memberStart ?? caret;
+            Text = document.TextEditor.Document.TextContent.Remove(Offset, caret - Offset);
         }
 
         // Permit typing a member-name prefix while awaiting LSP; reject every other edit.
@@ -125,7 +126,8 @@ namespace VisualPascalABCPlugins
                 Key = ch => Key(document, ch),
                 Dialog = key =>
                 {
-                    if (key == (Keys.Control | Keys.Space) && RequestPackageCompletion(document)) return true;
+                    if (key == (Keys.Control | Keys.Space) &&
+                        (RequestPackageCompletion(document) || RequestMemberCompletion(document))) return true;
                     if (key == Keys.Escape || scheduled != null) Invalidate();
                     return false;
                 },
@@ -192,11 +194,36 @@ namespace VisualPascalABCPlugins
                 // Use the editor's actual result, including selection replacement/overwrite/virtual space.
                 if (!CanShow(document) || offset < 1 || document.TextEditor.Document.TextContent == before ||
                     document.TextEditor.Document.GetCharAt(offset - 1) != ch) return;
-                pending = new Net10CompletionContext(document);
-                cancellation = new CancellationTokenSource();
-                _ = RequestAsync(pending, ticket, cancellation.Token, ch);
+                StartCompletionRequest(document, ticket, ch);
             }));
             return false;
+        }
+
+        private bool RequestMemberCompletion(ICodeFileDocument document)
+        {
+            if (!CanShow(document)) return false;
+            var area = document.TextEditor.ActiveTextAreaControl.TextArea;
+            int offset = area.Caret.Offset;
+            if (area.SelectionManager.HasSomethingSelected || offset > area.Document.TextLength) return false;
+            while (offset > 0)
+            {
+                char ch = area.Document.GetCharAt(offset - 1);
+                if (!char.IsLetterOrDigit(ch) && ch != '_') break;
+                offset--;
+            }
+            if (offset == 0 || area.Document.GetCharAt(offset - 1) != '.' ||
+                (offset > 1 && area.Document.GetCharAt(offset - 2) == '.')) return false;
+
+            Invalidate(); CloseWindow();
+            StartCompletionRequest(document, generation, '.', offset);
+            return true;
+        }
+
+        private void StartCompletionRequest(ICodeFileDocument document, long ticket, char trigger, int? memberStart = null)
+        {
+            pending = new Net10CompletionContext(document, memberStart);
+            cancellation = new CancellationTokenSource();
+            _ = RequestAsync(pending, ticket, cancellation.Token, trigger);
         }
 
         internal static bool FollowsNew(IDocument document, int offset)
