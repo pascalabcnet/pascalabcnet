@@ -89,6 +89,62 @@ internal static partial class Program
             Check(router.TryExecute(VisualEnvironmentCompilerAction.Run), "handler can register again after disposal");
     }
 
+    private static void CheckLegacyDebounce()
+    {
+        var parser = new VisualPascalABC.CodeCompletionParserController();
+        var controllerType = parser.GetType();
+        var privateInstance = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var take = controllerType.GetMethod("TryTakeFile", privateInstance);
+        var deadlines = (Dictionary<string, long>)controllerType.GetField("editDeadlines",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).GetValue(null);
+        string file = Path.GetFullPath("Debounce-" + Guid.NewGuid().ToString("N") + ".pas");
+        string renamed = file + ".pas";
+        bool Take(string name, long time, bool dependency = false) =>
+            (bool)take.Invoke(parser, new object[] { name, time, dependency });
+
+        try
+        {
+            parser.RegisterFileForParsing(file);
+            Check(Take(file, System.Diagnostics.Stopwatch.GetTimestamp()),
+                "newly opened legacy document is ready immediately");
+
+            long before = System.Diagnostics.Stopwatch.GetTimestamp();
+            parser.SetAsChanged(file);
+            long firstDeadline = deadlines[file];
+            long debounceTicks = System.Diagnostics.Stopwatch.Frequency * 200 / 1000;
+            Check(firstDeadline >= before + debounceTicks &&
+                firstDeadline <= System.Diagnostics.Stopwatch.GetTimestamp() + debounceTicks,
+                "legacy edit schedules analysis 200 ms after the change");
+            Check(!Take(file, firstDeadline - 1), "legacy analysis waits until the debounce deadline");
+
+            System.Threading.Thread.Sleep(10);
+            parser.SetAsChanged(file);
+            long lastDeadline = deadlines[file];
+            Check(lastDeadline > firstDeadline && !Take(file, firstDeadline),
+                "a later edit postpones an already pending analysis");
+            Check(!Take(file, lastDeadline - 1, dependency: true),
+                "dependency analysis respects the pending editor debounce");
+
+            parser.RenameFile(file, renamed);
+            Check(!deadlines.ContainsKey(file) && deadlines[renamed] == lastDeadline,
+                "Save As preserves the pending debounce deadline");
+            Check(Take(renamed, lastDeadline) && !Take(renamed, lastDeadline + 1),
+                "unchanged legacy document is analyzed once after the last edit");
+            Check(Take(renamed, lastDeadline + 1, dependency: true),
+                "a changed dependency can reanalyze an unchanged legacy document");
+
+            parser.SetAsChanged(renamed);
+            parser.CloseFile(renamed);
+            Check(!deadlines.ContainsKey(renamed) && !Take(renamed, long.MaxValue),
+                "closing a document cancels its pending analysis");
+        }
+        finally
+        {
+            parser.CloseFile(file);
+            parser.CloseFile(renamed);
+        }
+    }
+
     private static void CheckAnalysisSuspension()
     {
         var assembly = System.Reflection.Assembly.Load("CodeCompletion");
@@ -429,6 +485,7 @@ internal static partial class Program
             if (args.Length > 0 && args[0] == "--legacy-resume")
             {
                 CheckAnalysisSuspension();
+                CheckLegacyDebounce();
                 return 0;
             }
             if (args.Length > 0 && args[0] == "--navigation-ui")
@@ -453,6 +510,7 @@ internal static partial class Program
             CheckDocumentEvents();
             CheckParserRename();
             CheckAnalysisSuspension();
+            CheckLegacyDebounce();
             CheckFormattingAvailability();
             CheckEditorKeyDispatch();
             CheckEditorLoadingAndCaret();

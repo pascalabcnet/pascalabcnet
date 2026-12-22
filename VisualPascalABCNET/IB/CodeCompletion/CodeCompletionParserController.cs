@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.IO;
 using System.Threading;
@@ -21,6 +22,9 @@ namespace VisualPascalABC
         private System.Threading.Thread th = null;
         private CodeCompletionProvider ccp;
         private readonly AutoResetEvent parseRequested = new AutoResetEvent(false);
+        private const int AnalysisDebounceMilliseconds = 200;
+        private static readonly object parseQueueGate = new object();
+        private static readonly Dictionary<string, long> editDeadlines = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private readonly TaskCompletionSource<bool> initialPascalAnalysis =
             new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         public event ParseInformationUpdatedDelegate ParseInformationUpdated;
@@ -86,17 +90,29 @@ namespace VisualPascalABC
                 // A file opened while legacy analysis is suspended (.NET 10),
                 // or disabled by the user, may never have entered this queue.
                 // Save As must still succeed and leave the new name ready for analysis.
-                if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
-                filesToParse[NewFileName] = pending;
-                filesToParse.TryRemove(OldFileName, out _);
+                lock (parseQueueGate)
+                {
+                    if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
+                    filesToParse[NewFileName] = pending;
+                    filesToParse.TryRemove(OldFileName, out _);
+                    editDeadlines.Remove(NewFileName);
+                    if (pending && editDeadlines.TryGetValue(OldFileName, out long deadline))
+                        editDeadlines[NewFileName] = deadline;
+                    editDeadlines.Remove(OldFileName);
+                }
+                parseRequested.Set();
             }
         }
 
         public void RegisterFileForParsing(string FileName)
         {
-            filesToParse[FileName] = true;
-            if (string.Equals(Path.GetExtension(FileName), ".pas", StringComparison.OrdinalIgnoreCase))
-                parseRequested.Set();
+            lock (parseQueueGate)
+            {
+                if (!filesToParse.ContainsKey(FileName))
+                    editDeadlines.Remove(FileName);
+                filesToParse[FileName] = true;
+            }
+            parseRequested.Set();
         }
 
         public void CloseFile(string FileName)
@@ -104,14 +120,26 @@ namespace VisualPascalABC
             CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             if (CodeCompletion.CodeCompletionController.comp_modules[FileName] != null)
                 CodeCompletion.CodeCompletionController.comp_modules.Remove(FileName);
-            filesToParse.TryRemove(FileName, out _);
+            lock (parseQueueGate)
+            {
+                filesToParse.TryRemove(FileName, out _);
+                editDeadlines.Remove(FileName);
+            }
+            parseRequested.Set();
         }
 
         public void SetAsChanged(string FileName)
         {
             CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
-            if (FileName != null)
-                filesToParse.TryUpdate(FileName, true, false);
+            if (FileName == null) return;
+            lock (parseQueueGate)
+            {
+                if (!filesToParse.ContainsKey(FileName)) return;
+                editDeadlines[FileName] = Stopwatch.GetTimestamp() +
+                    Stopwatch.Frequency * AnalysisDebounceMilliseconds / 1000;
+                filesToParse[FileName] = true;
+            }
+            parseRequested.Set();
         }
 
         public void SetAllInProjectChanged()
@@ -126,12 +154,14 @@ namespace VisualPascalABC
                 }
             }
             catch (Exception) { }
+            parseRequested.Set();
         }
 
         public void InvalidateAllFiles()
         {
             foreach (string fileName in filesToParse.Keys)
                 filesToParse.TryUpdate(fileName, true, false);
+            parseRequested.Set();
         }
 
         public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
@@ -171,7 +201,44 @@ namespace VisualPascalABC
             while (true)
             {
                 ParseInThread();
-                parseRequested.WaitOne(2000);
+                parseRequested.WaitOne(GetNextParseDelay());
+            }
+        }
+
+        private int GetNextParseDelay()
+        {
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended)
+                return Timeout.Infinite;
+
+            lock (parseQueueGate)
+            {
+                long now = Stopwatch.GetTimestamp();
+                long next = long.MaxValue;
+                foreach (var file in filesToParse)
+                {
+                    if (!file.Value) continue;
+                    if (!editDeadlines.TryGetValue(file.Key, out long deadline) || deadline <= now)
+                        return 0;
+                    next = Math.Min(next, deadline);
+                }
+
+                return next == long.MaxValue ? Timeout.Infinite :
+                    (int)Math.Ceiling((next - now) * 1000.0 / Stopwatch.Frequency);
+            }
+        }
+
+        private bool TryTakeFile(string fileName, long now, bool dependency = false)
+        {
+            lock (parseQueueGate)
+            {
+                if (!filesToParse.TryGetValue(fileName, out bool pending) || (!pending && !dependency))
+                    return false;
+                if (editDeadlines.TryGetValue(fileName, out long deadline) && deadline > now)
+                    return false;
+                if (!filesToParse.TryUpdate(fileName, false, pending))
+                    return false;
+                editDeadlines.Remove(fileName);
+                return true;
             }
         }
 
@@ -187,7 +254,7 @@ namespace VisualPascalABC
                 foreach (string FileName in filesToParse.Keys.ToArray()) // копирование ключей обязательно, иначе будет InvalidOperationException EVA
                 {
 
-                    if (filesToParse.TryUpdate(FileName, false, true))
+                    if (TryTakeFile(FileName, Stopwatch.GetTimestamp()))
                     {
                         is_comp = true;
                         string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, SourceFileOperation.GetText) as string;
@@ -234,6 +301,10 @@ namespace VisualPascalABC
                                     {
                                         // Помечаем нужные модули для будущей перекомпиляции
                                         InvalidateDependentModules(usedUnitsTransitive, usedUnitFileName, filesToParse, FileName);
+
+                                        // A pending editor change must also respect its debounce when a dependency changes.
+                                        if (!TryTakeFile(FileName, Stopwatch.GetTimestamp(), dependency: true))
+                                            continue;
 
                                         // Перекомпилируем текущий модуль
                                         is_comp = true;
@@ -354,19 +425,11 @@ namespace VisualPascalABC
 
         public void ParseAllFiles()
         {
-            if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended && visualEnvironmentCompiler.UserOptions.AllowCodeCompletion)// && visualEnvironmentCompiler.compilerLoaded)
+            if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended && visualEnvironmentCompiler.UserOptions.AllowCodeCompletion)
             {
-                if (th.ThreadState != System.Threading.ThreadState.Running)
-                {
-                    th = new System.Threading.Thread(new System.Threading.ThreadStart(this.ParseInThread));
-                    th.Priority = System.Threading.ThreadPriority.BelowNormal;
-                    //th.IsBackground = true;
-                    th.Start();
-                }
-                //if (th == null) 
-                //	RunParseThread();
+                SwitchOnIntellisence();
+                parseRequested.Set();
             }
         }
     }
 }
-
