@@ -943,6 +943,29 @@ end.";
             Hover(rebuilt, imported, "Pick(arg", true, "Pick(s: string)");
             CodeCompletionController.InvalidateSemanticHover(unit);
             Hover(rebuilt, imported, "Pick(arg", false);
+
+            // A compiled-only unit bypasses the source-file provider.
+            string pcuSource = Path.Combine(dir, "PcuHoverUnit.pas");
+            string pcu = Path.ChangeExtension(pcuSource, ".pcu");
+            File.WriteAllText(pcuSource, "unit PcuHoverUnit; interface const arg = 12; implementation end.");
+            var pcuCompiler = new PascalABCCompiler.Compiler();
+            pcuCompiler.Compile(new PascalABCCompiler.CompilerOptions(pcuSource,
+                PascalABCCompiler.CompilerOptions.OutputType.PascalCompiledUnit) { GenerateCode = false });
+            Check(pcuCompiler.ErrorsList.Count == 0 && File.Exists(pcu),
+                "compiled-only fixture created: " + string.Join("; ", pcuCompiler.ErrorsList));
+            File.Delete(pcuSource);
+            string pcuImported = imported.Replace("uses HoverUnit;", "uses PcuHoverUnit;");
+            var pcuDependent = controller.CompileOpenDocument(file, pcuImported, false);
+            Check(pcuDependent.SemanticHoverDiagnosticStatus == "published",
+                "compiled-only index: " + pcuDependent.SemanticHoverDiagnosticStatus + " " + pcuDependent.LastConversionError);
+            Hover(pcuDependent, pcuImported, "Pick(arg", true, "Pick(x: integer)");
+            File.SetLastWriteTimeUtc(pcu, File.GetLastWriteTimeUtc(pcu).AddSeconds(3));
+            Hover(pcuDependent, pcuImported, "Pick(arg", false);
+            var pcuRebuilt = controller.CompileOpenDocument(file, pcuImported, false);
+            Hover(pcuRebuilt, pcuImported, "Pick(arg", true, "Pick(x: integer)");
+            File.Delete(pcu);
+            Hover(pcuRebuilt, pcuImported, "Pick(arg", false);
+
             var restored = controller.CompileOpenDocument(file, text, false);
             Hover(restored, text, "Pick(12", true);
             CodeCompletionController.InvalidateSemanticHover();

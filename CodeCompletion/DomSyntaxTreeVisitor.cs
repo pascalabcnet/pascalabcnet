@@ -1051,6 +1051,12 @@ namespace CodeCompletion
             if (snapshot == null) provider = null;
 #endif
             var semanticCompiler = new Compiler(snapshot?.Bind(provider) ?? provider, null);
+            if (snapshot != null)
+                semanticCompiler.OnChangeCompilerState += (_, state, path) =>
+                {
+                    if (state == CompilerState.ReadPCUFile)
+                        snapshot.Track(path);
+                };
             semanticCompiler.CompilerOptions = co;
             semanticCompiler.ClearAfterCompilation = false;
             try
