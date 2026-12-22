@@ -96,6 +96,20 @@ public static class PackagePublisher
         foreach (var target in targets.EnumerateObject())
         foreach (var package in target.Value.EnumerateObject())
         {
+            // Ермаков — начало: 2026-12-21 19:45:26 +03:00. Явные reference entries берутся из output, никогда из NuGet cache.
+            if (libraries.GetProperty(package.Name).TryGetProperty("type", out var type) && type.GetString() == "reference")
+            {
+                foreach (var asset in package.Value.GetProperty("runtime").EnumerateObject())
+                {
+                    string name = asset.Name;
+                    if (name != Path.GetFileName(name) || name.IndexOfAny(['/', '\\']) >= 0 ||
+                        !name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Invalid project runtime reference: " + name);
+                    Copy(Path.Combine(Path.GetDirectoryName(depsPath)!, name), staging, copied);
+                }
+                continue;
+            }
+            // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
             string packagePath = libraries.GetProperty(package.Name).GetProperty("path").GetString()!;
             foreach (string kind in new[] { "runtime", "native" })
             {

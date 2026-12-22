@@ -1,4 +1,5 @@
 using System.Xml;
+using PascalABCCompiler;
 using System.Xml.Linq;
 using NuGet.Packaging;
 using NuGet.Versioning;
@@ -12,7 +13,15 @@ public sealed record ProjectDescription(string ProjectFile, string MainFile, str
     public string Directory => Path.GetDirectoryName(ProjectFile)!;
     public string Configuration { get; init; } = "Debug";
     public string AssemblyName { get; init; } = Path.GetFileNameWithoutExtension(MainFile);
+    public string Name { get; init; } = Path.GetFileNameWithoutExtension(ProjectFile);
+    public string BaseOutputPath { get; init; } = Path.Combine(Path.GetDirectoryName(ProjectFile)!, "bin");
+    public string BaseIntermediateOutputPath { get; init; } = Path.Combine(Path.GetDirectoryName(ProjectFile)!, "obj");
+    public IReadOnlyList<ProjectAssemblyReference> References { get; init; } = Array.Empty<ProjectAssemblyReference>();
+    public IReadOnlyList<ProjectFileItem> Files { get; init; } = Array.Empty<ProjectFileItem>();
 }
+
+/// <summary>Editor membership only: this is not a Compile item and is never a source glob.</summary>
+public sealed record ProjectFileItem(string FilePath);
 
 public sealed class ProjectException(string message, string file, int line = 1, int column = 1) : Exception(message)
 {
@@ -42,7 +51,7 @@ public static class ProjectLoader
         if (root.Name != "PascalProject") Fail(root, "Ожидается корень PascalProject.");
         Attributes(root, "FormatVersion");
         if ((string?)root.Attribute("FormatVersion") != "1") Fail(root, "Поддерживается только FormatVersion=\"1\".");
-        var names = new[] { "MainFile", "TargetFramework", "OutputType", "Platform", "PackageReferences", "Configuration", "AssemblyName" };
+        var names = new[] { "MainFile", "TargetFramework", "OutputType", "Platform", "PackageReferences", "Configuration", "AssemblyName", "Name", "References", "Files", "BaseOutputPath", "BaseIntermediateOutputPath" };
         foreach (var child in root.Elements())
             if (!names.Contains(child.Name.ToString())) Fail(child, "Неизвестное поле: " + child.Name);
         foreach (var group in root.Elements().GroupBy(e => e.Name))
@@ -89,11 +98,56 @@ public static class ProjectLoader
                 if (previous == null) packages.Add(new PackageRequirement(id, version));
             }
         }
+        string directory = Path.GetDirectoryName(file)!;
+        string name = root.Element("Name") == null ? Path.GetFileNameWithoutExtension(file) : Scalar("Name");
+        string outputBase = ProjectPaths.ResolveBase(directory, root.Element("BaseOutputPath") == null ? "bin" : Scalar("BaseOutputPath"), file);
+        string intermediateBase = ProjectPaths.ResolveBase(directory, root.Element("BaseIntermediateOutputPath") == null ? "obj" : Scalar("BaseIntermediateOutputPath"), file);
+        var dllReferences = new List<ProjectAssemblyReference>();
+        foreach (var entry in Entries("References", "Reference"))
+        {
+            string path = InputPath(entry);
+            if (!Path.GetExtension(path).Equals(".dll", StringComparison.OrdinalIgnoreCase)) Fail(entry, "Reference должен указывать на DLL-файл.");
+            var location = (IXmlLineInfo)entry;
+            if (!dllReferences.Any(r => ProjectPaths.Comparer.Equals(r.FilePath, path)))
+                dllReferences.Add(new ProjectAssemblyReference(path, file, location.LineNumber, location.LinePosition));
+        }
+        var files = new List<ProjectFileItem> { new(main) };
+        foreach (var entry in Entries("Files", "File"))
+        {
+            string path = InputPath(entry);
+            if (!files.Any(f => ProjectPaths.Comparer.Equals(f.FilePath, path))) files.Add(new ProjectFileItem(path));
+        }
         var project = new ProjectDescription(file, main, tfm, type, platform, packages)
-        { Configuration = selectedConfiguration, AssemblyName = assemblyName };
+        {
+            Configuration = selectedConfiguration, AssemblyName = assemblyName, Name = name,
+            BaseOutputPath = outputBase, BaseIntermediateOutputPath = intermediateBase,
+            References = dllReferences.AsReadOnly(), Files = files.AsReadOnly()
+        };
         ValidateProject(project, requireMainFile);
         return project;
 
+        IEnumerable<XElement> Entries(string groupName, string entryName)
+        {
+            var group = root.Element(groupName);
+            if (group == null) return [];
+            Attributes(group);
+            if (group.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value))) Fail(group, "Неожиданный текст в " + groupName);
+            foreach (var entry in group.Elements())
+            {
+                if (entry.Name != entryName) Fail(entry, "Ожидается " + entryName);
+                Attributes(entry, "Include");
+                if (entry.HasElements || !string.IsNullOrWhiteSpace(entry.Value)) Fail(entry, "Вложенные данные не поддерживаются в " + entryName);
+            }
+            return group.Elements();
+        }
+        string InputPath(XElement entry)
+        {
+            string text = ((string?)entry.Attribute("Include"))?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(text) || text.IndexOfAny(['*', '?', '\0']) >= 0) Fail(entry, "Include должен быть буквальным путём к файлу, без glob.");
+            string path = Path.GetFullPath(Path.Combine(directory, text.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar)));
+            if (System.IO.Directory.Exists(path)) Fail(entry, "Include должен указывать на файл, не каталог.");
+            return path;
+        }
         void Fail(XObject node, string message)
         {
             var location = (IXmlLineInfo)node;
@@ -130,6 +184,14 @@ public static class ProjectLoader
         Require(project.Platform == "Core", "Прототип поддерживает только Platform=Core.");
         Require(IsConfiguration(project.Configuration), "Configuration должна быть Debug или Release.");
         Require(IsAssemblyName(project.AssemblyName), "Некорректное AssemblyName: " + project.AssemblyName);
+        Require(!string.IsNullOrWhiteSpace(project.Name) && project.Name.Length <= 120 && !project.Name.Any(char.IsControl), "Некорректное Name проекта.");
+        ProjectPaths.ValidateLayout(project);
+        foreach (var reference in project.References)
+        {
+            Require(Path.GetExtension(reference.FilePath).Equals(".dll", StringComparison.OrdinalIgnoreCase), "Reference должен указывать на DLL-файл.");
+            if (requireMainFile && !File.Exists(reference.FilePath))
+                throw new ProjectException("DLL-ссылка не найдена: " + reference.FilePath, reference.ProjectFile, reference.Line, reference.Column);
+        }
         Require(Path.GetExtension(project.MainFile).Equals(".pas", StringComparison.OrdinalIgnoreCase), "MainFile должен быть файлом .pas.");
         if (requireMainFile)
             Require(File.Exists(project.MainFile), "Главный файл не найден: " + project.MainFile);

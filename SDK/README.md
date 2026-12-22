@@ -49,7 +49,7 @@ dotnet bin-net10/pabc.dll clean SDK/Samples/CombinedPackages/CombinedPackages.pa
 
 `run` передаёт аргументы после `--` через `ProcessStartInfo.ArgumentList`, без shell. stdin/stdout/stderr наследуются; рабочий каталог приложения — каталог `.pabcproj`. SDK не перенаправляет вывод программы в diagnostics и не добавляет к нему префиксы. Пока нет `--no-build`, интерактивного выбора проекта и отдельной настройки runtime host: используется `dotnet` из PATH.
 
-`clean` удаляет **только** `bin/<Configuration>/net10.0` и `obj/<Configuration>/net10.0` выбранной конфигурации данного каталога проекта. Остальные конфигурации/TFM, исходники рядом с проектом, `.pabcproj` и стандартный глобальный NuGet cache сохраняются. Отсутствующие каталоги — успех; главный исходник может отсутствовать или содержать ошибки. Эти bin/obj-каталоги зарезервированы для генерируемых файлов и общие для проектов одной конфигурации/TFM в одной папке. Не храните в них пользовательские данные.
+`clean` удаляет **только** `<BaseOutputPath>/<Configuration>/net10.0` и `<BaseIntermediateOutputPath>/<Configuration>/net10.0` выбранной конфигурации данного каталога проекта (по умолчанию bin/obj). Остальные конфигурации/TFM, исходники рядом с проектом, `.pabcproj` и стандартный глобальный NuGet cache сохраняются. Отсутствующие каталоги — успех; главный исходник может отсутствовать или содержать ошибки. Эти bin/obj-каталоги зарезервированы для генерируемых файлов и общие для проектов одной конфигурации/TFM в одной папке. Не храните в них пользовательские данные.
 
 Перед удалением проверяются оба дерева: symlink/junction, включая родительские `bin`/`obj` и каталог конфигурации, а также `.pas`, `.inc`, `.pcu`, `.pabcproj` внутри результата приводят к отказу **до начала удаления**. Это консервативная защита, не транзакция: при IO-ошибке на втором каталоге первый уже может быть удалён, и API возвращает список завершённых удалений. Одновременные build/run/clean в одном каталоге не поддерживаются.
 
@@ -97,6 +97,54 @@ dotnet bin-net10/pabc.dll clean SDK/Samples/Configurations/Configurations.pabcpr
 - Неизвестные элементы/атрибуты, повторные поля, DTD и внешние сущности не поддерживаются.
 - Старый `<Project FileVersion="2">` — другой формат. Новый загрузчик его отклоняет с объяснением; `Compiler/ProjectInfo.cs` не меняется, скрытой миграции нет.
 
+## Расширенная модель проекта
+
+Дополнительные поля необязательны; прежние проекты продолжают работать:
+
+```xml
+<Name>Учебное приложение</Name>
+<BaseOutputPath>artifacts/bin</BaseOutputPath>
+<BaseIntermediateOutputPath>artifacts/obj</BaseIntermediateOutputPath>
+<References>
+  <Reference Include="lib/Helper.dll" />
+  <Reference Include="lib/Helper.Dependency.dll" />
+</References>
+<Files>
+  <File Include="Program.pas" />
+  <File Include="Unit1.pas" />
+  <File Include="README.txt" />
+</Files>
+```
+
+### Имя проекта и файлы
+
+`Name` — отображаемое имя проекта, по умолчанию basename `.pabcproj`. Оно не меняет `AssemblyName`: без явной настройки результат по-прежнему называется по главному `.pas`.
+
+`Files` — явный список для будущего редактора. Пути разрешаются относительно `.pabcproj`, нормализуются и объединяются без дубликатов. Главный `.pas` всегда входит в загруженную модель. Пропавший файл списка остаётся в модели, чтобы редактор мог его показать. **Список не является Compile items:** посторонний `.pas` из него не компилируется, а достижимый по `uses` модуль компилируется даже без записи в Files. Нет glob, автоматического копирования content или готовой IDE-интеграции.
+
+### Внешние DLL
+
+`References/Reference Include` — буквальный путь к существующей DLL, относительный от проекта или абсолютный. Это не assembly display name, PackageReference или ProjectReference. Ссылки доступны всем компилируемым модулям через штатный reference provider; существующий writer добавляет локальные reference entries в `.deps.json`, чтобы .NET host нашёл DLL рядом с EXE. SDK не вставляет `$reference` в `.pas`; координаты объявления сохраняются для диагностики.
+
+У внешних DLL сохраняется обычное copy-local-поведение `$reference`: копируются **явно указанные DLL**, не все соседние файлы. Прямые runtime-зависимости, которые также нужны рядом с EXE, следует перечислить явно либо предоставить соответствующий NuGet PackageReference; автоматический обход каталогов DLL не добавлен. Отсутствующая DLL — ошибка до компиляции; native/повреждённый/несовместимый файл проверяется существующим компилятором. Для `clean` наличие DLL не требуется.
+
+Это не меняет NuGet-поведение: **DLL из PackageReference остаются в локальном кэше**, а runtime использует выбранные assets и probing. Принудительно оформлять NuGet DLL как внешние Reference не следует — для пакетов есть PackageReference/`$package`.
+
+### Настраиваемые каталоги и clean
+
+`BaseOutputPath` и `BaseIntermediateOutputPath` задают **базовые каталоги**, по умолчанию `bin` и `obj`. К ним всегда добавляются Configuration и TFM. Пример выше даёт:
+
+```text
+artifacts/bin/Debug/net10.0/<AssemblyName>.exe
+artifacts/obj/Debug/net10.0/restore/project.assets.json
+```
+
+Для первого безопасного контракта разрешены только буквальные относительные пути внутри проекта. Нет абсолютных output paths, `.`/`..`, glob, скрытых каталогов и MSBuild-подстановок. Базы не должны совпадать/быть вложенными; исходники, файл проекта, DLL inputs и Files не должны лежать внутри этих деревьев. Проверяются все предки пути на symlink/junction.
+
+Нестандартные конечные каталоги создаются/принимаются только если отсутствуют, пусты или уже имеют правильный `.pabc-sdk-output`. SDK записывает маркер с принадлежностью проекту, типу результата, конфигурации и TFM. Restore создаёт только intermediate-дерево, build добавляет output. При `clean` нестандартный существующий каталог без корректного маркера **не удаляется даже если пуст**. Содержимое без маркера не присваивается автоматически: выберите новый путь, а не подделывайте маркер. После переноса/переименования `.pabcproj` старый маркер не считается принадлежащим новому проекту.
+
+Перед удалением preflight проходят оба дерева. По-прежнему запрещено удаление исходников/PCU и переход по symlink/junction. Обычные default bin/obj оставлены совместимыми с прежними результатами без маркера; все output-деревья зарезервированы для generated artifacts. Clean не является транзакцией при IO-ошибке; параллельные операции в одном output не поддерживаются. Выход за пределы проекта и полноценная per-project изоляция default bin/obj — не часть этого этапа.
+
 ## Как работает сборка
 
 ```text
@@ -134,6 +182,7 @@ dotnet bin-net10/pabc.dll clean SDK/Samples/Configurations/Configurations.pabcpr
 | `Samples/ProjectPackage` | `Bogus` объявлен только в `.pabcproj` |
 | `Samples/CombinedPackages` | `Bogus` в проекте и `MathNet.Numerics` в используемом `Unit1.pas` |
 | `Samples/Configurations` | Debug/Release, условные defines и имя результата `Configured.Hello` |
+| `Samples/ProjectModel` | Name/Files, внешняя DLL и custom output paths с ownership-маркерами |
 
 ```text
 dotnet bin-net10/pabc.dll build SDK/Samples/ProjectPackage/ProjectPackage.pabcproj
@@ -145,6 +194,16 @@ dotnet SDK/Samples/CombinedPackages/bin/Debug/net10.0/Program.exe
 
 В объединённом примере модуль сам вызывает MathNet при инициализации и печатает `120`, а главная программа использует обычный `uses Unit1` и печатает имя из Bogus. При первом восстановлении реальных пакетов может потребоваться сеть.
 
+В `Samples/ProjectModel` DLL собирается отдельно (это настоящий пример внешней ссылки, не временный C#-проект для restore):
+
+```text
+dotnet build SDK/Samples/ProjectModel/Helper/Helper.csproj -c Release
+dotnet bin-net10/pabc.dll run SDK/Samples/ProjectModel/ProjectModel.pabcproj
+dotnet bin-net10/pabc.dll clean SDK/Samples/ProjectModel/ProjectModel.pabcproj
+```
+
+Ожидаемый вывод: `Hello from an explicit DLL reference`. Главный EXE находится в `artifacts/bin/Debug/net10.0/ModelDemo.exe` относительно проекта. Unit1 отсутствует в Files, но компилируется по uses; Notes.txt не копируется. Clean удаляет только результаты Pascal SDK и сохраняет Helper/bin, исходники и библиотеку.
+
 ## Проверка
 
 ```text
@@ -155,6 +214,13 @@ dotnet bin-net10/SdkBuildTests.dll
 Тесты создают собственные локальные пакеты, feed, временный каталог, `NuGet.Config` и кэш. Пользовательская конфигурация не меняется. Проверяются валидация XML, реальная компиляция **и запуск**, пакеты проекта/модулей, include/условия, implementation uses, пути с пробелами/кириллицей, одна операция restore, диагностика ошибок, коды CLI, отсутствие изменений `.pas` и PCU/XML рядом с исходниками. Отдельно проверяется передача координат пакетного требования в компилятор. Новые проверки покрывают самостоятельный restore без semantic compilation, один restore при run, передачу аргументов/stdin/stderr/cwd, код приложения, отсутствие запуска старого EXE, идемпотентный clean без main source, сохранение других TFM и кэша, защиту от исходников и junction в выходном каталоге. В пакетных сценариях проверяется отсутствие копий пакетных DLL в bin и наличие probing к локальному кэшу.
 
 ## Проверенные результаты
+
+На Windows, 2026-12-21 после расширения модели проекта:
+
+- финальный полный прогон — `PASS: 241 SDK checks.`; сборка SDK/tests — 0 предупреждений и 0 ошибок. Проверены Name/Files, явные DLL в reachable unit, custom paths/ownership, изоляция clean, совместное использование DLL с cache-based NuGet и сохранение объявленных DLL без статического использования при публикации;
+- реальный sample ProjectModel собран и запущен через CLI: `Hello from an explicit DLL reference`; проверены custom layout, локальная ModelHelper.dll и отсутствие копирования Notes.txt;
+- существующий `NuGetRestoreTests --module-packages` прошёл, включая обычную компиляцию, native/runtime manifests и публикацию;
+- modern `PABCNETCclear` и `PascalABCNet.CompilerWorker` собраны; legacy Compiler/net472 — 142 предупреждения существующего кода, 0 ошибок. Это не проверка всех проектов репозитория.
 
 На Windows, 2026-12-21 после Debug/Release и AssemblyName:
 
@@ -207,7 +273,7 @@ dotnet bin-net10/SdkBuildTests.dll
 
 ## Границы прототипа
 
-Пока нет отдельного `publish`, библиотек, произвольных TFM/RID, DLL references, ProjectReference, solutions, произвольных выходных каталогов и инкрементальной сборки. Пользовательские PCU без исходника не поддерживаются: нужен исходник для предварительного сбора требований. Некоторые способы подключения исходников (`includenamespace`) и управляющие директивы отклоняются явно. Параллельная компиляция в одном процессе не гарантируется.
+Пока нет отдельного `publish`, библиотек, произвольных TFM/RID, ProjectReference, solutions, абсолютных/внешних output paths и инкрементальной сборки. Пользовательские PCU без исходника не поддерживаются: нужен исходник для предварительного сбора требований. Некоторые способы подключения исходников (`includenamespace`) и управляющие директивы отклоняются явно. Параллельная компиляция в одном процессе не гарантируется.
 
 Поддержка пакетов ограничена возможностями существующего backend: наличие пакета в NuGet не означает поддержку его MSBuild targets, analyzers, source generators или произвольного deployment.
 

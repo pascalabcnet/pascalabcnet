@@ -299,6 +299,9 @@ try
     // Ермаков — начало: 2026-12-21 19:21:28 +03:00. Проверки Debug/Release и AssemblyName.
     await ConfigurationTests.RunAsync(work, cliFile, Self(), Check, Run);
     // Ермаков — конец: 2026-12-21 19:21:28 +03:00.
+    // Ермаков — начало: 2026-12-21 19:45:26 +03:00. Расширенная модель, DLL и configurable layout.
+    await ProjectModelTests.RunAsync(work, cliFile, fixtures, Check, Run);
+    // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
     Console.WriteLine($"PASS: {checks} SDK checks.");
     return 0;
 

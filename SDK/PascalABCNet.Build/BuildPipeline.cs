@@ -73,6 +73,7 @@ public sealed class BuildPipeline
 
     private static CompilationState PrepareCompilation(ProjectDescription project)
     {
+        ProjectArtifacts.ValidateForWrite(project);
         if (!Languages.Facade.LanguageProvider.Instance.Languages.Any())
             LanguageIntegrator.LoadAllLanguages();
         var compiler = new Compiler();
@@ -82,6 +83,7 @@ public sealed class BuildPipeline
             // OutputFileName's setter strips one extension: append .exe to preserve dotted AssemblyName.
             OutputFileName = project.AssemblyName + ".exe",
             Debug = project.Configuration == "Debug",
+            ProjectReferences = project.References.ToArray(),
             SavePCU = false, SaveDocumentation = false, Rebuild = true, UseDllForSystemUnits = false
         };
         compiler.CompilerOptions = options;
@@ -97,6 +99,7 @@ public sealed class BuildPipeline
     private static ResolvedPackageGraph RestorePackages(ProjectDescription project, IReadOnlyList<PackageRequirement> requirements,
         List<BuildDiagnostic> diagnostics)
     {
+        ProjectArtifacts.EnsureIntermediate(project);
         var graph = new PackageRestoreService().RestoreAsync(new PackageRestoreRequest
         {
             Packages = requirements, TargetFramework = project.TargetFramework,
@@ -109,7 +112,7 @@ public sealed class BuildPipeline
 
     private static BuildResult Compile(CompilationState state, List<BuildDiagnostic> diagnostics)
     {
-        Directory.CreateDirectory(state.Options.OutputDirectory);
+        ProjectArtifacts.EnsureOutput(state.Project);
         string? output = state.Compiler.Compile(state.Options);
         diagnostics.AddRange(state.Compiler.ErrorsList.Select(FromCompilerError));
         diagnostics.AddRange(state.Compiler.Warnings.Select(w => new BuildDiagnostic("Warning", "PABC1002", w.ToString())));

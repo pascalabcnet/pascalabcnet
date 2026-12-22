@@ -476,6 +476,9 @@ namespace PascalABCCompiler
         // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Контекст пакетов SDK.
         public ProjectPackageContext ProjectPackages { get; set; }
         // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
+        // Ермаков — начало: 2026-12-21 19:45:26 +03:00. DLL-ссылки нового SDK.
+        public IReadOnlyList<ProjectAssemblyReference> ProjectReferences { get; set; } = Array.Empty<ProjectAssemblyReference>();
+        // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
 #endif
         //для поиска pcu в третью очередь исп. путь к pas файлу
 
@@ -2039,9 +2042,12 @@ namespace PascalABCCompiler
                         {
                             var runtimeGraph = platformRuntimeGraph == null ? restoredPackageGraph
                                 : PlatformPackRuntimeGraph.Merge(restoredPackageGraph, platformRuntimeGraph);
+                            // Ермаков — начало: 2026-12-21 19:45:26 +03:00. DLL-ссылки проекта в существующем runtime manifest.
                             if (runtimeGraph != null)
                                 PackageRuntimeManifestWriter.WriteForExecutable(
-                                    runtimeGraph, CompilerOptions.OutputFileName);
+                                    runtimeGraph, CompilerOptions.OutputFileName,
+                                    CompilerOptions.ProjectReferences.Select(r => r.FilePath).ToArray());
+                            // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
                             else
                                 PackageRuntimeManifestWriter.RemoveGeneratedManifest(
                                     CompilerOptions.OutputFileName);
@@ -3557,6 +3563,13 @@ namespace PascalABCCompiler
             }
 
 #if PABCNET_MODERN
+            // Ермаков — начало: 2026-12-21 19:45:26 +03:00. Проектные DLL через штатный reference provider для каждого unit.
+            foreach (var reference in CompilerOptions.ProjectReferences)
+                referenceDirectives.Add(new compiler_directive(StringConstants.compiler_directive_reference,
+                    reference.FilePath,
+                    new location(reference.Line, reference.Column, reference.Line, reference.Column, reference.ProjectFile),
+                    reference.ProjectFile));
+            // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
             var existingReferences = new HashSet<string>(
                 referenceDirectives.Select(directive => Path.GetFileName(directive.directive)),
                 StringComparer.OrdinalIgnoreCase);

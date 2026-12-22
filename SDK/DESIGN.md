@@ -43,9 +43,19 @@ Run строит проект, при успехе запускает резул
 
 SDK устанавливает существующий CompilerOptions.Debug, не пишет собственный механизм PDB. Debug означает DEBUG, отладочные атрибуты и Portable PDB; Release — RELEASE без PDB. Новые оптимизации и специальный ForDebugging IDE-режим не включаются. Имя передаётся штатному OutputFileName с учётом удаления расширения setter'ом, чтобы сохранить точки в AssemblyName.
 
-Layout теперь bin/<Configuration>/net10.0 и obj/<Configuration>/net10.0/restore. Clean выбирает ту же конфигурацию, проверяет каждый новый уровень пути и не затрагивает другую конфигурацию. Старые bin/net10.0 и obj/net10.0 не удаляются автоматически. Shared output проектов одной конфигурации/TFM в одной папке пока остаётся ограничением. Для произвольных путей OutputDirectory API формата нет.
+Layout теперь bin/<Configuration>/net10.0 и obj/<Configuration>/net10.0/restore. Clean выбирает ту же конфигурацию, проверяет каждый новый уровень пути и не затрагивает другую конфигурацию. Старые bin/net10.0 и obj/net10.0 не удаляются автоматически. Shared output проектов одной конфигурации/TFM в одной папке пока остаётся ограничением. Для абсолютных и внешних output paths API формата нет; относительные базовые каталоги описаны ниже.
 
 Это намеренное изменение значения по умолчанию: раньше Debug=false был неявной настройкой компилятора, теперь проект без Configuration использует Debug по аналогии с обычным циклом разработки .NET. Формат v1 расширен необязательными полями; старые документы читаются, но прежний layout не сохраняется. PackageRestoreService и cache-based runtime не меняются; пакетные DLL не копируются в bin.
+
+## Расширение модели проекта (2026-12-21)
+
+Добавлены Name, References, Files и BaseOutputPath/BaseIntermediateOutputPath. Name — метаданные для редактора, не имя сборки. Files — список принадлежности без compilation/glob/copy semantics: main всегда входит, reachable units определяются uses. Ссылки DLL проходят через opt-in CompilerOptions.ProjectReferences в существующий GetReferences/reference provider, без изменения исходников или старого ProjectInfo. Сохраняются проверки конфликтов/collectible references и обычное explicit-DLL copy-local. Транзитивные DLL не сканируются автоматически; нужные файлы объявляются явно. PackageReference по-прежнему cache-based.
+
+Произвольные внешние output paths сознательно не разрешены. Базы относительны проекту, не пересекаются и не содержат входные файлы. Configuration/TFM добавляются pipeline, не вычисляются MSBuild expressions. Для нестандартных конечных деревьев требуется ownership marker: первый build может принять только отсутствующий/пустой каталог, clean требует правильную принадлежность. Проверяются все предки на symlink/junction и оба дерева до удаления. Default bin/obj сохраняют прежнюю совместимость; параллельная сборка и per-project output isolation по-прежнему не обещаются.
+
+Существующий PackageRuntimeManifestWriter получает только явно объявленные DLL и добавляет локальные reference entries в .deps.json: одного copy-local недостаточно для .NET host при наличии манифеста. Прежний overload сохранён. Существующий PackagePublisher отличает эти entries от NuGet packages и сохраняет объявленные DLL из output, включая ссылки без статического использования в программе. Это совместимость сервисов, а не новая команда publish и не копирование NuGet DLL при build/run.
+
+Это расширяет модель для будущего IDE, но не реализует саму IDE, ProjectReference или собственный assembly resolver.
 
 ## Что отложено, а не выброшено
 
@@ -56,8 +66,8 @@ Layout теперь bin/<Configuration>/net10.0 и obj/<Configuration>/net10.0/r
 | `restore`, `run`, `clean` | Реализованы через общие стадии; дальнейшие настройки команд добавляются без дублирования сервисов |
 | Библиотеки (`Library`) | Пока только `Exe`; позже добавить отдельный проверенный сценарий сборки и использования библиотеки |
 | Debug/Release | Реализованы через Configuration/CLI override, CompilerOptions.Debug и раздельные каталоги |
-| Имя проекта/результата, список файлов, output settings | AssemblyName управляет именем сборки; произвольные output paths и список файлов для IDE отложены. Список не должен отменять семантику uses |
-| Внешние DLL references | Не представлены в XML; существующие возможности Pascal-директив не означают готовую проектную модель ссылок |
+| Имя проекта/результата, список файлов, output settings | Name/AssemblyName, Files и относительные BaseOutputPath/BaseIntermediateOutputPath реализованы. Files не отменяет uses; внешние абсолютные output paths не разрешены |
+| Внешние DLL references | References реализованы через штатный reference provider, прямые DLL имеют обычное copy-local |
 | Другие TFM/RID и платформенные профили | Пока `net10.0 / Exe / Core`; нужен отдельный контракт совместимости с backend и тесты |
 | ProjectReference и solutions | Это связи между отдельно собираемыми проектами, а не обычные `uses`; требуют порядка сборки и передачи результатов |
 | Инкрементальная сборка | Пока полная компиляция; позже нужны корректные входы, fingerprint и правила актуальности результата |
