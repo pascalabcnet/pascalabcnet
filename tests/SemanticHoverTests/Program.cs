@@ -719,6 +719,74 @@ end.";
             Hover(genericPropertyModel, genericProperties, "arr[0]", false, delta: 3);
             Hover(genericPropertyModel, genericProperties, "h.Secret", false, delta: 2, hidden: true);
 
+            var clrIndexers = @"begin
+  var raw := new System.Collections.ArrayList;
+  raw.Add(1);
+  var a := raw[0];
+  raw[0] := 2;
+  var builder := new System.Text.StringBuilder('abc');
+  var ch := builder[0];
+  builder[0] := 'x';
+  var list := new List<integer>;
+  list.Add(1);
+  var n := list[0];
+  list[0] := 2;
+  var dict := new Dictionary<string, integer>;
+  dict['key'] := 3;
+  var d := dict['key'];
+end.";
+            var clrIndexerModel = controller.CompileOpenDocument(file, clrIndexers, false);
+            foreach (string marker in new[] { "raw[0];", "raw[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property ArrayList.Item[integer]: Object;", 3);
+            foreach (string marker in new[] { "builder[0];", "builder[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property StringBuilder.Chars[integer]: char;", 7);
+            foreach (string marker in new[] { "list[0];", "list[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property List<integer>.Item[integer]: integer;", 4);
+            foreach (string marker in new[] { "dict['key'];", "dict['key'] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property Dictionary<string, integer>.Item[string]: integer;", 4);
+            Hover(clrIndexerModel, clrIndexers, "raw[0];", true, "var raw: ArrayList");
+            Hover(clrIndexerModel, clrIndexers, "list[0];", true, "var list: List<integer>");
+
+            var events = @"type Publisher<T> = class
+  event Changed: Action<T>;
+end;
+type LocalPublisher = class
+  class event Updated: procedure;
+  class procedure Notify;
+  begin
+    Updated();
+  end;
+end;
+procedure OnNumber(n: integer); begin end;
+procedure OnUpdate; begin end;
+procedure OnExit(sender: Object; e: System.EventArgs); begin end;
+procedure OnCancel(sender: Object; e: System.ConsoleCancelEventArgs); begin end;
+begin
+  var p := new Publisher<integer>;
+  p.Changed += OnNumber;
+  p.Changed -= OnNumber;
+  LocalPublisher.Updated += OnUpdate;
+  LocalPublisher.Updated -= OnUpdate;
+  var domain := System.AppDomain.CurrentDomain;
+  domain.ProcessExit += OnExit;
+  domain.ProcessExit -= OnExit;
+  System.Console.CancelKeyPress += OnCancel;
+  System.Console.CancelKeyPress -= OnCancel;
+end.";
+            var eventModel = controller.CompileOpenDocument(file, events, false);
+            Hover(eventModel, events, "event Changed:", true, "event Publisher<T>.Changed:", 6);
+            Hover(eventModel, events, "event Updated:", true, "static event LocalPublisher.Updated:", 6);
+            Hover(eventModel, events, "Updated();", true, "static event LocalPublisher.Updated:");
+            foreach (string marker in new[] { "Changed += OnNumber", "Changed -= OnNumber" })
+                Hover(eventModel, events, marker, true, "event Publisher<integer>.Changed: integer -> ()");
+            foreach (string marker in new[] { "Updated += OnUpdate", "Updated -= OnUpdate" })
+                Hover(eventModel, events, marker, true, "static event LocalPublisher.Updated:");
+            foreach (string marker in new[] { "ProcessExit += OnExit", "ProcessExit -= OnExit" })
+                Hover(eventModel, events, marker, true, "event AppDomain.ProcessExit: EventHandler;");
+            foreach (string marker in new[] { "CancelKeyPress += OnCancel", "CancelKeyPress -= OnCancel" })
+                Hover(eventModel, events, marker, true, "Console.CancelKeyPress: ConsoleCancelEventHandler;");
+            Hover(eventModel, events, "CancelKeyPress += OnCancel", true, "static event ");
+
             var propertyUnit = Path.Combine(dir, "PropertyHoverUnit.pas");
             File.WriteAllText(propertyUnit, "unit PropertyHoverUnit; interface type Container<T> = class data: T; property Value: T read data write data; end; implementation end.");
             var importedProperties = "uses PropertyHoverUnit; begin var box := new Container<integer>; var x := box.Value; box.Value := 1; end.";

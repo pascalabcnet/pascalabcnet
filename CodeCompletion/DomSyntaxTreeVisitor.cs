@@ -938,24 +938,15 @@ namespace CodeCompletion
             }
         }
 
-        internal string FormatSemanticCompiledProperty(System.Reflection.MethodInfo getter, string name)
+        internal string FormatSemanticCompiledProperty(PropertyInfo property)
         {
-            if (getter == null || !getter.IsSpecialName || getter.DeclaringType == null ||
-                getter.GetParameters().Length != 0 || getter.DeclaringType.ContainsGenericParameters)
-                return null;
-
+            var owner = property?.DeclaringType;
+            if (owner == null || owner.ContainsGenericParameters) return null;
             try
             {
                 const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
                     BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
-                var owner = getter.DeclaringType;
-                var property = owner.GetProperties(flags).FirstOrDefault(p =>
-                    string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) && p.GetGetMethod(true) == getter);
-                if (property == null) return null;
                 if (!(GetIntellisenseTypeByType(owner) is CompiledScope ownerScope)) return null;
-
-                // The formatter binds the property's generic parameters to the
-                // constructed owner. Match the metadata token of the selected getter.
                 if (owner.IsGenericType)
                     property = owner.GetGenericTypeDefinition().GetProperties(flags).FirstOrDefault(p =>
                         p.MetadataToken == property.MetadataToken);
@@ -964,9 +955,70 @@ namespace CodeCompletion
                 scope.AddDocumentation(AssemblyDocCache.GetDocumentation(property));
                 return scope.si.description?.Replace("!#", "");
             }
-            catch (Exception)
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCompiledEvent(EventInfo ev)
+        {
+            var owner = ev?.DeclaringType;
+            if (owner == null || owner.ContainsGenericParameters) return null;
+            try
             {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+                if (!(GetIntellisenseTypeByType(owner) is CompiledScope ownerScope)) return null;
+                if (owner.IsGenericType)
+                    ev = owner.GetGenericTypeDefinition().GetEvents(flags).FirstOrDefault(e => e.MetadataToken == ev.MetadataToken);
+                if (ev == null) return null;
+                var display = new CompiledEventScope(new SymInfo(ev.Name, SymbolKind.Event, ""), ev, ownerScope);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(ev));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCommonEvent(PascalABCCompiler.SemanticTree.IEventNode ev, int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                if (ev is PascalABCCompiler.SemanticTree.ICommonEventNode member)
+                {
+                    var ownerType = member.common_comprehensive_type as type_node;
+                    var owner = SemanticDisplayOwner(ownerType, scope);
+                    var type = ResolveSemanticHoverType(member.DelegateType as type_node, scope);
+                    if (owner == null || type == null) return null;
+                    var declaration = ResolveSemanticHoverType(ownerType, scope)?.FindNameOnlyInType(member.Name) as ElementScope;
+                    if (declaration?.IsDocumentationHidden == true) return null;
+                    var display = new ElementScope(new SymInfo(member.Name, SymbolKind.Event, ""), type, owner)
+                    {
+                        is_static = member.IsStatic,
+                        documentation = declaration?.documentation
+                    };
+                    display.MakeDescription();
+                    return display.Description;
+                }
+                if (ev is PascalABCCompiler.SemanticTree.ICommonNamespaceEventNode global)
+                {
+                    string unitName = global.AddFunction?.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unit = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    var declaration = unit?.FindNameOnlyInType(global.Name) as ElementScope;
+                    if (declaration == null && scope.FindName(global.Name) is ElementScope unqualified &&
+                        string.Equals(unqualified.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase))
+                        declaration = unqualified;
+                    if (declaration?.si.kind == SymbolKind.Event && !declaration.IsDocumentationHidden)
+                        return declaration.Description;
+                }
                 return null;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
             }
         }
 

@@ -301,6 +301,11 @@ namespace CodeCompletion
             void RecordNamespaceVariable(ICommonNamespaceVariableNode variable, ILocation reference = null)
             {
                 if (variable == null) return;
+                if (variable.name.EndsWith("$") && Local(reference))
+                {
+                    foreach (var ev in variable.comprehensive_namespace.events)
+                        if (ReferenceEquals(ev.Field, variable) && RecordEventAt(ev, reference)) return;
+                }
                 if (Local(variable.Location))
                     RecordValue(variable.name, variable.Location, reference, (line, column) =>
                         dom.FormatSemanticNamespaceVariable(variable, line, column, true));
@@ -311,6 +316,11 @@ namespace CodeCompletion
             void RecordField(ICommonClassFieldNode field, ILocation reference = null)
             {
                 if (field == null || field.common_comprehensive_type == null) return;
+                if (field.name.EndsWith("$") && Local(reference))
+                {
+                    foreach (var ev in GetCommonEvents(field.common_comprehensive_type))
+                        if (ReferenceEquals(ev.Field, field) && RecordEventAt(ev, reference)) return;
+                }
                 if (field.common_comprehensive_type.is_generic_type_instance)
                 {
                     if (TryNameToken(reference, field.name, out var token))
@@ -350,29 +360,122 @@ namespace CodeCompletion
                 return properties;
             }
 
+            bool TryMemberToken(ILocation loc, (int, int) range, string name,
+                out (int Start, string Name, bool Member) token)
+            {
+                if ((propertyAccesses.TryGetValue(range, out token) || implicitCalls.TryGetValue(range, out token)) &&
+                    string.Equals(token.Name, name, StringComparison.OrdinalIgnoreCase)) return true;
+                return TryNameToken(loc, name, out token);
+            }
+
+            bool TryPropertyToken(IFunctionCallNode call, ILocation loc, (int, int) range, string name,
+                bool isDefault, out (int Start, string Name, bool Member) token)
+            {
+                bool defaultAccess = defaultIndexers.TryGetValue(range, out var index) && isDefault && index.Bracket >= 0;
+                IExpressionNode receiver = call is ICommonMethodCallNode commonCall ? commonCall.obj :
+                    call is ICompiledMethodCallNode compiledCall ? compiledCall.obj : null;
+                if (defaultAccess && receiver != null && !(receiver is IThisNode) && Local(receiver.Location) &&
+                    Offset(receiver.Location.end_line_num, receiver.Location.end_column_num) == index.ReceiverEnd)
+                {
+                    token = (index.Bracket, "[", false);
+                    return true;
+                }
+                if (TryMemberToken(loc, range, name, out token)) return true;
+                if (!defaultAccess) return false;
+                token = (index.Bracket, "[", false);
+                return true;
+            }
+
+            const System.Reflection.BindingFlags MemberFlags = System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
+
+            bool RecordCompiledAccessor(IFunctionCallNode call, ICompiledMethodNode method, ILocation loc, (int, int) range)
+            {
+                var accessor = method.method_info;
+                var owner = accessor?.DeclaringType;
+                if (owner == null || !accessor.IsSpecialName) return false;
+                if (accessor.Name.StartsWith("get_") || accessor.Name.StartsWith("set_"))
+                {
+                    foreach (var property in owner.GetProperties(MemberFlags))
+                    {
+                        if (property.GetGetMethod(true) != accessor && property.GetSetMethod(true) != accessor) continue;
+                        bool isDefault = owner.GetCustomAttributes(typeof(System.Reflection.DefaultMemberAttribute), true)
+                            .OfType<System.Reflection.DefaultMemberAttribute>().Any(a => a.MemberName == property.Name);
+                        if (!TryPropertyToken(call, loc, range, property.Name, isDefault, out var token)) continue;
+                        Save(token, dom.FormatSemanticCompiledProperty(property));
+                        return true;
+                    }
+                }
+                else if (accessor.Name.StartsWith("add_") || accessor.Name.StartsWith("remove_") || accessor.Name.StartsWith("raise_"))
+                {
+                    foreach (var ev in owner.GetEvents(MemberFlags))
+                    {
+                        if (ev.GetAddMethod(true) != accessor && ev.GetRemoveMethod(true) != accessor &&
+                            ev.GetRaiseMethod(true) != accessor) continue;
+                        if (!TryMemberToken(loc, range, ev.Name, out var token)) continue;
+                        Save(token, dom.FormatSemanticCompiledEvent(ev));
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool RecordEvent(IEventNode ev, ILocation loc, (int, int) range)
+            {
+                if (ev is ICompiledEventNode compiled)
+                {
+                    if (!TryMemberToken(loc, range, compiled.CompiledEvent.Name, out var token)) return false;
+                    Save(token, dom.FormatSemanticCompiledEvent(compiled.CompiledEvent));
+                    return true;
+                }
+                string name = ev is ICommonEventNode member ? member.Name :
+                    (ev as ICommonNamespaceEventNode)?.Name;
+                if (name == null || !TryMemberToken(loc, range, name, out var eventToken)) return false;
+                Save(eventToken, dom.FormatSemanticCommonEvent(ev, loc.begin_line_num, loc.begin_column_num));
+                return true;
+            }
+
+            bool RecordEventAt(IEventNode ev, ILocation loc)
+            {
+                return Local(loc) && RecordEvent(ev, loc,
+                    (Offset(loc.begin_line_num, loc.begin_column_num), Offset(loc.end_line_num, loc.end_column_num)));
+            }
+
+            IEnumerable<ICommonEventNode> GetCommonEvents(ICommonTypeNode owner) =>
+                owner is generic_instance_type_node instance
+                    ? instance.used_members.Values.OfType<ICommonEventNode>() : owner.events.AsEnumerable();
+
+            bool RecordCommonEventAccessor(IFunctionCallNode call, ILocation loc, (int, int) range)
+            {
+                // Event subscription is lowered to an add/remove call covering the source assignment.
+                if (!propertyAccesses.ContainsKey(range)) return false;
+                if (call.function is ICommonMethodNode method && method.common_comprehensive_type is ICommonTypeNode owner)
+                {
+                    foreach (var ev in GetCommonEvents(owner))
+                        if ((ReferenceEquals(ev.AddMethod, method) || ReferenceEquals(ev.RemoveMethod, method) ||
+                            ReferenceEquals(ev.RaiseMethod, method)) && RecordEvent(ev, loc, range))
+                            return true;
+                }
+                else if (call.function is ICommonNamespaceFunctionNode function)
+                {
+                    foreach (var ev in function.comprehensive_namespace.events)
+                        if ((ReferenceEquals(ev.AddFunction, function) || ReferenceEquals(ev.RemoveFunction, function) ||
+                            ReferenceEquals(ev.RaiseFunction, function)) && RecordEvent(ev, loc, range))
+                            return true;
+                }
+                return false;
+            }
+
             bool RecordCommonProperty(IFunctionCallNode call, ICommonMethodNode accessor, ILocation loc, (int, int) range)
             {
                 var owner = accessor.common_comprehensive_type;
                 if (owner == null) return false;
-                bool named = propertyAccesses.TryGetValue(range, out var sourceToken) || implicitCalls.TryGetValue(range, out sourceToken);
                 foreach (var property in GetCommonProperties(owner))
                 {
                     if (!ReferenceEquals(property.get_function, accessor) && !ReferenceEquals(property.set_function, accessor)) continue;
-                    var token = sourceToken;
-                    bool defaultAccess = defaultIndexers.TryGetValue(range, out var index) && index.Bracket >= 0 &&
-                        ReferenceEquals(owner.default_property, property);
-                    // When the receiver itself is indexed, its name may happen to
-                    // coincide with the default property's name. Keep the receiver's hover.
-                    if (defaultAccess && call is ICommonMethodCallNode method && method.obj is IExpressionNode receiver &&
-                        !(receiver is IThisNode) && Local(receiver.Location) &&
-                        Offset(receiver.Location.end_line_num, receiver.Location.end_column_num) == index.ReceiverEnd)
-                        token = (index.Bracket, "[", false);
-                    else if ((!named || !string.Equals(token.Name, property.name, StringComparison.OrdinalIgnoreCase)) &&
-                        !TryNameToken(loc, property.name, out token))
-                    {
-                        if (!defaultAccess) continue;
-                        token = (index.Bracket, "[", false);
-                    }
+                    if (!TryPropertyToken(call, loc, range, property.name, ReferenceEquals(owner.default_property, property), out var token))
+                        continue;
                     ElementScope declaration = null;
                     if (Local(property.Location))
                         declaration = dom.FindScopeByLocation(property.Location.begin_line_num, property.Location.begin_column_num) as ElementScope;
@@ -408,20 +511,23 @@ namespace CodeCompletion
                     return;
                 }
 
-                // The compiler lowers a property read to its selected getter.
-                if (implicitCalls.TryGetValue(range, out var propertyToken))
+                // Invoking a Pascal event accesses its generated backing field.
+                // That receiver has no source location, but the Invoke call does.
+                if (call.function.name == "Invoke")
                 {
-                    if (call.function is ICompiledMethodNode compiled)
-                    {
-                        var description = dom.FormatSemanticCompiledProperty(compiled.method_info, propertyToken.Name);
-                        if (description != null)
-                        {
-                            Save(propertyToken, description);
-                            return;
-                        }
-                    }
+                    IExpressionNode receiver = call is ICommonMethodCallNode commonInvoke ? commonInvoke.obj :
+                        call is ICompiledMethodCallNode compiledInvoke ? compiledInvoke.obj : null;
+                    if (receiver is IStaticCommonClassFieldReferenceNode staticEvent && staticEvent.static_field.name.EndsWith("$"))
+                        RecordField(staticEvent.static_field, loc);
+                    else if (receiver is ICommonClassFieldReferenceNode instanceEvent && instanceEvent.field.name.EndsWith("$"))
+                        RecordField(instanceEvent.field, loc);
+                    else if (receiver is INamespaceVariableReferenceNode globalEvent && globalEvent.variable.name.EndsWith("$"))
+                        RecordNamespaceVariable(globalEvent.variable, loc);
                 }
+
+                if (call.function is ICompiledMethodNode compiled && RecordCompiledAccessor(call, compiled, loc, range)) return;
                 if (call.function is ICommonMethodNode common && RecordCommonProperty(call, common, loc, range)) return;
+                if (RecordCommonEventAccessor(call, loc, range)) return;
 
                 if (call.function is function_node memberFunction &&
                     call.function is IClassMemberNode member &&
@@ -644,7 +750,10 @@ namespace CodeCompletion
                     case IBasicFunctionCallNodeAsConstant basicCall: Visit(basicCall.MethodCall); break;
                     case ICommonConstructorCallAsConstant constructorCall: Visit(constructorCall.ConstructorCall); break;
                     case ICompiledConstructorCallAsConstant compiledConstructorCall: Visit(compiledConstructorCall.MethodCall); break;
-                    case INonStaticEventReference eventReference: Visit(eventReference.obj); break;
+                    case IStaticEventReference eventReference:
+                        RecordEventAt(eventReference.Event, eventReference.Location);
+                        if (eventReference is INonStaticEventReference instanceEvent) Visit(instanceEvent.obj);
+                        break;
                     case ILambdaFunctionNode lambda: Visit(lambda.body); break;
                     case ILambdaFunctionCallNode lambdaCall:
                         Visit(lambdaCall.lambda);
@@ -676,6 +785,7 @@ namespace CodeCompletion
                     RecordNamespaceVariable(variable);
                     Visit(variable.inital_value);
                 }
+                foreach (var ev in ns.events) RecordEventAt(ev, ev.Location);
                 foreach (var f in ns.functions) Routine(f);
                 foreach (var type in ns.types)
                     if (Local(type.Location) && !type.is_generic_type_instance)
@@ -686,6 +796,7 @@ namespace CodeCompletion
                             Visit(field.inital_value);
                         }
                         foreach (var constant in type.constants) RecordConstant(constant);
+                        foreach (var ev in type.events) RecordEventAt(ev, ev.Location);
                         foreach (var method in type.methods) Routine(method);
                     }
             }

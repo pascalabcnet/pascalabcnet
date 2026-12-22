@@ -8180,10 +8180,10 @@ namespace CodeCompletion
             if (si.name == null)
                 AssemblyDocCache.AddDescribeToComplete(this.si, ei);
             this.si.name = ei.Name;
-            this.si.description = this.ToString();
             this.topScope = declaringType;
             MethodInfo acc_mi = ei.GetAddMethod(true);
             is_static = acc_mi.IsStatic;
+            this.si.description = this.ToString();
             if (acc_mi.IsPrivate)
             {
                 this.acc_mod = access_modifer.private_modifer;
