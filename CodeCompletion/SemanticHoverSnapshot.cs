@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SemanticHoverTests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("HeadlessSmokeTest")]
 
 namespace CodeCompletion
 {

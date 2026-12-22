@@ -127,6 +127,36 @@ namespace CodeCompletion
             @"(?=\s*(?<suffix>[),;]|end[ \t]*[.;]|\z))",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         
+        private static readonly Regex PascalParentheses = new Regex(
+            @"//[^\r\n]*|\{[^}]*\}|\(\*[\s\S]*?\*\)|'(?:''|[^'\r\n])*'|[()]",
+            RegexOptions.CultureInvariant);
+
+        // Recover an unfinished member call as part of normal document analysis.
+        // The parser already knows how to complete the remaining Pascal blocks.
+        private static IEnumerable<(int NameEnd, int Opening)> UnfinishedMemberCalls(string text)
+        {
+            var openings = new Stack<int>();
+            foreach (Match token in PascalParentheses.Matches(text))
+            {
+                if (token.Value == "(")
+                    openings.Push(token.Index);
+                else if (token.Value == ")" && openings.Count > 0)
+                    openings.Pop();
+            }
+
+            foreach (int opening in openings)
+            {
+                int end = opening;
+                while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
+                int start = end;
+                while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
+                int dot = start - 1;
+                while (dot >= 0 && char.IsWhiteSpace(text[dot])) dot--;
+                if (start < end && dot >= 0 && text[dot] == '.')
+                    yield return (end, opening);
+            }
+        }
+
         private static readonly object compilationLock = new object();
         private static bool standardEnvironmentReady;
 
@@ -328,6 +358,33 @@ namespace CodeCompletion
                     if (tmp != null)
                     {
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, ParseMode.Special, false);
+                    }
+
+                    if ((cu == null || ErrorsList.Count != 0) && !standardEnvironmentOnly)
+                    {
+                        foreach (var call in UnfinishedMemberCalls(Text))
+                        {
+                            ErrorsList.Clear();
+                            Warnings.Clear();
+                            // An empty unfinished argument list can be replaced without
+                            // shifting the coordinates of the rest of the document.
+                            string recoveredText = Text.Remove(call.Opening, 1).Insert(call.Opening, ";");
+                            var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, recoveredText,
+                                ErrorsList, Warnings, ParseMode.Normal, false);
+                            if (recovered != null && ErrorsList.Count == 0)
+                            {
+                                cu = recovered;
+                                break;
+                            }
+
+                            // For a program with unfinished arguments, the existing
+                            // prefix parser can still recover everything up to the call.
+                            var prefix = currentLanguage.Parser.GetCompilationUnit(FileName, Text.Substring(0, call.NameEnd),
+                                ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                            if (!(prefix is program_module) || ErrorsList.Count != 0) continue;
+                            cu = prefix;
+                            break;
+                        }
                     }
 
                     ErrorsList.Clear();

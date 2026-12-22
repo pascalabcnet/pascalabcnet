@@ -160,23 +160,20 @@ namespace CodeCompletion
 
             string description = domConverter == null ? null : domConverter.GetDescription(
                 expression, fileName, expressionWithoutBrackets, line, column, keyword, useHeader);
-            if (!string.IsNullOrEmpty(description) ||
+            if (!string.IsNullOrEmpty(description) || useHeader ||
                 !ReferenceEquals(language, LanguageProvider.Instance.MainLanguage) ||
                 !(expressionWithoutBracketsTree is PascalABCCompiler.SyntaxTree.dot_node))
                 return description;
 
-            int calleeEnd = offset;
-            while (calleeEnd < text.Length && (char.IsLetterOrDigit(text[calleeEnd]) || text[calleeEnd] == '_'))
-                calleeEnd++;
-            int next = calleeEnd;
-            while (next < text.Length && char.IsWhiteSpace(text[next]))
-                next++;
+            int next = offset;
+            while (next < text.Length && (char.IsLetterOrDigit(text[next]) || text[next] == '_')) next++;
+            while (next < text.Length && char.IsWhiteSpace(text[next])) next++;
             if (next == text.Length || text[next] != '(')
                 return description;
 
-            var recovered = CodeCompletionController.CompileCallPrefix(domConverter, fileName, text, calleeEnd);
-            return recovered == null ? description : recovered.GetDescription(
-                expressionWithoutBracketsTree, fileName, expressionWithoutBrackets, line, column, keyword, true);
+            // An unfinished call may still have a resolvable receiver in the existing model.
+            return domConverter?.GetDescription(expressionWithoutBracketsTree, fileName,
+                expressionWithoutBrackets, line, column, keyword, true);
         }
     }
 }

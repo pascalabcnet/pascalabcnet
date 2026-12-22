@@ -350,7 +350,17 @@ public sealed class PascalLanguageService : IPascalLanguageService
             var full = GetCompiledState(document.DocumentId);
             if (full is { IsStale: false })
                 symbols = FindMembers(full.DomConverter, position);
-            else if (!packageRestoreRequired.Contains(document.DocumentId))
+            else if (full != null && full.DomConverter.is_compiled &&
+                (full.AnalyzedText == text || IsLocalCompletionEdit(full.AnalyzedText, text, dotOffset, '.')))
+            {
+                // Refresh may fail because an open dependency is being edited.
+                // Its last successful model still describes this receiver.
+                symbols = FindMembers(full.DomConverter, TextCoordinates.GetPosition(full.AnalyzedText,
+                    full.AnalyzedText == text ? caretOffset : dotOffset));
+            }
+
+            if (symbols is not { Length: > 0 } && (full is null || full.IsStale) &&
+                !packageRestoreRequired.Contains(document.DocumentId))
             {
                 var analysis = text.Remove(dotOffset, 1).Insert(dotOffset, " ");
                 var recovered = _controller.CompileOpenDocument(document.FileName, analysis, publishModule: false);
@@ -372,7 +382,6 @@ public sealed class PascalLanguageService : IPascalLanguageService
             return null;
         if (state.IsDirty && !state.IsCompletionEdit)
         {
-            CancelPendingAnalysis(document.DocumentId);
             _states[document.DocumentId] = state = state with { IsCompletionEdit = true };
         }
         return state;
@@ -556,8 +565,10 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         return ExecuteSerializedAsync(() =>
         {
-            var state = GetCompiledState(documentId, requireSuccessful: false);
-            if (state is null)
+            // Hover reads the last completed analysis. Queued edits are handled by
+            // AnalyzeAfterDebounceAsync; a request must never flush that queue.
+            if (!_states.TryGetValue(documentId, out var state) ||
+                offset < 0 || offset >= state.Document.Text.Length)
                 return null;
 
             var position = TextCoordinates.GetPosition(state.Document.Text, offset);
@@ -1087,8 +1098,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 if (!Documents.TryGet(scheduledDocument.DocumentId, out var latestDocument) ||
                     latestDocument is null ||
                     latestDocument != scheduledDocument ||
-                    !_states.TryGetValue(scheduledDocument.DocumentId, out var state) ||
-                    !state.IsDirty)
+                    (_states.TryGetValue(scheduledDocument.DocumentId, out var state) && !state.IsDirty))
                 {
                     return true;
                 }

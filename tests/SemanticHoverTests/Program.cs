@@ -73,12 +73,14 @@ end.";
             var changed = text.Replace("'xx'", "1234");
             File.WriteAllText(file, changed);
             var first = controller.CompileOpenDocument(file, text, false);
+
             Hover(first, text, "Pick('xx'", true, "Pick(s: string)", 2);
             Hover(first, text, "Pick(12", true, "Pick(x: integer)");
             Hover(first, text, "M('xx'", true, "C.M(s: string)");
             Hover(first, text, "M(\n", true, "C.M(x: integer)");
             Hover(first, text, "Pick(\n", true, "Pick(s: string)");
             Hover(first, text, "Pick(12", false, null, 4);
+
             Hover(first, text, "M('omitted'", true, "C.M(s: string)");
             Hover(first, changed, "Pick(1234", false);
             var delayedIndex = first.HoverSnapshot.Index;
@@ -92,6 +94,23 @@ end.";
             var incomplete = controller.CompileOpenDocument(file, unfinished, false);
             Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
             Hover(second, changed, "Pick(1234", false);
+
+            var unfinishedMember = @"begin
+  var a := [12, 5, 8];
+  var b := a.Where(x -> x mod 2 = 0).GroupBy(
+  b.Println;
+  var tail := 7;
+end.";
+            // Hover must not recover a document by compiling it on demand.
+            Hover(null, unfinishedMember, "GroupBy(", false, delta: 2, hidden: true);
+            var unfinishedMemberModel = controller.CompileOpenDocument(file, unfinishedMember, false);
+            Hover(unfinishedMemberModel, unfinishedMember, "GroupBy(", false, "GroupBy", 2);
+            Hover(unfinishedMemberModel, unfinishedMember, "tail :=", false, "var tail: integer");
+
+            var completeMember = "begin var s := 'abc'; var x := s.Substring(1); end.";
+            var partialMember = completeMember.Replace("Substring(1);", "Substring(");
+            var completeMemberModel = controller.CompileOpenDocument(file, completeMember, false);
+            Hover(completeMemberModel, partialMember, "Substring(", false, "Substring", 2);
 
             var example = @"function Pick(x: integer): integer := 1;
 function Pick(s: string): string := 'ok';

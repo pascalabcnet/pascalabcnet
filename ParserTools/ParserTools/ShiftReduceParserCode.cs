@@ -304,14 +304,18 @@ namespace QUT.Gppg
                 initial.Add(StateStack[i]);
             var queue = new Queue<KeyValuePair<List<State>, List<int>>>();
             queue.Enqueue(new KeyValuePair<List<State>, List<int>>(initial, new List<int>()));
-            var visited = new HashSet<string>();
+            var visited = new HashSet<(string Stack, bool CanAccept)>();
             while (queue.Count > 0 && visited.Count < 128)
             {
                 var candidate = queue.Dequeue();
-                if (!visited.Add(string.Join(",", candidate.Key.ConvertAll(state => state.number))))
+                bool canAccept = candidate.Value.Count == 0 ||
+                    candidate.Value[candidate.Value.Count - 1] == CompletionFinalToken;
+                // The same grammar stack may be reached with different suffixes.
+                // Keep one state for a suffix that can end the compilation unit
+                // and another for one that still requires the final token.
+                if (!visited.Add((string.Join(",", candidate.Key.ConvertAll(state => state.number)), canAccept)))
                     continue;
-                if ((candidate.Value.Count == 0 || candidate.Value[candidate.Value.Count - 1] == CompletionFinalToken) &&
-                    SimulateCompletionToken(new List<State>(candidate.Key), endOfFileToken) == -1)
+                if (canAccept && SimulateCompletionToken(new List<State>(candidate.Key), endOfFileToken) == -1)
                     return candidate.Value.ToArray();
                 if (candidate.Value.Count == 16)
                     continue;
