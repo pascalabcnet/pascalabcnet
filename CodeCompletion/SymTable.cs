@@ -210,9 +210,8 @@ namespace CodeCompletion
         {
             get
             {
-                if (members != null)
-                    return members.ToArray();
-                return null;
+                lock (CodeCompletionController.ModelSyncRoot)
+                    return members?.ToArray();
             }
         }
 
@@ -4248,6 +4247,12 @@ namespace CodeCompletion
 
         public override TypeScope GetInstance(List<TypeScope> gen_args, bool exact = false)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+                return GetInstanceCore(gen_args, exact);
+        }
+
+        private TypeScope GetInstanceCore(List<TypeScope> gen_args, bool exact)
+        {
 
             if ((elementType is UnknownScope || elementType is TemplateParameterScope) && gen_args.Count > 0)
             {
@@ -4820,48 +4825,45 @@ namespace CodeCompletion
         }
     }
 
-    internal struct InstanceCreationContext : IEquatable<InstanceCreationContext>
+    // Cache identity must be independent of type compatibility and display text.
+    internal readonly struct InstanceCreationContext : IEquatable<InstanceCreationContext>
     {
-        public TypeScope originalType;
-        public List<TypeScope> genericArguments;
-        public bool exact;
+        private readonly TypeScope originalType;
+        private readonly TypeScope[] genericArguments;
+        private readonly bool exact;
+        private readonly int hashCode;
 
         public InstanceCreationContext(TypeScope originalType, List<TypeScope> genericArguments, bool exact)
         {
             this.originalType = originalType;
-            this.genericArguments = genericArguments;
+            this.genericArguments = genericArguments.ToArray();
             this.exact = exact;
+            unchecked
+            {
+                int hash = IdentityHash(originalType) * 397 ^ (exact ? 1 : 0);
+                foreach (var argument in this.genericArguments)
+                    hash = hash * 397 ^ IdentityHash(argument);
+                hashCode = hash;
+            }
         }
 
-        private static string GetDescription(TypeScope t)
+        private static int IdentityHash(TypeScope scope) =>
+            scope == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(scope);
+
+        public bool Equals(InstanceCreationContext other)
         {
-            if (t.Description != null)
-                return t.Description;
-
-            t.BuildDescription();
-            return t.Description;
+            if (!ReferenceEquals(originalType, other.originalType) || exact != other.exact ||
+                genericArguments?.Length != other.genericArguments?.Length)
+                return false;
+            if (genericArguments == null) return true;
+            for (int i = 0; i < genericArguments.Length; i++)
+                if (!ReferenceEquals(genericArguments[i], other.genericArguments[i]))
+                    return false;
+            return true;
         }
 
-        private struct ScopeComparer : IEqualityComparer<TypeScope>
-        {
-            public bool Equals(TypeScope t1, TypeScope t2) => t1.IsEqual(t2);
-
-            public int GetHashCode(TypeScope t) => GetDescription(t).GetHashCode();
-        }
-
-        public bool Equals(InstanceCreationContext otherInfo)
-        {
-
-            return this.originalType.IsEqual(otherInfo.originalType) &&
-                this.genericArguments.SequenceEqual(otherInfo.genericArguments, new ScopeComparer()) &&
-                this.exact == otherInfo.exact;
-        }
-
-        public override int GetHashCode()
-        {
-            return string.Join("", genericArguments.Select(arg => arg.si != null ? GetDescription(arg) : "")
-                .Concat(new string[] { GetDescription(originalType), exact.ToString() })).GetHashCode();
-        }
+        public override bool Equals(object obj) => obj is InstanceCreationContext other && Equals(other);
+        public override int GetHashCode() => hashCode;
     }
 
     //opisanie tipa (klassa, zapisi) ot nego est nasledniki. sdelal ih dlja udobstva.
@@ -4884,7 +4886,8 @@ namespace CodeCompletion
         public bool is_final;
         public bool aliased = false;
         internal bool lazy_instance = false;
-        internal static Dictionary<InstanceCreationContext, TypeScope> instance_cache = new Dictionary<InstanceCreationContext, TypeScope>();
+        internal static readonly Dictionary<InstanceCreationContext, TypeScope> instance_cache =
+            new Dictionary<InstanceCreationContext, TypeScope>();
 
         public TypeScope() { }
         public TypeScope(SymbolKind kind, SymScope topScope, SymScope baseScope)
@@ -5276,6 +5279,12 @@ namespace CodeCompletion
 
         public virtual TypeScope GetInstance(List<TypeScope> gen_args, bool exact = false)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+                return GetInstanceCore(gen_args, exact);
+        }
+
+        private TypeScope GetInstanceCore(List<TypeScope> gen_args, bool exact)
+        {
 
             InstanceCreationContext info = new InstanceCreationContext(this, gen_args, exact);
 
@@ -5469,16 +5478,15 @@ namespace CodeCompletion
             TypeScope typ = ts as TypeScope;
             if ((typ is TemplateParameterScope || typ is UnknownScope) && this is TemplateParameterScope)
                 return string.Compare(this.si.name, typ.si.name, true) == 0;
-            if (this.original_type != null && typ.original_type != null)
+            if (typ != null && this.original_type != null && typ.original_type != null)
             {
-                if (this.original_type.IsEqual(typ.original_type) && this.instances.Count == typ.instances.Count)
+                if (this.original_type.IsEqual(typ.original_type) && this.instances != null &&
+                    typ.instances != null && this.instances.Count == typ.instances.Count)
                 {
                     for (int i = 0; i < this.instances.Count; i++)
                     {
                         if (!this.instances[i].IsEqual(typ.instances[i]))
                             return false;
-                        if (typ.instances[i] is UnknownScope && this.instances[i] is TemplateParameterScope)
-                            typ.instances[i] = this.instances[i];
                     }
                     return true;
                 }
@@ -5491,6 +5499,11 @@ namespace CodeCompletion
 
         public virtual bool IsTypeStrictEqual(TypeScope ts)
         {
+            // A resolved formal parameter must replace an unresolved placeholder
+            // during type correction; ordinary compatibility still accepts both.
+            if ((this is TemplateParameterScope) != (ts is TemplateParameterScope) ||
+                (this is UnknownScope) != (ts is UnknownScope))
+                return false;
             var eq = this.IsEqual(ts);
             if (!eq)
                 return false;
@@ -6614,6 +6627,12 @@ namespace CodeCompletion
         }
 
         public override TypeScope GetInstance(List<TypeScope> gen_args, bool exact = false)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+                return GetInstanceCore(gen_args, exact);
+        }
+
+        private TypeScope GetInstanceCore(List<TypeScope> gen_args, bool exact)
         {
             if (!ctn.IsGenericType)
                 return this;

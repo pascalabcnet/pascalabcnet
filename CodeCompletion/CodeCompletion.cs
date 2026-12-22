@@ -78,7 +78,7 @@ namespace CodeCompletion
 
         public static PascalABCCompiler.Compiler comp;// = new PascalABCCompiler.Compiler();
         public static Dictionary<string, string> StandartDirectories = new Dictionary<string, string>();
-        public static Hashtable comp_modules = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        public static Hashtable comp_modules = Hashtable.Synchronized(new Hashtable(StringComparer.OrdinalIgnoreCase));
         // public static Hashtable parsers = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static Dictionary<string, InterfaceUnitScope> pabcNamespaces = new Dictionary<string, InterfaceUnitScope>();
          	
@@ -158,6 +158,9 @@ namespace CodeCompletion
         }
 
         private static readonly object compilationLock = new object();
+
+        // Shared by document analysis and consumers of the mutable DOM.
+        public static object ModelSyncRoot => compilationLock;
         private static bool standardEnvironmentReady;
 
         public static void InvalidateSemanticHover(string fileName = null)
@@ -482,12 +485,17 @@ namespace CodeCompletion
             if (currentLanguage == null)
                 return null;
 
-            var cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, new List<Error>(), new List<CompilerWarning>(), ParseMode.Normal, false);
-            
-            return cu;
+            lock (compilationLock)
+                return currentLanguage.Parser.GetCompilationUnit(FileName, Text, new List<Error>(), new List<CompilerWarning>(), ParseMode.Normal, false);
         }
 
         public DomConverter CompileAllIfNeed(string FileName, bool parse_only_interface=false)
+        {
+            lock (compilationLock)
+                return CompileAllIfNeedCore(FileName, parse_only_interface);
+        }
+
+        private DomConverter CompileAllIfNeedCore(string FileName, bool parse_only_interface)
         {
 #if PABCNET_MODERN
             if (!isDependencyController) { preparedReferencePaths = null; preparedSourceFiles = null; }

@@ -74,6 +74,37 @@ end.";
             File.WriteAllText(file, changed);
             var first = controller.CompileOpenDocument(file, text, false);
 
+            // Cache keys distinguish declarations, even when their inference names match.
+            var cacheOwner = new TypeScope(SymbolKind.Class, null, null) { si = new SymInfo("Owner", SymbolKind.Class, "") };
+            var otherOwner = new TypeScope(SymbolKind.Class, null, null) { si = new SymInfo("Other", SymbolKind.Class, "") };
+            var formal = new TemplateParameterScope("T", TypeTable.obj_type, cacheOwner);
+            var otherFormal = new TemplateParameterScope("T", TypeTable.obj_type, otherOwner);
+            cacheOwner.AddName("T", formal);
+            otherOwner.AddName("T", otherFormal);
+            var unknown = new UnknownScope(new SymInfo("T", SymbolKind.Type, ""));
+            var arguments = new List<TypeScope> { formal, TypeTable.string_type };
+            var key = new InstanceCreationContext(cacheOwner, arguments, true);
+            int hash = key.GetHashCode();
+            var cache = new Dictionary<InstanceCreationContext, string> { [key] = "cached" };
+            arguments.RemoveAt(1);
+            formal.si.description = "changed documentation";
+            var sameKey = new InstanceCreationContext(cacheOwner, new List<TypeScope> { formal, TypeTable.string_type }, true);
+            Check(key.Equals(sameKey) && key.GetHashCode() == hash &&
+                sameKey.GetHashCode() == hash && cache.TryGetValue(sameKey, out var cached) && cached == "cached",
+                "generic cache key survives argument list and description changes");
+            Check(!key.Equals(new InstanceCreationContext(cacheOwner, new List<TypeScope> { otherFormal, TypeTable.string_type }, true)),
+                "unrelated formal type parameters have distinct cache keys");
+            Check(!key.Equals(new InstanceCreationContext(cacheOwner, new List<TypeScope> { formal, TypeTable.string_type }, false)),
+                "exact and inferred instances have distinct cache keys");
+            var resolved = new TypeScope(SymbolKind.Class, null, null)
+                { original_type = cacheOwner, instances = new List<TypeScope> { formal } };
+            var unresolved = new TypeScope(SymbolKind.Class, null, null)
+                { original_type = cacheOwner, instances = new List<TypeScope> { unknown } };
+            Check(resolved.IsEqual(unresolved) && ReferenceEquals(unresolved.instances[0], unknown),
+                "type compatibility does not mutate generic arguments");
+            Check(!resolved.IsTypeStrictEqual(unresolved) && ReferenceEquals(unresolved.instances[0], unknown),
+                "strict type correction distinguishes an unresolved placeholder");
+
             Hover(first, text, "Pick('xx'", true, "Pick(s: string)", 2);
             Hover(first, text, "Pick(12", true, "Pick(x: integer)");
             Hover(first, text, "M('xx'", true, "C.M(s: string)");
@@ -81,6 +112,30 @@ end.";
             Hover(first, text, "Pick(\n", true, "Pick(s: string)");
             Hover(first, text, "Pick(12", false, null, 4);
 
+            using (var entered = new System.Threading.ManualResetEventSlim())
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                var analysis = new System.Threading.Thread(() =>
+                {
+                    lock (CodeCompletionController.ModelSyncRoot)
+                    {
+                        entered.Set();
+                        release.Wait(5000);
+                    }
+                }) { IsBackground = true };
+                analysis.Start();
+                try
+                {
+                    Check(entered.Wait(5000), "background analysis owns the DOM gate");
+                    Hover(first, text, "Pick(12", true, "Pick(x: integer)");
+                    Hover(first, changed, "Pick(1234", false, hidden: true);
+                }
+                finally
+                {
+                    release.Set();
+                    analysis.Join();
+                }
+            }
             Hover(first, text, "M('omitted'", true, "C.M(s: string)");
             Hover(first, changed, "Pick(1234", false);
             var delayedIndex = first.HoverSnapshot.Index;
@@ -89,6 +144,8 @@ end.";
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             Hover(first, text, "Pick(12", false);
             Check(delayedIndex != null && !late.Publish(delayedIndex) && late.Index == null, "late publication rejected");
+            first.Retire();
+            Hover(first, text, "Pick(12", false, hidden: true);
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
             var incomplete = controller.CompileOpenDocument(file, unfinished, false);

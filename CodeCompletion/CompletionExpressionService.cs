@@ -157,6 +157,13 @@ namespace CodeCompletion
             string expressionText,
             CompletionTriggerContext context)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+                return ParseCore(parser, fileName, expressionText, context);
+        }
+
+        private static CompletionExpressionParseResult ParseCore(
+            IParser parser, string fileName, string expressionText, CompletionTriggerContext context)
+        {
             var errors = new List<PascalABCCompiler.Errors.Error>();
             var warnings = new List<PascalABCCompiler.Errors.CompilerWarning>();
             var expression = parser.GetTypeAsExpression(

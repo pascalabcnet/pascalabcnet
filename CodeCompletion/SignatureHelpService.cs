@@ -88,6 +88,16 @@ namespace CodeCompletion
             int currentParameterForSelection,
             bool recoverFromPrefix)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+                return GetSignatureHelpCore(language, domConverter, fileName, textBeforeCaret, caretOffset, line, column,
+                    triggerCharacter, currentParameter, currentParameterForSelection, recoverFromPrefix);
+        }
+
+        private static SignatureHelpResult GetSignatureHelpCore(
+            ILanguage language, DomConverter domConverter, string fileName, string textBeforeCaret,
+            int caretOffset, int line, int column, char triggerCharacter, int currentParameter,
+            int currentParameterForSelection, bool recoverFromPrefix)
+        {
             if (language == null)
                 return null;
 

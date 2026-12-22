@@ -245,31 +245,31 @@ namespace VisualPascalABC
         private bool CompileWatchedFile(string fileName, string fileText, bool clearOldScope)
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
-            bool success = false;
-
-            CodeCompletion.DomConverter tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
-            long cur_mem = Environment.WorkingSet;
-            CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-            CodeCompletion.DomConverter dc = controller.Compile(fileName, fileText);
-            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
-            mem_delta += Environment.WorkingSet - cur_mem;
-
-            if (dc.is_compiled)
+            CodeCompletion.DomConverter dc;
+            lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
             {
-                if (clearOldScope && tmp != null)
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+                var tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
+                long cur_mem = Environment.WorkingSet;
+                var controller = new CodeCompletion.CodeCompletionController();
+                dc = controller.Compile(fileName, fileText);
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+                mem_delta += Environment.WorkingSet - cur_mem;
+
+                if (dc.is_compiled)
                 {
-                    tmp.visitor.entry_scope?.Clear();
-                    tmp.visitor.cur_scope?.Clear();
+                    if (clearOldScope && tmp != null && !ReferenceEquals(tmp, dc))
+                        tmp.Retire();
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
                 }
-                CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
-
-                success = true;
-                ParseInformationUpdated?.Invoke(dc.visitor.entry_scope, fileName);
+                else if (tmp == null)
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
             }
-            else if (tmp == null)
-                CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
 
-            return success;
+            // UI notification may use the DOM, so never invoke it while holding the gate.
+            if (dc.is_compiled)
+                ParseInformationUpdated?.Invoke(dc.visitor.entry_scope, fileName);
+            return dc.is_compiled;
         }
 
         /// <summary>

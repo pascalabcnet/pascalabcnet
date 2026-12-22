@@ -83,6 +83,24 @@ namespace CodeCompletion
                 }
             }
 
+            // The immutable index is safe even during analysis. The old DOM is
+            // mutable, so a mouse request skips it while a compiler owns the gate.
+            if (!System.Threading.Monitor.TryEnter(CodeCompletionController.ModelSyncRoot))
+                return null;
+            try
+            {
+                return domConverter?.IsRetired == true ? null :
+                    GetFallbackDescription(language, domConverter, fileName, text, offset, line, column);
+            }
+            finally
+            {
+                System.Threading.Monitor.Exit(CodeCompletionController.ModelSyncRoot);
+            }
+        }
+
+        private static string GetFallbackDescription(ILanguage language, DomConverter domConverter,
+            string fileName, string text, int offset, int line, int column)
+        {
             if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))
             {
                 var parameter = FindDeclaredTemplateParameter(domConverter, text, offset, line, column);

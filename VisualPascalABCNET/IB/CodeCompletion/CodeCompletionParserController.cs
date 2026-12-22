@@ -78,27 +78,30 @@ namespace VisualPascalABC
         {
             if (string.Compare(OldFileName, NewFileName, true) != 0)
             {
-                var modules = CodeCompletion.CodeCompletionController.comp_modules;
-                if (modules.ContainsKey(OldFileName))
+                lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
                 {
-                    modules[NewFileName] = modules[OldFileName];
-                    modules.Remove(OldFileName);
-                }
-                else
-                    modules.Remove(NewFileName); // Do not retain a stale model for the destination.
+                    var modules = CodeCompletion.CodeCompletionController.comp_modules;
+                    if (modules.ContainsKey(OldFileName))
+                    {
+                        modules[NewFileName] = modules[OldFileName];
+                        modules.Remove(OldFileName);
+                    }
+                    else
+                        modules.Remove(NewFileName); // Do not retain a stale model for the destination.
 
-                // A file opened while legacy analysis is suspended (.NET 10),
-                // or disabled by the user, may never have entered this queue.
-                // Save As must still succeed and leave the new name ready for analysis.
-                lock (parseQueueGate)
-                {
-                    if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
-                    filesToParse[NewFileName] = pending;
-                    filesToParse.TryRemove(OldFileName, out _);
-                    editDeadlines.Remove(NewFileName);
-                    if (pending && editDeadlines.TryGetValue(OldFileName, out long deadline))
-                        editDeadlines[NewFileName] = deadline;
-                    editDeadlines.Remove(OldFileName);
+                    // A file opened while legacy analysis is suspended (.NET 10),
+                    // or disabled by the user, may never have entered this queue.
+                    // Save As must still succeed and leave the new name ready for analysis.
+                    lock (parseQueueGate)
+                    {
+                        if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
+                        filesToParse[NewFileName] = pending;
+                        filesToParse.TryRemove(OldFileName, out _);
+                        editDeadlines.Remove(NewFileName);
+                        if (pending && editDeadlines.TryGetValue(OldFileName, out long deadline))
+                            editDeadlines[NewFileName] = deadline;
+                        editDeadlines.Remove(OldFileName);
+                    }
                 }
                 parseRequested.Set();
             }
@@ -118,13 +121,13 @@ namespace VisualPascalABC
         public void CloseFile(string FileName)
         {
             CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
-            if (CodeCompletion.CodeCompletionController.comp_modules[FileName] != null)
-                CodeCompletion.CodeCompletionController.comp_modules.Remove(FileName);
             lock (parseQueueGate)
             {
                 filesToParse.TryRemove(FileName, out _);
                 editDeadlines.Remove(FileName);
             }
+            lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
+                CodeCompletion.CodeCompletionController.comp_modules.Remove(FileName);
             parseRequested.Set();
         }
 
@@ -341,32 +344,31 @@ namespace VisualPascalABC
         private bool CompileWatchedFile(string fileName, string fileText, bool clearOldScope)
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
-            bool success = false;
-
-            CodeCompletion.DomConverter tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
-            long cur_mem = Environment.WorkingSet;
-            CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-            CodeCompletion.DomConverter dc = controller.CompileOpenDocument(fileName, fileText, publishModule: false);
-            // A parse already in flight may finish after the platform switch. Do not publish it.
-            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended || !filesToParse.ContainsKey(fileName)) return false;
-            mem_delta += Environment.WorkingSet - cur_mem;
-            
-            if (dc.is_compiled)
+            CodeCompletion.DomConverter dc;
+            lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
             {
-                if (clearOldScope && tmp != null)
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+                var tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
+                long cur_mem = Environment.WorkingSet;
+                var controller = new CodeCompletion.CodeCompletionController();
+                dc = controller.CompileOpenDocument(fileName, fileText, publishModule: false);
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended || !filesToParse.ContainsKey(fileName)) return false;
+                mem_delta += Environment.WorkingSet - cur_mem;
+
+                if (dc.is_compiled)
                 {
-                    tmp.visitor.entry_scope?.Clear();
-                    tmp.visitor.cur_scope?.Clear();
+                    if (clearOldScope && tmp != null && !ReferenceEquals(tmp, dc))
+                        tmp.Retire();
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
                 }
-                CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
-
-                success = true;
-                ParseInformationUpdated?.Invoke(dc.visitor.entry_scope, fileName);
+                else if (tmp == null)
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
             }
-            else if (tmp == null)
-                CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
 
-            return success;
+            // UI notification may use the DOM, so never invoke it while holding the gate.
+            if (dc.is_compiled)
+                ParseInformationUpdated?.Invoke(dc.visitor.entry_scope, fileName);
+            return dc.is_compiled;
         }
 
         /// <summary>
