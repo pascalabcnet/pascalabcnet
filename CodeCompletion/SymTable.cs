@@ -5491,10 +5491,8 @@ namespace CodeCompletion
             var eq = this.IsEqual(ts);
             if (!eq)
                 return false;
-            if (this.instances != null && ts.instances == null)
-                return false;
-            if (this.instances == null && ts.instances != null)
-                return false;
+            if (this.instances == null || ts.instances == null)
+                return this.instances == ts.instances;
             if (this.instances.Count != ts.instances.Count)
                 return false;
             for (int i = 0; i < this.instances.Count; i++)

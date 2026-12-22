@@ -181,6 +181,8 @@ end.";
             Check(nestedParameters == "property FormatterTypes<byte, string>.Pairs: sequence of KeyValuePair<byte, string>; abstract; readonly;", nestedParameters);
             var matrix = CompiledScope.get_type_instance(openType.GetMethod("Project").ReturnType, actualTypes);
             Check(formatter.GetSimpleDescription(matrix) == "array[,] of string", formatter.GetSimpleDescription(matrix));
+            var secondMatrix = new ArrayScope(TypeTable.string_type, new TypeScope[2]);
+            Check(matrix.IsTypeStrictEqual(secondMatrix), "equal array types without generic argument lists compare safely");
             var nestedCollection = TypeTable.get_compiled_type(typeof(Dictionary<(int, int), DateTime>.ValueCollection));
             Check(formatter.GetSimpleDescription(nestedCollection) == dictionary + ".ValueCollection",
                 formatter.GetSimpleDescription(nestedCollection));
@@ -557,6 +559,97 @@ end.";
             Hover(staticRoutineModel, staticRoutines, "Store(123", true, "static procedure LocalPicker.Store(x: integer);");
             Hover(staticRoutineModel, staticRoutines, "Store('local'", true, "static procedure LocalPicker.Store(s: string);");
 
+            var genericBody = @"function Other<U>(item: U): U := item;
+function PickOverload(x: integer): integer := 1;
+function PickOverload(s: string): integer := 2;
+function NeverCalled<V>(sample: V): V;
+begin
+  var stored := sample;
+  Result := stored;
+end;
+function CompareGeneric<W>(left, right: W): integer; where W: System.IComparable<W>;
+begin
+  Result := left.CompareTo(right);
+end;
+function GenericBody<T>(value: T): T;
+begin
+  var copy := value;
+  var items := Arr(copy);
+  var matrix: array[,] of T;
+  var list := new List<T>;
+  list.Add(copy);
+  var answer := Other(copy);
+  var numeric := PickOverload(123);
+  Result := answer;
+end;
+begin
+  var a := GenericBody(123);
+  var b := GenericBody('text');
+end.";
+            var genericBodyModel = controller.CompileOpenDocument(file, genericBody, false);
+            Hover(genericBodyModel, genericBody, "sample: V", true, "parameter sample: V");
+            Hover(genericBodyModel, genericBody, "stored := sample", true, "var stored: V");
+            Hover(genericBodyModel, genericBody, "left.CompareTo", true, "function IComparable<W>.CompareTo(other: W): integer;", 5);
+            Hover(genericBodyModel, genericBody, "matrix: array", true, "var matrix: array[,] of T");
+            Hover(genericBodyModel, genericBody, "value: T", true, "parameter value: T");
+            Hover(genericBodyModel, genericBody, "value: T", true, "T in GenericBody<T>", 7);
+            Hover(genericBodyModel, genericBody, "copy := value", true, "var copy: T");
+            Hover(genericBodyModel, genericBody, "copy := value", true, "parameter value: T", 8);
+            Hover(genericBodyModel, genericBody, "items := Arr", true, "var items: array of T");
+            Hover(genericBodyModel, genericBody, "Arr(copy", true, "Arr(params a: array of T): array of T;");
+            Hover(genericBodyModel, genericBody, "Arr(copy", true, "var copy: T", 4);
+            Hover(genericBodyModel, genericBody, "list := new", true, "var list: List<T>");
+            Hover(genericBodyModel, genericBody, "Add(copy", true, "procedure List<T>.Add(item: T);");
+            Hover(genericBodyModel, genericBody, "answer := Other", true, "var answer: T");
+            Hover(genericBodyModel, genericBody, "Other(copy", true, "Other(item: T): T;");
+            Hover(genericBodyModel, genericBody, "PickOverload(123", true, "PickOverload(x: integer): integer;");
+            Hover(genericBodyModel, genericBody, "GenericBody(123", true, "GenericBody(value: integer): integer;");
+            Hover(genericBodyModel, genericBody, "GenericBody('text'", true, "GenericBody(value: string): string;");
+
+            var genericClassBody = @"type GenericHolder<T> = class
+  data: T;
+  class shared: T;
+  property Value: T read data write data;
+  function Fetch: T;
+  begin
+    var localValue := data;
+    var readProperty := Value;
+    Result := localValue;
+  end;
+  function Combine<U>(item: U): (T,U);
+  begin
+    var pair := (data, item);
+    Result := pair;
+  end;
+  function ReadSelf: T := self.Fetch;
+  class function GetShared: T := shared;
+end;
+begin
+  var h1 := new GenericHolder<integer>;
+  var h2 := new GenericHolder<string>;
+  var a := h1.Fetch;
+  var b := h2.Fetch;
+  var c := h1.Combine('text');
+  var d := h2.Combine(12);
+end.";
+            var genericClassBodyModel = controller.CompileOpenDocument(file, genericClassBody, false);
+            Hover(genericClassBodyModel, genericClassBody, "data: T", true, "var GenericHolder<T>.data: T");
+            Hover(genericClassBodyModel, genericClassBody, "data: T", true, "T in GenericHolder<T>", 6);
+            Hover(genericClassBodyModel, genericClassBody, "shared: T", true, "static GenericHolder<T>.shared: T");
+            Hover(genericClassBodyModel, genericClassBody, "localValue := data", true, "var localValue: T");
+            Hover(genericClassBodyModel, genericClassBody, "localValue := data", true, "var GenericHolder<T>.data: T", 14);
+            Hover(genericClassBodyModel, genericClassBody, "readProperty := Value", true, "property GenericHolder<T>.Value: T;", 16);
+            Hover(genericClassBodyModel, genericClassBody, "item: U", true, "parameter item: U");
+            Hover(genericClassBodyModel, genericClassBody, "item: U", true, "U in Combine<U>", 6);
+            Hover(genericClassBodyModel, genericClassBody, "pair := (data", true, "var pair: (T, U)");
+            Hover(genericClassBodyModel, genericClassBody, "data, item", true, "parameter item: U", 6);
+            Hover(genericClassBodyModel, genericClassBody, "self.Fetch", true, "function GenericHolder<T>.Fetch: T;", 5);
+            Hover(genericClassBodyModel, genericClassBody, "T := shared", true, "static GenericHolder<T>.shared: T", 5);
+            Hover(genericClassBodyModel, genericClassBody, "h1.Fetch", true, "function GenericHolder<integer>.Fetch: integer;", 3);
+            Hover(genericClassBodyModel, genericClassBody, "h2.Fetch", true, "function GenericHolder<string>.Fetch: string;", 3);
+            Hover(genericClassBodyModel, genericClassBody, "Combine('text'", true, "Combine(item: string): (integer, string);");
+            Hover(genericClassBodyModel, genericClassBody, "Combine(12", true, "Combine(item: integer): (string, integer);");
+
             var aliases = @"type ByteAction = byte -> ();
 var action: ByteAction;
 begin
@@ -639,7 +732,7 @@ end;
 begin
 end.";
             var constrainedModel = controller.CompileOpenDocument(file, constrainedType, false);
-            Hover(constrainedModel, constrainedType, "value: T;", false, "T in MyList<T> where T: IComparable<T>", 7);
+            Hover(constrainedModel, constrainedType, "value: T;", true, "T in MyList<T> where T: IComparable<T>", 7);
 
             var hiddenSource = @"var
   ///--

@@ -230,10 +230,14 @@ namespace CodeCompletion
                     signature = null;
                 calls[token.Start] = (token.Start + token.Name.Length, signature);
             }
+            bool IsInstantiatedRoutine(IFunctionNode function) =>
+                function is function_node node && node.is_generic_function_instance ||
+                function is ICommonMethodNode method && method.common_comprehensive_type?.is_generic_type_instance == true;
+
             void RecordParameter(ICommonParameterNode parameter, ILocation location)
             {
                 if (parameter == null || string.IsNullOrEmpty(parameter.name) ||
-                    !Local(parameter.Location) || !Local(location)) return;
+                    IsInstantiatedRoutine(parameter.function) || !Local(parameter.Location) || !Local(location)) return;
                 int declarationStart = Offset(parameter.Location.begin_line_num, parameter.Location.begin_column_num);
                 if (!parameterDeclarations.TryGetValue(declarationStart, out var name)) return;
                 // Closure conversion inserts an alias named x for the physical
@@ -314,7 +318,6 @@ namespace CodeCompletion
                             reference.begin_line_num, reference.begin_column_num));
                     return;
                 }
-                if (field.common_comprehensive_type.is_generic_type_definition) return;
                 RecordValue(field.name, field.Location, reference, (line, column) =>
                     dom.FormatSemanticVariable(field.name, field.type as type_node, SymbolKind.Field, line, column));
             }
@@ -350,7 +353,7 @@ namespace CodeCompletion
             bool RecordCommonProperty(IFunctionCallNode call, ICommonMethodNode accessor, ILocation loc, (int, int) range)
             {
                 var owner = accessor.common_comprehensive_type;
-                if (owner == null || owner.is_generic_type_definition) return false;
+                if (owner == null) return false;
                 bool named = propertyAccesses.TryGetValue(range, out var sourceToken) || implicitCalls.TryGetValue(range, out sourceToken);
                 foreach (var property in GetCommonProperties(owner))
                 {
@@ -375,7 +378,7 @@ namespace CodeCompletion
                         declaration = dom.FindScopeByLocation(property.Location.begin_line_num, property.Location.begin_column_num) as ElementScope;
                     if (declaration?.si.kind != SymbolKind.Property ||
                         !string.Equals(declaration.Name, property.name, StringComparison.OrdinalIgnoreCase)) declaration = null;
-                    Save(token, !owner.is_generic_type_instance && declaration != null
+                    Save(token, !owner.is_generic_type_instance && !owner.is_generic_type_definition && declaration != null
                         ? declaration.Description
                         : dom.FormatSemanticCommonProperty(property, declaration, loc.begin_line_num, loc.begin_column_num));
                     return true;
@@ -433,8 +436,9 @@ namespace CodeCompletion
                     bool constructedOwner = owner.is_generic_type_instance || owner is compiled_type_node compiledOwner &&
                         compiledOwner.compiled_type.IsGenericType && !compiledOwner.compiled_type.ContainsGenericParameters;
                     string name = (memberFunction.original_function ?? memberFunction).name;
-                    if (constructedOwner && (tokens.TryGetValue(range, out var memberToken) ||
-                        implicitCalls.TryGetValue(range, out memberToken)) && memberToken.Member &&
+                    if ((constructedOwner || owner.is_generic_type_definition) &&
+                        (tokens.TryGetValue(range, out var memberToken) || implicitCalls.TryGetValue(range, out memberToken) ||
+                         TryNameToken(loc, name, out memberToken)) &&
                         string.Equals(name, memberToken.Name, StringComparison.OrdinalIgnoreCase))
                     {
                         Save(memberToken, dom.FormatSemanticFunction(memberFunction, name, false,
@@ -651,7 +655,9 @@ namespace CodeCompletion
 
             void Routine(ICommonFunctionNode f)
             {
-                if (f.is_generic_function || (f.Location != null && !Local(f.Location))) return;
+                // Visit the source definition once. Instantiated signatures can
+                // share its source coordinates but have different actual types.
+                if (IsInstantiatedRoutine(f) || (f.Location != null && !Local(f.Location))) return;
                 foreach (var parameter in f.parameters)
                     if (parameter is ICommonParameterNode commonParameter)
                         RecordParameter(commonParameter, commonParameter.Location);
@@ -672,7 +678,7 @@ namespace CodeCompletion
                 }
                 foreach (var f in ns.functions) Routine(f);
                 foreach (var type in ns.types)
-                    if (Local(type.Location) && !type.is_generic_type_definition)
+                    if (Local(type.Location) && !type.is_generic_type_instance)
                     {
                         foreach (var field in type.fields)
                         {
@@ -687,6 +693,7 @@ namespace CodeCompletion
             {
                 if (!(variable is ILocalVariableNode || variable is ILocalBlockVariableNode) ||
                     !(variable is ILocated located) || !Local(located.Location)) continue;
+                if (variable is ILocalVariableNode local && IsInstantiatedRoutine(local.function)) continue;
                 var loc = located.Location;
                 int start = Offset(loc.begin_line_num, loc.begin_column_num);
                 int end = Offset(loc.end_line_num, loc.end_column_num);
