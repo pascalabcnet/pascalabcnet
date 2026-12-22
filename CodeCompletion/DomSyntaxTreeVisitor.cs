@@ -558,7 +558,7 @@ namespace CodeCompletion
         private static string SemanticTypeDescription(TypeScope type)
         {
             if (type == null || type.IsDocumentationHidden) return null;
-            string description = type is TemplateParameterScope ? type.Description : type.GetDescription();
+            string description = type is TemplateParameterScope ? type.WithRefreshedDescription().Description : type.GetDescription();
             if (string.IsNullOrEmpty(description)) return null;
             return string.IsNullOrEmpty(type.documentation) ? description : description + "\n" + type.documentation;
         }
@@ -2511,9 +2511,11 @@ namespace CodeCompletion
                         }
                     }
                 }
+                // Register all formal names before constructing their descriptions.
+                foreach (ident parameter in _procedure_header.template_args.idents)
+                    ps.AddTemplateParameter(parameter.name);
                 foreach (ident s in _procedure_header.template_args.idents)
                 {
-                    ps.AddTemplateParameter(s.name);
                     List<TypeScope> where_ts_list = null;
                     where_types.TryGetValue(s.name, out where_ts_list);
                     TypeScope base_ts = TypeTable.obj_type;
@@ -2869,9 +2871,11 @@ namespace CodeCompletion
                         }
                     }
                 }
+                // Register all formal names before constructing their descriptions.
+                foreach (ident parameter in _function_header.template_args.idents)
+                    ps.AddTemplateParameter(parameter.name);
                 foreach (ident s in _function_header.template_args.idents)
                 {
-                    ps.AddTemplateParameter(s.name);
                     List<TypeScope> where_ts_list = null;
                     where_types.TryGetValue(s.name, out where_ts_list);
                     TypeScope base_ts = TypeTable.obj_type;
