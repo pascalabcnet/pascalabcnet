@@ -73,6 +73,8 @@ end.";
             var changed = text.Replace("'xx'", "1234");
             File.WriteAllText(file, changed);
             var first = controller.CompileOpenDocument(file, text, false);
+            Check(first.SemanticHoverDiagnosticStatus == "published" && first.HoverSnapshot.Index.Count > 0,
+                "successful analysis reports the published index");
 
             // Cache keys distinguish declarations, even when their inference names match.
             var cacheOwner = new TypeScope(SymbolKind.Class, null, null) { si = new SymInfo("Owner", SymbolKind.Class, "") };
@@ -144,11 +146,13 @@ end.";
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             Hover(first, text, "Pick(12", false);
             Check(delayedIndex != null && !late.Publish(delayedIndex) && late.Index == null, "late publication rejected");
+            Check(late.DiagnosticStatus == "snapshot-outdated", "outdated index reports why it was discarded");
             first.Retire();
             Hover(first, text, "Pick(12", false, hidden: true);
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
             var incomplete = controller.CompileOpenDocument(file, unfinished, false);
+            Check(incomplete.SemanticHoverDiagnosticStatus == "syntax-error", "incomplete source reports a syntax error");
             Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
             Hover(second, changed, "Pick(1234", false);
 
@@ -431,6 +435,8 @@ end.";
 
             var invalidCondition = statements.Replace("Pick(301) < 0", "UnknownCondition");
             var invalidConditionModel = controller.CompileOpenDocument(file, invalidCondition, false);
+            Check(invalidConditionModel.SemanticHoverDiagnosticStatus == "semantic-error",
+                "semantically invalid source reports a semantic error");
             Hover(invalidConditionModel, invalidCondition, "Pick(302", false);
 
             var ordinaryStatements = @"type Holder = class

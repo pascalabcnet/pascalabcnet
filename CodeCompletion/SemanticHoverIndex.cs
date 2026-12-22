@@ -13,6 +13,7 @@ namespace CodeCompletion
     internal sealed class SemanticHoverIndex
     {
         private readonly (int Start, int End, string Signature)[] entries;
+        internal int Count => entries.Length;
 
         private SemanticHoverIndex(Dictionary<int, (int End, string Signature)> calls)
         {

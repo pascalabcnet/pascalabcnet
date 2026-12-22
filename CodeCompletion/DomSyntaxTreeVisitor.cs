@@ -152,6 +152,14 @@ namespace CodeCompletion
             }
             catch (Exception e)
             {
+                var snapshot = converter.HoverSnapshot;
+                if (snapshot != null && snapshot.DiagnosticStatus != "index-build-exception")
+                {
+                    if (snapshot.Index != null)
+                        snapshot.ReportException("published-with-exception", e);
+                    else
+                        snapshot.ReportException("semantic-analysis-exception", e);
+                }
 #if DEBUG
                 File.AppendAllText("log.txt", e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine);
 #endif
@@ -1049,6 +1057,20 @@ namespace CodeCompletion
             {
                 System.Threading.Interlocked.Increment(ref SemanticCompilationCount);
                 semanticCompiler.Compile();
+                if (snapshot != null)
+                {
+                    if (!ConversionSucceeded)
+                    {
+                        if (LastConversionError != null)
+                            snapshot.ReportException("dom-error", LastConversionError);
+                        else
+                            snapshot.Report("dom-error");
+                    }
+                    else if (semanticCompiler.ErrorsList.Count != 0)
+                        snapshot.ReportErrors("semantic-error", semanticCompiler.ErrorsList);
+                    else if (semanticCompiler.SemanticTree == null)
+                        snapshot.Report("semantic-tree-missing");
+                }
                 foreach (var variable in semanticCompiler.CompiledVariables)
                     CorrectVariableType(variable);
                 if (snapshot != null && ConversionSucceeded && semanticCompiler.ErrorsList.Count == 0 &&
@@ -1058,9 +1080,17 @@ namespace CodeCompletion
                     foreach (var path in converter.AnalysisReferencePaths) snapshot.Track(path);
                     foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
 #endif
-                    snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
-                        snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
-                        semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticCompiler.CompiledTypeReferences));
+                    try
+                    {
+                        snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
+                            snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
+                            semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticCompiler.CompiledTypeReferences));
+                    }
+                    catch (Exception error)
+                    {
+                        snapshot.ReportException("index-build-exception", error);
+                        throw;
+                    }
                 }
             }
             finally

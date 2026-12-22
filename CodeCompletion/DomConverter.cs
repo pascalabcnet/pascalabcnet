@@ -41,6 +41,7 @@ namespace CodeCompletion
         public CodeCompletionController controller;
         internal bool PublishModule { get; set; } = true;
         internal SemanticHoverSnapshot HoverSnapshot;
+        internal string SemanticHoverDiagnosticStatus { get; set; }
         private volatile bool retired;
         internal bool IsRetired => retired;
 

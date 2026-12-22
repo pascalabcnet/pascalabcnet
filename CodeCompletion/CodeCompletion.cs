@@ -173,7 +173,7 @@ namespace CodeCompletion
             var snapshot = new SemanticHoverSnapshot(fileName, text);
             lock (compilationLock)
             {
-                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule, snapshot: snapshot);
+                var document = CompileWithHoverSnapshot(fileName, text, publishModule, snapshot);
                 if (!standardEnvironmentReady && LanguageProvider.SelectLanguageByExtensionSafe(fileName) == LanguageProvider.MainLanguage)
                 {
                     // A file can already contain unfinished code when it is first opened.
@@ -206,7 +206,28 @@ namespace CodeCompletion
         {
             var snapshot = new SemanticHoverSnapshot(FileName, Text);
             lock (compilationLock)
-                return CompileCore(FileName, Text, ParseMode.Normal, true, snapshot: snapshot);
+                return CompileWithHoverSnapshot(FileName, Text, true, snapshot);
+        }
+
+        private DomConverter CompileWithHoverSnapshot(string fileName, string text, bool publishModule,
+            SemanticHoverSnapshot snapshot)
+        {
+            var timer = SemanticHoverDiagnostics.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
+            try
+            {
+                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule, snapshot: snapshot);
+                document.SemanticHoverDiagnosticStatus = snapshot.DiagnosticStatus;
+                return document;
+            }
+            catch (Exception error)
+            {
+                snapshot.ReportException("analysis-exception", error);
+                throw;
+            }
+            finally
+            {
+                snapshot.Log(timer?.ElapsedMilliseconds ?? 0);
+            }
         }
 
         public DomConverter CompileForDotCompletion(string fileName, string text, int receiverEnd, bool tryWholeFile)
@@ -278,7 +299,13 @@ namespace CodeCompletion
                 cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, mode, false);
 
                 if (cu == null || ErrorsList.Count != 0 || currentLanguage != LanguageProvider.MainLanguage)
+                {
+                    if (currentLanguage != LanguageProvider.MainLanguage)
+                        snapshot?.Report("unsupported-language");
+                    else
+                        snapshot?.ReportErrors("syntax-error", ErrorsList);
                     snapshot = null;
+                }
                 if (cu == null && mode == ParseMode.Normal && currentLanguage == LanguageProvider.MainLanguage)
                 {
                     // Keep the member access inside the lambda so normal overload resolution
@@ -319,6 +346,7 @@ namespace CodeCompletion
             }
             catch (Exception e)
             {
+                snapshot?.ReportException("syntax-exception", e);
 #if DEBUG
                 File.AppendAllText("log.txt", e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine);
 #endif
@@ -341,12 +369,25 @@ namespace CodeCompletion
             {
 #if PABCNET_MODERN
                 if (!standardEnvironmentOnly && !PreparePackageReferences(cu, dconv))
+                {
+                    if (dconv.LastConversionError is Exception referenceError)
+                        snapshot?.ReportException("reference-error", referenceError);
+                    else
+                        snapshot?.Report("reference-error");
                     return dconv;
+                }
 #endif
                 PascalABCCompiler.NetHelper.NetHelper.reset();
                 
-                if (snapshot?.FileName != null && dconv.visitor.CanApplySemanticCorrection)
-                    dconv.HoverSnapshot = snapshot;
+                if (snapshot != null)
+                {
+                    if (snapshot.FileName == null)
+                        snapshot.Report("invalid-file-name");
+                    else if (!dconv.visitor.CanApplySemanticCorrection)
+                        snapshot.Report("semantic-analysis-disabled");
+                    else
+                        dconv.HoverSnapshot = snapshot;
+                }
                 dconv.ConvertToDom(cu, deferSemanticCorrection);
             }
             // Попытка поменять текст программы ниже сработает только для PascalABC.NET
