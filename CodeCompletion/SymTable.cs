@@ -2900,21 +2900,22 @@ namespace CodeCompletion
                 return InstantiateGroupBy(gen_args[0], selector.target.return_type);
 
             List<string> template_parameters = this.template_parameters;
+            bool ownerArguments = false;
             if ((this.template_parameters == null || this.template_parameters.Count == 0))
             {
-                bool has_instance = false;
                 if (this.topScope is TypeScope)
                 {
                     TypeScope ts = this.topScope as TypeScope;
                     if (ts.instances != null && ts.instances.Count > 0 && gen_args.Count > 0)
                     {
-                        has_instance = true;
-                        gen_args = ts.instances;
+                        ownerArguments = true;
+                        // Inference must not modify the constructed type's arguments.
+                        gen_args = new List<TypeScope>(ts.instances);
                         template_parameters = new List<string>(ts.TemplateArguments);
                     }
 
                 }
-                if (!has_instance)
+                if (!ownerArguments)
                     return this;
             }
 
@@ -2949,7 +2950,7 @@ namespace CodeCompletion
                     ElementScope inst_param = null;
                     if ((parameter.sc as TypeScope).IsGeneric)
                         inst_param = new ElementScope(new SymInfo(parameter.si.name, parameter.si.kind, parameter.si.description), (parameter.sc as TypeScope).GetInstance(gen_args), parameter.topScope);
-                    else if (parameter.param_kind == parametr_kind.params_parametr && (parameter.sc as TypeScope).IsArray && (parameter.sc as TypeScope).GetElementType().IsGenericParameter && i - 1 < gen_args.Count && gen_args[i - 1].IsArray)
+                    else if (!ownerArguments && parameter.param_kind == parametr_kind.params_parametr && (parameter.sc as TypeScope).IsArray && (parameter.sc as TypeScope).GetElementType().IsGenericParameter && i - 1 < gen_args.Count && gen_args[i - 1].IsArray)
                     {
                         gen_args[i - 1] = gen_args[i - 1].GetElementType();
                         inst_param = new ElementScope(new SymInfo(parameter.si.name, parameter.si.kind, parameter.si.description), (parameter.sc as TypeScope).GetInstance(gen_args), parameter.topScope);
@@ -2960,7 +2961,9 @@ namespace CodeCompletion
                         inst_param = new ElementScope(new SymInfo(parameter.si.name, parameter.si.kind, parameter.si.description), parameter.sc, parameter.topScope);
                     instance.parameters.Add(inst_param);
                 }
-                if (parameter.param_kind == parametr_kind.params_parametr && i < gen_args.Count)
+                if (ownerArguments)
+                    instance.parameters[instance.parameters.Count - 1].param_kind = parameter.param_kind;
+                if (!ownerArguments && parameter.param_kind == parametr_kind.params_parametr && i < gen_args.Count)
                     gen_args.RemoveRange(i, gen_args.Count - i);
             }
             instance.si = inferredParams ? new SymInfo(si) { name = Name } : si;

@@ -1652,7 +1652,7 @@ namespace PascalABCCompiler.Parsers
             if (sc is IProcScope) return "";
             if (sc is ITypeScope type)
             {
-                if (UseCompactPascalSignatures && type.GenericInstances?.Length > 0)
+                if (UseCompactPascalSignatures && (type.GenericInstances?.Length > 0 || type.TemplateArguments?.Length > 0))
                     return GetSimpleDescriptionWithoutNamespace(type) + ".";
                 return sc.Name + ((type.TemplateArguments != null && !sc.Name.EndsWith("<>") && sc.Name != "class") ? "<>" : "") + ".";
             }
@@ -1675,7 +1675,7 @@ namespace PascalABCCompiler.Parsers
             if (sc is IProcScope) return "";
             if (sc is ITypeScope type)
             {
-                if (UseCompactPascalSignatures && type.GenericInstances?.Length > 0)
+                if (UseCompactPascalSignatures && (type.GenericInstances?.Length > 0 || type.TemplateArguments?.Length > 0))
                     return GetSimpleDescriptionWithoutNamespace(type);
                 return sc.Name + ((type.TemplateArguments != null && !sc.Name.EndsWith("<>")) ? "<>" : "");
             }

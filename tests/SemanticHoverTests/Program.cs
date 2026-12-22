@@ -606,6 +606,33 @@ end.";
             Hover(genericBodyModel, genericBody, "GenericBody(123", true, "GenericBody(value: integer): integer;");
             Hover(genericBodyModel, genericBody, "GenericBody('text'", true, "GenericBody(value: string): string;");
 
+            var paramsClass = @"type Bag<T,U> = class
+  procedure Add(params a: array of T); begin end;
+  function Second: U := default(U);
+end;
+begin
+  var b := new Bag<integer,string>;
+  b.Add(1, 2, 3);
+  var second := b.Second;
+  b.Add(4, 5);
+end.";
+            var paramsClassModel = controller.CompileOpenDocument(file, paramsClass, false);
+            Hover(paramsClassModel, paramsClass, "Add(params", false, "procedure Bag<T,U>.Add(params a: array of T);");
+            Hover(paramsClassModel, paramsClass, "Second: U", false, "function Bag<T,U>.Second: U;");
+            Hover(paramsClassModel, paramsClass, "Add(1", true, "procedure Bag<integer, string>.Add(params a: array of integer);");
+            Hover(paramsClassModel, paramsClass, "Second;", true, "function Bag<integer, string>.Second: string;");
+            Hover(paramsClassModel, paramsClass, "Add(4", true, "procedure Bag<integer, string>.Add(params a: array of integer);");
+
+            // The local name shadows the type name in the user's unfinished example.
+            // Verify the ordinary hover path too, including a second member after params inference.
+            var paramsClassFallback = paramsClass.Replace("var b :=", "var bag :=").Replace("b.", "bag.");
+            var paramsClassFallbackModel = controller.CompileOpenDocument(file, paramsClassFallback, false);
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(params", false, "procedure Bag<T,U>.Add(params a: array of T);");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(1", false, "procedure Bag<integer, string>.Add(params a: array of integer);");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "bag :=", false, "var bag: Bag<integer, string>");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Second;", false, "function Bag<integer, string>.Second: string;");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(4", false, "procedure Bag<integer, string>.Add(params a: array of integer);");
+
             var genericClassBody = @"type GenericHolder<T> = class
   data: T;
   class shared: T;
