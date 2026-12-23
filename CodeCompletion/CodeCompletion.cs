@@ -329,11 +329,11 @@ namespace CodeCompletion
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText, ErrorsList, Warnings, ParseMode.Normal, false);
                         if (incompleteAtEof && (cu == null || ErrorsList.Count != 0))
                         {
-                            // Ordinary programs need end.; short programs (## and ###) do not.
-                            ErrorsList.Clear();
-                            Warnings.Clear();
-                            cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText + "\nend.",
-                                ErrorsList, Warnings, ParseMode.Normal, false);
+                            cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText,
+                                ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                            if (cu == null || ErrorsList.Count != 0)
+                                cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText + "\nend.",
+                                    ErrorsList, Warnings, ParseMode.Normal, false);
                         }
                     }
                 }
@@ -398,8 +398,7 @@ namespace CodeCompletion
                 Warnings.Clear();
                 try
                 {
-                    string tmp = ParsersHelper.GetModifiedProgramm(Text);
-                    if (tmp != null)
+                    if (!Text.TrimEnd().EndsWith("end."))
                     {
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, ParseMode.Special, false);
                     }
@@ -429,6 +428,14 @@ namespace CodeCompletion
                             cu = prefix;
                             break;
                         }
+                    }
+
+                    if (cu == null || ErrorsList.Count != 0)
+                    {
+                        var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, Text,
+                            ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                        if (recovered != null && ErrorsList.Count == 0)
+                            cu = recovered;
                     }
 
                     ErrorsList.Clear();
@@ -587,10 +594,17 @@ namespace CodeCompletion
 
                 if (comp_modules[FileName] == null)
                 {
-                    string tmp = ParsersHelper.GetModifiedProgramm(Text);
-                    if (tmp != null)
+                    if (!Text.TrimEnd().EndsWith("end."))
                     {
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, ParseMode.Special, true);
+                    }
+
+                    if (cu == null || ErrorsList.Count != 0)
+                    {
+                        var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, Text,
+                            ErrorsList, Warnings, ParseMode.CompletionPrefix, true);
+                        if (recovered != null && ErrorsList.Count == 0)
+                            cu = recovered;
                     }
 
                     ErrorsList.Clear();

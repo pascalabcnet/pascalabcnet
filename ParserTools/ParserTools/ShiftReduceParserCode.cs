@@ -215,6 +215,7 @@ namespace QUT.Gppg
 
             NextToken = 0;
             FsaState = states[0];
+            bool firstToken = true;
 
             StateStack.Push(FsaState);
             valueStack.Push(CurrentSemanticValue);
@@ -239,6 +240,13 @@ namespace QUT.Gppg
                         // nullable production will be correct.
                         LastSpan = scanner.yylloc;
                         NextToken = scanner.yylex();
+                        if (firstToken)
+                        {
+                            if (CompletionWithoutFinalTokenStarts != null &&
+                                Array.IndexOf(CompletionWithoutFinalTokenStarts, NextToken) >= 0)
+                                CompletionFinalToken = 0;
+                            firstToken = false;
+                        }
                         if (NextToken == endOfFileToken && CompletionClosingTokens != null)
                         {
                             CompletionSuffix = FindCompletionSuffix();
@@ -293,6 +301,7 @@ namespace QUT.Gppg
 
         public int[] CompletionClosingTokens { get; set; }
         public int CompletionFinalToken { get; set; }
+        public int[] CompletionWithoutFinalTokenStarts { get; set; }
         public int[] CompletionSuffix { get; private set; }
 
         // Search only the grammar state stack. Semantic actions run on the final
@@ -308,7 +317,7 @@ namespace QUT.Gppg
             while (queue.Count > 0 && visited.Count < 128)
             {
                 var candidate = queue.Dequeue();
-                bool canAccept = candidate.Value.Count == 0 ||
+                bool canAccept = CompletionFinalToken == 0 || candidate.Value.Count == 0 ||
                     candidate.Value[candidate.Value.Count - 1] == CompletionFinalToken;
                 // The same grammar stack may be reached with different suffixes.
                 // Keep one state for a suffix that can end the compilation unit

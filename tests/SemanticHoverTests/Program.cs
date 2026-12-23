@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Errors;
 using CodeCompletion;
 using Languages.Pascal;
 
@@ -155,6 +157,31 @@ end.";
             Check(incomplete.SemanticHoverDiagnosticStatus == "syntax-error", "incomplete source reports a syntax error");
             Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
             Hover(second, changed, "Pick(1234", false);
+
+            var parseErrors = new List<Error>();
+            var parseWarnings = new List<CompilerWarning>();
+            foreach (string prefix in new[] { "begin Print(123", "## Print(123", "### Print(123",
+                "begin begin Print(123", "## begin Print(123", "unit Incomplete; interface var v: integer; implementation" })
+            {
+                Check(language.Parser.GetCompilationUnit(file, prefix, parseErrors, parseWarnings,
+                    ParseMode.CompletionPrefix, false) != null && parseErrors.Count == 0,
+                    "grammar completes " + prefix);
+            }
+            Check(language.Parser.GetCompilationUnit(file, "## var x := ; Print(123", parseErrors, parseWarnings,
+                ParseMode.CompletionPrefix, false) == null && parseErrors.Count != 0,
+                "completion does not hide an earlier syntax error");
+            foreach (string prefix in new[] { "begin var count := 123; Print(count", "## var count := 123; Print(count" })
+            {
+                var recoveredModel = controller.CompileOpenDocument(file, prefix, false);
+                Check(recoveredModel.is_compiled && recoveredModel.HoverSnapshot == null,
+                    "recovered document uses the DOM: " + prefix);
+                Hover(recoveredModel, prefix, "count :=", false, "var count: integer");
+            }
+
+            string incompleteUnit = Path.Combine(dir, "Incomplete.pas");
+            File.WriteAllText(incompleteUnit, "unit Incomplete; interface var v: integer; implementation");
+            Check(controller.CompileAllIfNeed(incompleteUnit, true).is_compiled,
+                "unfinished dependency is recovered");
 
             var unfinishedMember = @"begin
   var a := [12, 5, 8];
