@@ -586,10 +586,11 @@ namespace VisualPascalABC
                 VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
 
             var result = getSymbols(dconv);
-            if (context.DotPressed && expr != null && documentText != null &&
+            if ((context.DotPressed || ctrlOrShiftSpaceAfterDot) && expr != null && documentText != null &&
                 (result.Symbols == null || result.Symbols.Length == 0))
             {
-                var recovered = controller.CompileForDotCompletion(FileName, documentText, receiverEnd, tryWholeFile: true);
+                int dotOffset = context.DotPressed ? receiverEnd : receiverEnd - 1;
+                var recovered = controller.CompileForDotCompletion(FileName, documentText, dotOffset, tryWholeFile: true);
                 if (recovered?.is_compiled == true)
                     result = getSymbols(recovered);
             }

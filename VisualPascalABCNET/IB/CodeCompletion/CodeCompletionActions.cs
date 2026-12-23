@@ -766,6 +766,9 @@ namespace VisualPascalABC
                 CodeCompletionProvider completionDataProvider = new CodeCompletionProvider();
 
                 completionDataProvider.preSelection = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindPattern(off, text, out var is_pattern);
+                int dotOffset = off - (is_pattern ? completionDataProvider.preSelection.Length : 0) - 1;
+                bool afterDot = dotOffset >= 0 && text[dotOffset] == '.' &&
+                    (dotOffset == 0 || text[dotOffset - 1] != '.');
 
                 codeCompletionWindow = PABCNETCodeCompletionWindow.ShowCompletionWindow(
                     VisualPABCSingleton.MainForm,					// The parent window for the completion window
@@ -774,7 +777,7 @@ namespace VisualPascalABC
                     completionDataProvider,		// Provider to get the list of possible completions
                     '_',							// Key pressed - will be passed to the provider
                     false,
-                    false,
+                    afterDot,
                     KeywordKind.None
                 );
                 CodeCompletionShiftSpaceActions.comp_windows[textArea] = codeCompletionWindow;

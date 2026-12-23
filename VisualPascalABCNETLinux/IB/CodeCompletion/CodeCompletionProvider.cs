@@ -623,10 +623,11 @@ namespace VisualPascalABC
                 CodeCompletion.SymScope dotScope = null;
                 if (dconv != null)
                     symInfos = dconv.GetName(expr, expressionText, line, col, keyword, ref dotScope);
-                if (context.dotPressed && expr != null && documentText != null &&
+                if (expr != null && documentText != null &&
                     (symInfos == null || symInfos.Length == 0))
                 {
-                    var recovered = controller.CompileForDotCompletion(FileName, documentText, receiverEnd, tryWholeFile: true);
+                    int dotOffset = context.dotPressed ? receiverEnd : receiverEnd - 1;
+                    var recovered = controller.CompileForDotCompletion(FileName, documentText, dotOffset, tryWholeFile: true);
                     if (recovered != null && recovered.is_compiled)
                         symInfos = recovered.GetName(expr, expressionText, line, col, keyword, ref dotScope);
                 }
