@@ -55,6 +55,8 @@ namespace PascalABCCompiler.Parsers
         {
             return paramDescription.TrimStart().StartsWith("params");
         }
+        
+        public abstract LexicalContent GetLexicalContent(string text, int offset);
 
         public virtual void RenameOrExcludeSpecialNames(SymInfo[] symInfos) { }
 

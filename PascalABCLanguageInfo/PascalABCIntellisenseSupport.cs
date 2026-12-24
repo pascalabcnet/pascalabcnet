@@ -895,6 +895,140 @@ namespace Languages.Pascal.Frontend.Data
             return false;
         }
 
+        public override LexicalContent GetLexicalContent(string text, int offset)
+        {
+            if (string.IsNullOrEmpty(text) || offset <= 0)
+                return LexicalContent.Code;
+            if (offset > text.Length)
+                offset = text.Length;
+
+            // Проходим текст от начала до каретки. Комментарии, директивы и строки
+            // пропускаем целиком; если дойдя до offset мы всё ещё внутри такой
+            // конструкции, значит мы находимся внутри неё.
+            int i = 0;
+            while (i < offset)
+            {
+                char c = text[i];
+
+                // Строчный комментарий // до конца строки
+                if (c == '/' && i + 1 < offset && text[i + 1] == '/')
+                {
+                    // Ищем конец строки только до offset: не нашли — мы внутри комментария
+                    int j = i + 2;
+                    while (j < offset && text[j] != '\r' && text[j] != '\n')
+                        j++;
+                    if (j >= offset)
+                        return LexicalContent.LineComment;
+                    i = j + 1;
+                    continue;
+                }
+
+                // Фигурные скобки: директива {$...} или блочный комментарий {...}
+                if (c == '{')
+                {
+                    LexicalContent kind = i + 1 < offset && text[i + 1] == '$'
+                        ? LexicalContent.Directive
+                        : LexicalContent.BlockComment;
+                    // Ищем закрывающую скобку только до offset
+                    int close = -1;
+                    for (int j = i + 1; j < offset; j++)
+                    {
+                        if (text[j] == '}')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return kind;
+                    i = close + 1;
+                    continue;
+                }
+
+                // Блочный комментарий (*...*)
+                if (c == '(' && i + 1 < offset && text[i + 1] == '*')
+                {
+                    // Ищем закрывающую пару *) только до offset
+                    int close = -1;
+                    for (int j = i + 2; j + 1 < offset; j++)
+                    {
+                        if (text[j] == '*' && text[j + 1] == ')')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return LexicalContent.BlockComment;
+                    i = close + 2;
+                    continue;
+                }
+
+                // Строковый литерал в апострофах
+                if (c == '\'')
+                {
+                    // Тройной апостроф в начале строки — многострочный литерал '''...'''
+                    if (i + 2 < offset && text[i + 1] == '\'' && text[i + 2] == '\'')
+                    {
+                        // После открывающих ''' до перевода строки допустимы только пробелы
+                        int j = i + 3;
+                        while (j < offset && text[j] == ' ')
+                            j++;
+                        if (j < offset && text[j] == '\r')
+                            j++;
+                        if (j < offset && text[j] == '\n')
+                        {
+                            // Ищем закрывающие ''' до offset
+                            int close = -1;
+                            for (int m = j + 1; m + 2 < offset; m++)
+                            {
+                                if (text[m] == '\'' && text[m + 1] == '\'' && text[m + 2] == '\'')
+                                {
+                                    close = m;
+                                    break;
+                                }
+                            }
+                            if (close < 0)
+                                return LexicalContent.StringLiteral;
+                            i = close + 3;
+                            continue;
+                        }
+                    }
+
+                    // Обычная строка в одну строку: '' — экранированный апостроф
+                    int k = i + 1;
+                    bool closed = false;
+                    while (k < offset)
+                    {
+                        char s = text[k];
+                        if (s == '\r' || s == '\n')
+                            break;
+                        if (s == '\'')
+                        {
+                            if (k + 1 < offset && text[k + 1] == '\'')
+                            {
+                                k += 2;
+                                continue;
+                            }
+                            closed = true;
+                            k++;
+                            break;
+                        }
+                        k++;
+                    }
+                    if (!closed && k >= offset)
+                        return LexicalContent.StringLiteral;
+                    i = k;
+                    continue;
+                }
+
+                i++;
+            }
+
+            // offset вне комментариев, директив и строковых литералов
+            return LexicalContent.Code;
+        }
+
         private bool CheckForComment(string Text, int off, out int comment_position, out bool one_line_comment)
         {
             int i = off;
