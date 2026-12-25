@@ -509,7 +509,8 @@ namespace VisualPascalABC
                 OutputWindow.Activate();
             }
             TextBoxBase textBox = OutputTextBoxs[WorkbenchServiceFactory.RunService.GetRunTab(ExeFileName) as CodeFileDocumentControl];
-            textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
+            // SSM 25.12.26 textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
+            AppendTextInternalAsync(textBox, Text); // SSM 25.12.26
             if (textBox == OutputWindow.outputTextBox)
                 OutputWindow.OutputTextBoxScrolToEnd();
             if (WorkbenchServiceFactory.DebuggerManager.IsRun(ExeFileName))
@@ -518,7 +519,8 @@ namespace VisualPascalABC
                 {
                     TextBoxBase tb = OutputTextBoxs[TabStack[i]];
                     if (textBox != tb)
-                        tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
+                        AppendTextInternalAsync(tb, Text); // SSM 25.12.26
+                        // SSM 25.12.26 tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
                 }
             }
             if (!WorkbenchServiceFactory.RunService.IsRun(ExeFileName))
@@ -549,7 +551,11 @@ namespace VisualPascalABC
         public void AddTextToOutputWindowSync(string fileName, string text)
         {
             //BeginInvoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), file_name, text);
-            Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            //Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            if (InvokeRequired)
+                Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            else
+                AddTextToOutputWindow(fileName, text);
         }
 
         private void AppendTextToConsoleCompiler(object text)
