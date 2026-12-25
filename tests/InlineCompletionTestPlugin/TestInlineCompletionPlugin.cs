@@ -21,10 +21,21 @@ internal sealed class TestInlineCompletionProvider : IInlineCompletionProvider
 {
     public const string ExpectedSuggestion = "Println(stub);";
 
+    /// <summary>
+    /// Deterministic hook for the cancellation test: a prefix ending with this
+    /// marker keeps the provider waiting until the request token is cancelled.
+    /// </summary>
+    public const string CancellationMarker = "Infinite";
+
     public bool IsEnabled => true;
 
-    public Task<string> GetCompletionAsync(CodeCompletionContext context, CancellationToken cancellationToken) =>
-        Task.FromResult(context.Prefix.EndsWith("Pri", StringComparison.Ordinal)
+    public async Task<string> GetCompletionAsync(CodeCompletionContext context, CancellationToken cancellationToken)
+    {
+        if (context.Prefix.EndsWith(CancellationMarker, StringComparison.Ordinal))
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+
+        return context.Prefix.EndsWith("Pri", StringComparison.Ordinal)
             ? ExpectedSuggestion
-            : "unexpected caret context");
+            : "unexpected caret context";
+    }
 }

@@ -14,6 +14,7 @@
 **/obj/*
 **/bin/*
 **/bin-net10/*
+.codex-build/
 /TestSuite/TestResults/
 !/bin/*
 /bin/*.pdb

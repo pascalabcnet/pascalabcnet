@@ -406,6 +406,9 @@ internal sealed class PascalLanguageServerTarget
         try
         {
             var text = await provider.GetCompletionAsync(snapshot, timeout.Token).ConfigureAwait(false);
+            // A provider may swallow the cancellation and answer late; the client
+            // cancellation contract still wins: RequestCancelled (-32800).
+            cancellationToken.ThrowIfCancellationRequested();
 
             return string.IsNullOrEmpty(text)
                 ? empty
@@ -416,6 +419,11 @@ internal sealed class PascalLanguageServerTarget
         }
         catch (OperationCanceledException)
         {
+            // Client cancellation fails the request with RequestCancelled (-32800)
+            // everywhere (queued or running). Only the server-side timeout
+            // degrades to an empty result.
+            if (cancellationToken.IsCancellationRequested)
+                throw;
             return empty;
         }
         catch (Exception exception)
