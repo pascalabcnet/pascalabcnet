@@ -16152,6 +16152,12 @@ begin
 end;
 
 
+/// Функция, централизирцющая строку по указанной общей длине
+function Centralize(Self: string; totalLength: integer; paddingChar: char := ' '): string; extensionmethod;
+begin
+  Result := Self.PadLeft(Self.Length + (totalLength - Self.Length) div 2, paddingChar).PadRight(totalLength, paddingChar);
+end;
+
 ///-- 
 function CreateSliceFromStringInternal(Self: string; from, step, count: integer): string;
 begin
