@@ -2760,6 +2760,12 @@ namespace CodeCompletion
                 return replacement;
             if (type is ProcType procedure && procedure.target != this)
                 return new ProcType(SubstituteCompletionSignature(procedure.target, inferred));
+            // CLR arrays carry their type parameters in the element, not in GetInstances().
+            if (type is CompiledScope compiled && compiled.ctn.IsArray && compiled.ctn.ContainsGenericParameters)
+            {
+                var element = SubstituteCompletionType(compiled.GetElementType(), inferred);
+                return new ArrayScope(element, compiled.Rank > 1 ? new TypeScope[compiled.Rank] : null);
+            }
             if (type is ArrayScope)
             {
                 var display = (TypeScope)type.CopyWithNewSymInfo();

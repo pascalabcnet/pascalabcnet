@@ -291,7 +291,6 @@ namespace PascalABCCompiler
         public bool Debug = false;
         public bool ForDebugging = false;
         public bool ForIntellisense = false;
-        public bool CollectIntellisenseConditions = false;
         public bool CollectIntellisenseStatements = false;
         public bool Rebuild = false;
         public bool Optimise = false;
@@ -4188,8 +4187,8 @@ namespace PascalABCCompiler
                         )
                     {
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
-                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
-                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        // В модулях с yield типы полей итератора выводятся при обработке присваиваний.
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements,
                         IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };
@@ -4293,8 +4292,7 @@ namespace PascalABCCompiler
                         )
                     {
                         DisableStandardUnits = CompilerOptions.DisableStandardUnits,
-                        CollectIntellisenseConditions = CompilerOptions.CollectIntellisenseConditions && firstCompilationUnit == currentUnit,
-                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit,
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements,
                         IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
                         UseFileNameForAssert = UseFileNameForAssert(currentUnit)
                     };

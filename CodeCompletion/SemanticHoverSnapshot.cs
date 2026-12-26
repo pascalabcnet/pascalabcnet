@@ -29,6 +29,7 @@ namespace CodeCompletion
 
         internal string DiagnosticStatus { get; private set; } = "index-not-built";
         private string diagnosticDetail;
+        internal string DiagnosticDetail => diagnosticDetail;
 
         internal void Report(string status, string detail = null)
         {
@@ -40,7 +41,11 @@ namespace CodeCompletion
         internal void ReportErrors(string status, List<Error> errors)
         {
             Report(status);
-            if (!SemanticHoverDiagnostics.Enabled) return;
+            if (!SemanticHoverDiagnostics.Enabled)
+            {
+                if (errors.Count != 0) diagnosticDetail = errors[0].GetType().Name;
+                return;
+            }
             try
             {
                 diagnosticDetail = "errors=" + errors.Count;

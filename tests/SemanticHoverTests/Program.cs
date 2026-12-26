@@ -16,6 +16,13 @@ internal abstract class FormatterTypes<TFirst, TSecond>
     public abstract IEnumerable<KeyValuePair<TFirst, TSecond>> Pairs { get; }
 }
 
+internal static class ArrayExtensionFixtures
+{
+    public static T[] CopyItems<T>(this T[] items) => items;
+    public static TSecond[,] MapItems<TFirst, TSecond>(this Dictionary<TFirst, TSecond> items,
+        TFirst[][] rows, TSecond[,] matrix) => matrix;
+}
+
 internal static class Program
 {
     private const string Source = @"type C = class
@@ -74,6 +81,60 @@ end.";
             var text = Source.Replace("\r", "");
             var changed = text.Replace("'xx'", "1234");
             File.WriteAllText(file, changed);
+
+            // Conditions in source dependencies need type inference before closure conversion.
+            File.WriteAllText(Path.Combine(dir, "HoverConditions.pas"), @"unit HoverConditions;
+interface
+implementation
+function Positive(values: array of integer): sequence of integer;
+begin
+  var n := values.Length;
+  for var i := 0 to n - 1 do
+    if values[i] > 0 then yield values[i];
+end;
+procedure Scan(values: array of integer; limit: integer);
+begin
+  if values.Any(i -> i > limit) then exit;
+  while values.Any(j -> j > limit) do break;
+  repeat
+    limit += 1;
+  until values.Any(k -> k > limit);
+end;
+end.");
+            var withConditions = "uses HoverConditions;\n" + text;
+#if NET10_0_OR_GREATER
+            // Hide cached units from this analysis only. Never remove the user's PCUs.
+            var compiler = CodeCompletionController.comp;
+            var previousProvider = compiler.SourceFilesProvider;
+            bool readSystemSource = false;
+            try
+            {
+                compiler.SourceFilesProvider = (path, operation) =>
+                {
+                    if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.Exists &&
+                        string.Equals(Path.GetExtension(path), ".pcu", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    var value = previousProvider(path, operation);
+                    if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetText && value is string &&
+                        string.Equals(Path.GetFileName(path), "PABCSystem.pas", StringComparison.OrdinalIgnoreCase))
+                        readSystemSource = true;
+                    return value;
+                };
+#endif
+                var conditionsModel = controller.CompileOpenDocument(file, withConditions, false);
+                Check(conditionsModel.SemanticHoverDiagnosticStatus == "published",
+                    "source dependency with lambdas and yield: " + conditionsModel.SemanticHoverDiagnosticStatus +
+                    " " + conditionsModel.HoverSnapshot?.DiagnosticDetail);
+                Hover(conditionsModel, withConditions, "Pick('xx'", true, "Pick(s: string)");
+#if NET10_0_OR_GREATER
+                Check(readSystemSource, "PABCSystem analysed from source without PCUs");
+            }
+            finally
+            {
+                compiler.SourceFilesProvider = previousProvider;
+            }
+#endif
+
             var first = controller.CompileOpenDocument(file, text, false);
             Check(first.SemanticHoverDiagnosticStatus == "published" && first.HoverSnapshot.Index.Count > 0,
                 "successful analysis reports the published index");
@@ -267,6 +328,17 @@ end.";
             var formatter = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport;
             var openType = typeof(FormatterTypes<,>);
             var actualTypes = new List<TypeScope> { TypeTable.byte_type, TypeTable.string_type };
+            // Exercise the DOM path directly, even when the semantic index is available.
+            string DescribeExtension(string name, TypeScope receiver)
+            {
+                var method = new CompiledMethodScope(new SymInfo(name, SymbolKind.Method, ""),
+                    typeof(ArrayExtensionFixtures).GetMethod(name), receiver);
+                return method.GetExtensionCompletionInfo(receiver, requireComplete: true).description;
+            }
+            var copy = DescribeExtension("CopyItems", new ArrayScope(TypeTable.byte_type, null));
+            Check(copy.Contains("array of byte) function CopyItems: array of byte;"), copy);
+            var mapItems = DescribeExtension("MapItems", CompiledScope.get_type_instance(typeof(Dictionary<,>), actualTypes));
+            Check(mapItems.Contains("MapItems(rows: array of array of byte; matrix: array[,] of string): array[,] of string;"), mapItems);
             var owner = (CompiledScope)CompiledScope.get_type_instance(openType, actualTypes);
             string DescribeProperty(string name)
             {
