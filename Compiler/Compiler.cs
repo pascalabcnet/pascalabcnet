@@ -473,6 +473,12 @@ namespace PascalABCCompiler
         // The IDE keeps executable outputs disposable. Libraries go either
         // beside their source or into the user's explicitly selected directory.
         public string LibraryOutputDirectory { get; set; }
+        // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Контекст пакетов SDK.
+        public ProjectPackageContext ProjectPackages { get; set; }
+        // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
+        // Ермаков — начало: 2026-12-21 19:45:26 +03:00. DLL-ссылки нового SDK.
+        public IReadOnlyList<ProjectAssemblyReference> ProjectReferences { get; set; } = Array.Empty<ProjectAssemblyReference>();
+        // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
 #endif
         //для поиска pcu в третью очередь исп. путь к pas файлу
 
@@ -925,10 +931,66 @@ namespace PascalABCCompiler
         internal bool HasInterfacePackageAssemblies(string[] required) =>
             required.Length == 0 || packageCompileAssetSet.IsSupersetOf(required);
 
+        // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Применение восстановленного графа SDK.
+        private void ApplyProjectPackages(ProjectPackageContext context)
+        {
+            if (context.Graph.TargetFramework != "net10.0")
+                throw new PackageRestoreFailed("Project package context must target net10.0.", context.ProjectFile, null);
+            var origin = new compiler_directive(StringConstants.compiler_directive_package, "", null, context.ProjectFile);
+            foreach (var requirement in context.Requirements)
+            {
+                var requirementOrigin = origin;
+                if (context.Origins.TryGetValue(requirement.Id, out var declaredAt))
+                    requirementOrigin = new compiler_directive(StringConstants.compiler_directive_package,
+                        requirement.Id + " " + requirement.Version,
+                        new location(declaredAt.Line, declaredAt.Column, declaredAt.Line, declaredAt.Column, declaredAt.File),
+                        declaredAt.File);
+                packageRequirements.Add(requirement.Id, new PackageRequirement(requirement.Id, requirement.Version, requirementOrigin));
+            }
+            foreach (var package in context.Graph.Packages)
+            {
+                var packageOrigin = packageRequirements.TryGetValue(package.Id, out var directRequirement) ? directRequirement.Origin : origin;
+                packageGraphOrigins[package.Id] = packageOrigin;
+                foreach (var dependency in package.Dependencies)
+                {
+                    var selected = context.Graph.Packages.FirstOrDefault(p => string.Equals(p.Id, dependency.Id, StringComparison.OrdinalIgnoreCase));
+                    if (selected == null || !NuGet.Versioning.VersionRange.Parse(dependency.VersionRange)
+                        .Satisfies(NuGet.Versioning.NuGetVersion.Parse(selected.Version)))
+                        throw new PackageRestoreFailed("Unsatisfied project dependency: " + package.Id + " -> " + dependency.Id,
+                            packageOrigin.source_file, GetSourceContext(packageOrigin));
+                }
+            }
+            ValidateNativePackageFiles(context.Graph, context.ProjectFile, origin);
+            var references = PreparePackageSemanticReferences(context.Graph, context.ProjectFile, origin, out var paths);
+            NetHelper.NetHelper.ValidateCollectibleReferencesForCompilation(references.Select(r => r.ResolvedReference.FileName));
+            restoredPackageGraph = context.Graph;
+            packagePreparedReferences = references;
+            packageAssemblyPaths = paths;
+            packageTargetFramework = context.Graph.TargetFramework;
+            RememberPackageCompileAssets(context.Graph);
+        }
+        // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
+
         internal void RestoreModulePackages(string unitFileName, IEnumerable<compiler_directive> unitDirectives)
         {
             if (CompilerOptions.ForIntellisense)
                 return;
+
+            // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Проверка требований SDK без повторного restore.
+            if (CompilerOptions.ProjectPackages != null)
+            {
+                var projectDirectives = unitDirectives.Where(d => string.Equals(d.name,
+                    StringConstants.compiler_directive_package, StringComparison.OrdinalIgnoreCase)).ToList();
+                var actual = GetPackageRequirements(new Dictionary<string, List<compiler_directive>>(StringComparer.OrdinalIgnoreCase)
+                    { { StringConstants.compiler_directive_package, projectDirectives } });
+                foreach (var requirement in actual.Values)
+                    if (!packageRequirements.TryGetValue(requirement.Id, out var declared) ||
+                        !NuGet.Versioning.NuGetVersion.Parse(declared.Version).Equals(NuGet.Versioning.NuGetVersion.Parse(requirement.Version)))
+                        throw new PackageRestoreFailed("Package was not collected before project restore: " + requirement.Id + " " + requirement.Version,
+                            unitFileName, GetSourceContext(requirement.Origin));
+                return;
+            }
+            // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
 
             // The target belongs to the main program and must be known before
             // its first package is restored (well before code generation).
@@ -1907,6 +1969,10 @@ namespace PascalABCCompiler
 #if PABCNET_MODERN
                 NetHelper.NetHelper.PrepareCollectibleReferencesForCompilation(
                     CompilerOptions.Rebuild);
+                // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Передача графа SDK после Reset.
+                if (CompilerOptions.ProjectPackages != null)
+                    ApplyProjectPackages(CompilerOptions.ProjectPackages);
+                // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
 #endif
 
                 // если проект скомпилирован, то заполнение информации о проекте в опциях компилятора
@@ -1976,9 +2042,12 @@ namespace PascalABCCompiler
                         {
                             var runtimeGraph = platformRuntimeGraph == null ? restoredPackageGraph
                                 : PlatformPackRuntimeGraph.Merge(restoredPackageGraph, platformRuntimeGraph);
+                            // Ермаков — начало: 2026-12-21 19:45:26 +03:00. DLL-ссылки проекта в существующем runtime manifest.
                             if (runtimeGraph != null)
                                 PackageRuntimeManifestWriter.WriteForExecutable(
-                                    runtimeGraph, CompilerOptions.OutputFileName);
+                                    runtimeGraph, CompilerOptions.OutputFileName,
+                                    CompilerOptions.ProjectReferences.Select(r => r.FilePath).ToArray());
+                            // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
                             else
                                 PackageRuntimeManifestWriter.RemoveGeneratedManifest(
                                     CompilerOptions.OutputFileName);
@@ -2058,7 +2127,12 @@ namespace PascalABCCompiler
 
             Dictionary<string, List<TreeRealization.compiler_directive>> compilerDirectives = GetCompilationDirectives(UnitsTopologicallySortedList);
 
-            packageRequirements = GetPackageRequirements(compilerDirectives);
+            // Ермаков — начало: 2026-12-14 18:55:33 +03:00. Сохранение объединённых требований проекта.
+#if PABCNET_MODERN
+            if (CompilerOptions.ProjectPackages == null)
+#endif
+                packageRequirements = GetPackageRequirements(compilerDirectives);
+            // Ермаков — конец: 2026-12-14 18:55:33 +03:00.
 
             // выяснение типа выходного файла по соотв. директиве компилятора
             SetOutputFileTypeOption(compilerDirectives);
@@ -3489,6 +3563,13 @@ namespace PascalABCCompiler
             }
 
 #if PABCNET_MODERN
+            // Ермаков — начало: 2026-12-21 19:45:26 +03:00. Проектные DLL через штатный reference provider для каждого unit.
+            foreach (var reference in CompilerOptions.ProjectReferences)
+                referenceDirectives.Add(new compiler_directive(StringConstants.compiler_directive_reference,
+                    reference.FilePath,
+                    new location(reference.Line, reference.Column, reference.Line, reference.Column, reference.ProjectFile),
+                    reference.ProjectFile));
+            // Ермаков — конец: 2026-12-21 19:45:26 +03:00.
             var existingReferences = new HashSet<string>(
                 referenceDirectives.Select(directive => Path.GetFileName(directive.directive)),
                 StringComparer.OrdinalIgnoreCase);
