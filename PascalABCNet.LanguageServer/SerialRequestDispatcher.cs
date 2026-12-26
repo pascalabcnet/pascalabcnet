@@ -36,7 +36,8 @@ internal sealed class SerialRequestDispatcher
     {
         try
         {
-            await predecessor.ConfigureAwait(false);
+            // Even an empty queue must release the RPC caller before synchronous analysis starts.
+            await predecessor.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }
         catch
         {

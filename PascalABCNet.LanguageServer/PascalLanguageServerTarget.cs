@@ -114,17 +114,16 @@ internal sealed class PascalLanguageServerTarget
     public Task InitializedAsync(InitializedParams notification, CancellationToken cancellationToken) =>
         _dispatcher.RunAsync(() => Task.CompletedTask, cancellationToken);
 
+    // Lifecycle messages must remain available while didOpen is compiling.
     [JsonRpcMethod("shutdown")]
-    public Task<object?> ShutdownAsync(CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync<object?>(() => Task.FromResult<object?>(null), cancellationToken);
+    public Task<object?> ShutdownAsync() => Task.FromResult<object?>(null);
 
     [JsonRpcMethod("exit")]
-    public Task ExitAsync(CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(() =>
-        {
-            _exitSignal.TrySetResult(true);
-            return Task.CompletedTask;
-        }, cancellationToken);
+    public Task ExitAsync()
+    {
+        _exitSignal.TrySetResult(true);
+        return Task.CompletedTask;
+    }
 
     [JsonRpcMethod("textDocument/didOpen", UseSingleObjectParameterDeserialization = true)]
     public Task DidOpenAsync(

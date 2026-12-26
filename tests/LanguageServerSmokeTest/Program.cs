@@ -3,6 +3,32 @@ using System.Text;
 using System.Text.Json;
 using PascalABCNet.LanguageServer;
 
+const string blockedOpen = "--blocked-open";
+if (args is ["--shutdown-during-open"])
+{
+    await CheckShutdownDuringOpenAsync();
+    return;
+}
+
+if (args is [blockedOpen])
+{
+    // Run the real stdio host. Hold the first dependency lookup until process exit.
+    var server = PascalABCNet.LanguageServer.Program.Main(["--stdio"]);
+    var compiler = CodeCompletion.CodeCompletionController.comp;
+    var provider = compiler.SourceFilesProvider;
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    compiler.SourceFilesProvider = (file, operation) =>
+    {
+        Console.Error.WriteLine("analysis blocked");
+        release.Task.GetAwaiter().GetResult();
+        return provider(file, operation);
+    };
+    Console.Error.WriteLine("ready");
+    Environment.ExitCode = await server;
+    release.SetResult();
+    return;
+}
+
 const string source = """
 program HeadlessSmoke;
 
@@ -186,8 +212,8 @@ try
     var dotPosition = GetPosition(source, dotCaretOffset);
 
     await WriteRequestAsync(input, 2, "textDocument/completion", documentUri, dotPosition, timeout.Token);
-    using var completion = await ReadResponseAsync(output, 2, timeout.Token);
-    Check(completion.RootElement.GetProperty("result").GetProperty("items")
+    using var dotCompletion = await ReadResponseAsync(output, 2, timeout.Token);
+    Check(dotCompletion.RootElement.GetProperty("result").GetProperty("items")
         .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "Substring"),
         "completion contains Substring");
     Console.WriteLine("PASS completion over stdio");
@@ -702,11 +728,11 @@ try
     {
         var prefix = firstDotPrefix + "  " + statement + "a.Where(x -> x mod 2 = 0).";
         // The dot and the missing initializer in the suffix prevent full-file analysis.
-        var source = prefix + "\n  b.Println;\n  var broken := ;\nend.";
+        var brokenSource = prefix + "\n  b.Println;\n  var broken := ;\nend.";
         var uri = $"untitled:FirstDot{id}.pas";
-        await WriteDidOpenAsync(input, uri, source, 1, timeout.Token);
+        await WriteDidOpenAsync(input, uri, brokenSource, 1, timeout.Token);
         await WriteRequestAsync(input, id, "textDocument/completion", uri,
-            GetPosition(source, prefix.Length), timeout.Token);
+            GetPosition(brokenSource, prefix.Length), timeout.Token);
         using var firstDot = await ReadResponseAsync(output, id, timeout.Token);
         Check(GetCompletionLabels(firstDot).Contains("Order<>"),
             $"first dot after Where shows sequence methods for {statement}");
@@ -1239,6 +1265,7 @@ try
     var errorOutput = await stderrTask.WaitAsync(timeout.Token);
     Check(process.ExitCode == 0, $"Language server exited cleanly. stderr: {errorOutput}");
     Console.WriteLine("PASS shutdown and exit over stdio");
+    await CheckShutdownDuringOpenAsync();
     Console.WriteLine("All LSP smoke checks passed.");
 }
 finally
@@ -1250,6 +1277,60 @@ finally
     }
     var capturedErrors = await stderrTask;
     if (!string.IsNullOrWhiteSpace(capturedErrors)) Console.Error.WriteLine(capturedErrors);
+}
+
+static async Task CheckShutdownDuringOpenAsync()
+{
+    using var child = Process.Start(new ProcessStartInfo("dotnet")
+    {
+        ArgumentList = { typeof(Program).Assembly.Location, blockedOpen },
+        WorkingDirectory = AppContext.BaseDirectory,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardInput = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    })!;
+    try
+    {
+        using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = child.StandardInput.BaseStream;
+        var output = child.StandardOutput.BaseStream;
+        async Task WaitForMarker(string marker)
+        {
+            while (await child.StandardError.ReadLineAsync(startup.Token) is string line)
+            {
+                if (line == marker) return;
+                Console.Error.WriteLine(line);
+            }
+            throw new EndOfStreamException($"Server stopped before '{marker}'.");
+        }
+
+        await WaitForMarker("ready");
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 1, method = "initialize",
+            @params = new { capabilities = new { } } }, startup.Token);
+        using var init = await ReadResponseAsync(output, 1, startup.Token);
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "initialized", @params = new { } }, startup.Token);
+        await WriteDidOpenAsync(input, "file:///C:/Shutdown.pas", "uses School; begin end.", 1, startup.Token);
+        await WaitForMarker("analysis blocked");
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 2, method = "shutdown" }, stop.Token);
+        using var response = await ReadResponseAsync(output, 2, stop.Token);
+        Check(response.RootElement.GetProperty("result").ValueKind == JsonValueKind.Null, "shutdown during didOpen");
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "exit" }, stop.Token);
+        await child.WaitForExitAsync(stop.Token);
+        Check(child.ExitCode == 0, "Clean exit during didOpen");
+        Console.WriteLine("PASS shutdown and exit during initial compilation");
+    }
+    finally
+    {
+        if (!child.HasExited)
+        {
+            child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+        }
+    }
 }
 
 static async Task WriteDidOpenAsync(
