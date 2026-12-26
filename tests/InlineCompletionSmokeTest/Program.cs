@@ -62,6 +62,7 @@ var documentUri = "file:///C:/InlineSmoke.pas";
         var customText = GetSingleInsertText(customResponse);
         Check(customText == expectedSuggestion,
             $"pascalabc/inlineCompletion returns the plugin suggestion (got '{customText}')");
+        CheckInlineCompletionRange(customResponse, position, "pascalabc/inlineCompletion");
         Console.WriteLine("PASS pascalabc/inlineCompletion over stdio");
 
         await WriteRequestAsync(input, 3, "textDocument/inlineCompletion", documentUri, position, timeout.Token);
@@ -69,6 +70,7 @@ var documentUri = "file:///C:/InlineSmoke.pas";
         var standardText = GetSingleInsertText(standardResponse);
         Check(standardText == expectedSuggestion,
             $"textDocument/inlineCompletion returns the plugin suggestion (got '{standardText}')");
+        CheckInlineCompletionRange(standardResponse, position, "textDocument/inlineCompletion");
         Console.WriteLine("PASS textDocument/inlineCompletion over stdio");
 
         // Cancellation contract: a client-cancelled request always fails with
@@ -213,6 +215,20 @@ static string? GetSingleInsertText(JsonDocument response)
 {
     var texts = GetInsertTexts(response);
     return texts.Count == 1 ? texts[0] : null;
+}
+
+static void CheckInlineCompletionRange(JsonDocument response, (int Line, int Character) position, string method)
+{
+    var items = response.RootElement.GetProperty("result").GetProperty("items");
+    Check(items.GetArrayLength() == 1, $"{method} returns exactly one item");
+    var range = items[0].GetProperty("range");
+    foreach (var edge in new[] { "start", "end" })
+    {
+        var point = range.GetProperty(edge);
+        Check(point.GetProperty("line").GetInt32() == position.Line &&
+            point.GetProperty("character").GetInt32() == position.Character,
+            $"{method} {edge} is an empty range at the request position: {range}");
+    }
 }
 
 static async Task WriteDidOpenAsync(

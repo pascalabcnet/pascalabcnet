@@ -4,6 +4,7 @@ using PascalABCNet.LanguageServices;
 using PascalABCNet.PackageServices;
 using StreamJsonRpc;
 using Position = Microsoft.VisualStudio.LanguageServer.Protocol.Position;
+using Range = Microsoft.VisualStudio.LanguageServer.Protocol.Range;
 using LspCompletionItem = Microsoft.VisualStudio.LanguageServer.Protocol.CompletionItem;
 
 namespace PascalABCNet.LanguageServer;
@@ -346,18 +347,18 @@ internal sealed class PascalLanguageServerTarget
     // registered plugin source; without a plugin both requests return no items.
     [JsonRpcMethod("textDocument/inlineCompletion", UseSingleObjectParameterDeserialization = true)]
     public Task<InlineCompletionResultDto> InlineCompletionAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken) =>
         InlineCompletionCoreAsync(request, cancellationToken);
 
     [JsonRpcMethod("pascalabc/inlineCompletion", UseSingleObjectParameterDeserialization = true)]
     public Task<InlineCompletionResultDto> CustomInlineCompletionAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken) =>
         InlineCompletionCoreAsync(request, cancellationToken);
 
     private async Task<InlineCompletionResultDto> InlineCompletionCoreAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken)
     {
         var empty = new InlineCompletionResultDto();
@@ -414,7 +415,18 @@ internal sealed class PascalLanguageServerTarget
                 ? empty
                 : new InlineCompletionResultDto
                 {
-                    Items = new[] { new InlineCompletionItemDto { InsertText = text } }
+                    Items = new[]
+                    {
+                        new InlineCompletionItemDto
+                        {
+                            InsertText = text,
+                            Range = new Range
+                            {
+                                Start = new Position(position.Line, position.Character),
+                                End = new Position(position.Line, position.Character)
+                            }
+                        }
+                    }
                 };
         }
         catch (OperationCanceledException)
