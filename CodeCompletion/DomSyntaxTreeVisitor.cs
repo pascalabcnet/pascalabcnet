@@ -6808,7 +6808,7 @@ namespace CodeCompletion
                     TypeScope ts = returned_scopes[i] as TypeScope;
 
                     if (ps != null)
-                        returned_scopes[i] = ps.GetInstance(template_params);
+                        returned_scopes[i] = ps.GetInstance(template_params, explicitTypes: true);
                     else
                         returned_scopes[i] = ts.GetInstance(template_params, true);
                 }
@@ -6829,7 +6829,7 @@ namespace CodeCompletion
                         return;
                     }
                 }
-                returned_scope = ps.GetInstance(template_params);
+                returned_scope = ps.GetInstance(template_params, explicitTypes: true);
             }
             else if (returned_scope is TypeScope)
             {

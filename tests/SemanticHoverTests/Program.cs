@@ -9,6 +9,7 @@ using Languages.Pascal;
 
 internal abstract class FormatterTypes<TFirst, TSecond>
 {
+    public abstract Dictionary<TFirst, TItem[]> Combine<TItem>(TSecond key, TItem value);
     public abstract TSecond[,] Project(TFirst[,] values, Action<TSecond[]> action,
         Predicate<List<TSecond>> predicate, IEnumerable<TSecond> sequence);
     public abstract TSecond this[TFirst key] { get; }
@@ -1071,6 +1072,98 @@ end.";
             Hover(restored, text, "Pick(12", false);
             DomSyntaxTreeVisitor.use_semantic_for_intellisense = false;
             Hover(controller.CompileOpenDocument(file, text, false), text, "Pick(12", false, "Pick(");
+            // Incomplete programs rely on the DOM for both hover and completion.
+            var domCalls = @"function Second<T,U>(x: T; y: U): U := y;
+function MakeArray<T,U>(x: T; y: U): array of T := Arr(x);
+function Flip<T,U>(x: U; y: T): T := y;
+function Nest<T,U>(x: T; y: U): List<array of T> := nil;
+begin
+  var wordValue := Second(1,'abc');
+  var numbers := MakeArray(1,'abc');
+  var flipped := Flip(1,'abc');
+  var explicitValue := Flip&<string,integer>(1,'abc');
+  var nested := Nest(1,'abc');
+  var nestedItem := nested[0][0];
+  var reversedTypes := Second('abc',42);
+  wordValue.ToString;
+end.".Replace("\r", "");
+            var domCallsModel = controller.CompileOpenDocument(file, domCalls, false);
+            Hover(domCallsModel, domCalls, "Second(1", false, "function Second(x: integer; y: string): string;");
+            Hover(domCallsModel, domCalls, "wordValue :=", false, "var wordValue: string");
+            Hover(domCallsModel, domCalls, "numbers :=", false, "var numbers: array of integer");
+            Hover(domCallsModel, domCalls, "flipped :=", false, "var flipped: string");
+            Hover(domCallsModel, domCalls, "explicitValue :=", false, "var explicitValue: string");
+            Hover(domCallsModel, domCalls, "nested :=", false, "var nested: List<array of integer>");
+            Hover(domCallsModel, domCalls, "nestedItem :=", false, "var nestedItem: integer");
+            Hover(domCallsModel, domCalls, "reversedTypes :=", false, "var reversedTypes: integer");
+            SymScope domReceiver = null;
+            int memberLine = domCalls.Substring(0, domCalls.IndexOf("wordValue.ToString", StringComparison.Ordinal)).Split('\n').Length - 1;
+            var wordMembers = domCallsModel.GetName(new PascalABCCompiler.SyntaxTree.ident("wordValue"),
+                "wordValue", memberLine, "  wordValue".Length, KeywordKind.None, ref domReceiver);
+            Check(wordMembers != null && Array.Exists(wordMembers, item => item.name == "Substring"),
+                "DOM completion offers Substring on the inferred result of Second");
+
+            var clrCalls = @"begin
+  var a := new List<integer>;
+  var b := a.ConvertAll(x -> x.ToString);
+  var converted := b[0];
+  var sizes := b.ConvertAll(s -> s.Length);
+  var specified := a.ConvertAll&<string>(x -> x.ToString);
+  var flags := a.ConvertAll(x -> true);
+  converted.ToString;
+end.".Replace("\r", "");
+            var clrCallsModel = controller.CompileOpenDocument(file, clrCalls, false);
+            Hover(clrCallsModel, clrCalls, "ConvertAll(x", false,
+                "function List<integer>.ConvertAll(converter: Converter<integer, string>): List<string>;");
+            Hover(clrCallsModel, clrCalls, "x -> x.ToString", false, "parameter x: integer");
+            Hover(clrCallsModel, clrCalls, "b :=", false, "var b: List<string>");
+            Hover(clrCallsModel, clrCalls, "converted :=", false, "var converted: string");
+            Hover(clrCallsModel, clrCalls, "sizes :=", false, "var sizes: List<integer>");
+            Hover(clrCallsModel, clrCalls, "specified :=", false, "var specified: List<string>");
+            Hover(clrCallsModel, clrCalls, "flags :=", false, "var flags: List<boolean>");
+            var convertedMembers = clrCallsModel.GetName(new PascalABCCompiler.SyntaxTree.ident("converted"),
+                "converted", 7, "  converted".Length, KeywordKind.None, ref domReceiver);
+            Check(convertedMembers != null && Array.Exists(convertedMembers, item => item.name == "Substring"),
+                "DOM completion offers Substring on ConvertAll result element");
+
+            var clrOwner = CompiledScope.get_type_instance(typeof(FormatterTypes<,>),
+                new List<TypeScope> { TypeTable.byte_type, TypeTable.string_type });
+            var combineMethod = new CompiledMethodScope(new SymInfo("Combine", SymbolKind.Method, ""),
+                typeof(FormatterTypes<,>).GetMethod("Combine"), clrOwner);
+            var combined = combineMethod.GetInstance(new List<TypeScope> { TypeTable.string_type, TypeTable.int_type });
+            var combinedType = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport
+                .GetSimpleDescription(combined.return_type);
+            Check(combinedType == "Dictionary<byte, array of integer>", "CLR method result: " + combinedType);
+
+            const string intHolder = "var h := new Holder<integer>;";
+            const string stringHolder = "var s := new Holder<string>;";
+            foreach (var declarations in new[] { intHolder + " " + stringHolder, stringHolder + " " + intHolder })
+            {
+                var holderSource = (@"type Holder<T> = class
+  data: T;
+  function Combine<U>(item: U): (T,U) := (data,item);
+  function Echo<U>(item: U): U := item;
+  function Pack<U>(item: U): List<array of U> := nil;
+end;
+begin
+  " + declarations + @"
+  var firstPair := h.Combine('abc');
+  var otherPair := s.Combine(42);
+  var lastPair := h.Combine(true);
+  var echoed := s.Echo&<integer>(42);
+  var packedItems := h.Pack('words');
+  var packedWord := packedItems[0][0];
+end.").Replace("\r", "");
+                var holderModel = controller.CompileOpenDocument(file, holderSource, false);
+                Hover(holderModel, holderSource, "Combine('abc'", false,
+                    "function Holder<integer>.Combine(item: string): (integer, string);");
+                Hover(holderModel, holderSource, "firstPair :=", false, "var firstPair: (integer, string)");
+                Hover(holderModel, holderSource, "otherPair :=", false, "var otherPair: (string, integer)");
+                Hover(holderModel, holderSource, "lastPair :=", false, "var lastPair: (integer, boolean)");
+                Hover(holderModel, holderSource, "echoed :=", false, "var echoed: integer");
+                Hover(holderModel, holderSource, "packedWord :=", false, "var packedWord: string");
+                Hover(holderModel, holderSource, "item: U", false, "parameter item: U");
+            }
             return 0;
         }
         finally
