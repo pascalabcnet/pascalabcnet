@@ -223,6 +223,33 @@ Check(updatedHover?.Contents.Contains("var s: integer") == true,
     "The background analysis refreshes hover after the edit");
 await languageService.CloseDocumentAsync(hoverEditId);
 
+const string shiftedId = "file:///ShiftedHover.pas";
+const string shiftedFile = "ShiftedHover.pas";
+const string originalScopes = """
+procedure FirstScopeX;
+begin
+  var localValue := 12345;
+  Println(localValue);
+end;
+procedure SecondScope;
+begin
+  var localValue := 'abc';
+  Println(localValue);
+end;
+begin end.
+""";
+const string shiftedScopes = "\n\n\n\n\n" + originalScopes;
+var shiftedOffset = shiftedScopes.IndexOf("localValue);", StringComparison.Ordinal);
+await languageService.OpenOrUpdateDocumentAsync(shiftedId, shiftedFile, originalScopes, 1);
+var secondOffset = originalScopes.LastIndexOf("localValue);", StringComparison.Ordinal);
+Check((await languageService.GetHoverAsync(shiftedId, secondOffset))?.Contents.Contains("localValue: string") == true,
+    "Before the edit this position belongs to the second procedure");
+await languageService.QueueDocumentUpdateAsync(shiftedId, shiftedFile, shiftedScopes, 2);
+var shiftedHover = await languageService.GetHoverAsync(shiftedId, shiftedOffset);
+Check(shiftedHover == null || shiftedHover.Contents.Contains("localValue: integer"),
+    "Hover never borrows the other procedure's local after a line shift: " + shiftedHover?.Contents);
+await languageService.CloseDocumentAsync(shiftedId);
+
 const string unfinishedChainId = "file:///UnfinishedHoverChain.pas";
 const string unfinishedChain = """
 begin

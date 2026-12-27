@@ -374,6 +374,26 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
     private DocumentState? GetCompletionModel(DocumentSnapshot document, int triggerOffset, char trigger)
     {
+        // Prefix recovery also reads cached units. Refresh pending imports first,
+        // otherwise even a successful lookup may return members of an old base class.
+        if (_states.TryGetValue(document.DocumentId, out var current) &&
+            _states.Values.Any(other => other.IsDirty && other != current))
+        {
+            var dependencies = new HashSet<string>(current.Dependencies, StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<string>(StringComparer.Ordinal) { document.DocumentId };
+            while (true)
+            {
+                var next = _states.Values.FirstOrDefault(unit =>
+                    !visited.Contains(unit.Document.DocumentId) &&
+                    dependencies.Contains(NormalizeFileName(unit.Document.FileName)));
+                if (next == null)
+                    break;
+                visited.Add(next.Document.DocumentId);
+                dependencies.UnionWith(next.Dependencies);
+            }
+            visited.Remove(document.DocumentId);
+            EnsureDirtyDocumentsFresh(visited);
+        }
         var state = GetCurrentCompletionModel(document.DocumentId);
         if (state is null)
             return null;
@@ -558,6 +578,29 @@ public sealed class PascalLanguageService : IPascalLanguageService
         return new CompletionItem(label, detail, documentation, symbol.kind.ToString(), extension);
     }
 
+    private static bool CanUseHoverPosition(string analyzed, string current, int offset)
+    {
+        if (ReferenceEquals(analyzed, current))
+            return true;
+
+        // The DOM resolves scopes by line and column. Keep the entire prefix through
+        // the name stable, but allow unfinished arguments and edits further down.
+        static bool IsNameChar(char ch) => ch == '_' || char.IsLetterOrDigit(ch);
+        int end = offset + 1;
+        while (end < current.Length && IsNameChar(current[end]))
+            end++;
+        if (analyzed.AsSpan().StartsWith(current.AsSpan(0, end)) &&
+            (end == analyzed.Length || !IsNameChar(analyzed[end])))
+            return true;
+
+        // A newly typed selector can still use the unchanged receiver's scope.
+        int start = offset;
+        while (start > 0 && IsNameChar(current[start - 1]))
+            start--;
+        return start > 0 && current[start - 1] == '.' &&
+            IsLocalCompletionEdit(analyzed, current, start - 1, '.');
+    }
+
     public Task<HoverInfo?> GetHoverAsync(
         string documentId,
         int offset,
@@ -568,7 +611,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
             // Hover reads the last completed analysis. Queued edits are handled by
             // AnalyzeAfterDebounceAsync; a request must never flush that queue.
             if (!_states.TryGetValue(documentId, out var state) ||
-                offset < 0 || offset >= state.Document.Text.Length)
+                offset < 0 || offset >= state.Document.Text.Length ||
+                !CanUseHoverPosition(state.AnalyzedText, state.Document.Text, offset))
                 return null;
 
             var position = TextCoordinates.GetPosition(state.Document.Text, offset);
@@ -1051,11 +1095,12 @@ public sealed class PascalLanguageService : IPascalLanguageService
             "Could not locate the PascalABC.NET standard library containing PABCSystem.pas.");
     }
 
-    private void EnsureDirtyDocumentsFresh()
+    private void EnsureDirtyDocumentsFresh(IReadOnlySet<string>? documentIds = null)
     {
         while (true)
         {
-            var dirtyStates = _states.Values.Where(state => state.IsDirty).ToArray();
+            var dirtyStates = _states.Values.Where(state => state.IsDirty &&
+                (documentIds == null || documentIds.Contains(state.Document.DocumentId))).ToArray();
             if (dirtyStates.Length == 0)
                 return;
 
