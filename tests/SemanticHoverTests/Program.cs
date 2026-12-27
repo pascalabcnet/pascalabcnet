@@ -295,6 +295,30 @@ end.";
             Hover(genericModel, genericFunctions, "Identity(12", true, "Identity(x: integer): integer;");
             Hover(genericModel, genericFunctions, "Identity('abc'", true, "Identity(x: string): string;");
             Hover(genericModel, genericFunctions, "Identity&<real>", true, "Identity(x: real): real;");
+
+            File.WriteAllText(Path.Combine(dir, "GenericHoverUnit.pas"), @"unit GenericHoverUnit;
+interface
+function Identity<T>(x: T): T;
+implementation
+function Identity<T>(x: T): T := x;
+end.");
+            var qualifiedCalls = @"uses GenericHoverUnit;
+type C = class
+  function Echo<T>(x: T): T := x;
+end;
+begin
+  var obj := new C;
+  var a := obj.Echo('abc');
+  var b := obj.Echo(12);
+  var d := GenericHoverUnit.Identity(123);
+  var e := GenericHoverUnit.Identity&<real>(1);
+end.";
+            var qualifiedModel = controller.CompileOpenDocument(file, qualifiedCalls, false);
+            Hover(qualifiedModel, qualifiedCalls, "Echo('abc'", true, "function C.Echo(x: string): string;");
+            Hover(qualifiedModel, qualifiedCalls, "Echo(12", true, "function C.Echo(x: integer): integer;");
+            Hover(qualifiedModel, qualifiedCalls, "Identity(123", true, "Identity(x: integer): integer;");
+            Hover(qualifiedModel, qualifiedCalls, "Identity&<real>", true, "Identity(x: real): real;");
+
             var properties = @"type Holder = class
   function GetValue: integer := 42;
   property Value: integer read GetValue;

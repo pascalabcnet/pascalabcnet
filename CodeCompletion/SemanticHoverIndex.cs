@@ -543,7 +543,7 @@ namespace CodeCompletion
                     bool constructedOwner = owner.is_generic_type_instance || owner is compiled_type_node compiledOwner &&
                         compiledOwner.compiled_type.IsGenericType && !compiledOwner.compiled_type.ContainsGenericParameters;
                     string name = (memberFunction.original_function ?? memberFunction).name;
-                    if ((constructedOwner || owner.is_generic_type_definition) &&
+                    if ((constructedOwner || owner.is_generic_type_definition || memberFunction.is_generic_function_instance) &&
                         (tokens.TryGetValue(range, out var memberToken) || implicitCalls.TryGetValue(range, out memberToken) ||
                          TryNameToken(loc, name, out memberToken)) &&
                         string.Equals(name, memberToken.Name, StringComparison.OrdinalIgnoreCase))
@@ -562,11 +562,11 @@ namespace CodeCompletion
                     bool isExtension = original.is_extension_method;
                     if (!tokens.TryGetValue(range, out var genericToken) &&
                         !TryNameToken(loc, original.name, out genericToken)) return;
-                    // The non-extension case covers ordinary unqualified functions.
-                    if (genericToken.Member != isExtension ||
-                        !string.Equals(original.name, genericToken.Name, StringComparison.OrdinalIgnoreCase)) return;
+                    if (!string.Equals(original.name, genericToken.Name, StringComparison.OrdinalIgnoreCase)) return;
+                    // A unit qualifier also puts a dot before a regular function name.
+                    if (isExtension && !genericToken.Member) return;
                     if (!isExtension && !(call is ICommonNamespaceFunctionCallNode ||
-                        call is ICommonNestedInFunctionFunctionCallNode)) return;
+                        !genericToken.Member && call is ICommonNestedInFunctionFunctionCallNode)) return;
                     Save(genericToken, dom.FormatSemanticFunction(instance, original.name, isExtension,
                         loc.begin_line_num, loc.begin_column_num));
                     return;
