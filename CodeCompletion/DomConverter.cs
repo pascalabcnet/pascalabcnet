@@ -61,6 +61,7 @@ namespace CodeCompletion
         /// <summary>Source/PCU files consulted while preparing this document's references.</summary>
         public IReadOnlyCollection<string> ReferencedSourceFiles { get; internal set; } = Array.Empty<string>();
         internal string AnalysisSourceText;
+        internal WpfReferenceIndex WpfReferences;
         internal IReadOnlyList<string> AnalysisReferencePaths = Array.Empty<string>();
 #endif
 
@@ -212,7 +213,9 @@ namespace CodeCompletion
             lock (CodeCompletionController.ModelSyncRoot)
             {
                 if (IsRetired) return null;
-                return GetNameCore(expr, str, line, col, keyword, ref root);
+                SetCurrentUsedAssemblies();
+                try { return GetNameCore(expr, str, line, col, keyword, ref root); }
+                finally { RestoreCurrentUsedAssemblies(); }
             }
         }
 
@@ -228,7 +231,6 @@ namespace CodeCompletion
                 if (si == null)
                     return null;
             }
-            SetCurrentUsedAssemblies();
             string trimed = str.Trim();
             if (trimed.Length > 0 && trimed[0] == '(' && trimed[trimed.Length - 1] == ')')
                 expr = new bracket_expr(expr);
@@ -256,7 +258,6 @@ namespace CodeCompletion
                     lst.AddRange(syms);
                     if (ext_syms != null)
                         lst.AddRange(ext_syms);
-                    RestoreCurrentUsedAssemblies();
                     List<SymInfo> lst_to_remove = new List<SymInfo>();
                     foreach (SymInfo si2 in lst)
                         if (si2.name.StartsWith("operator"))
@@ -269,19 +270,16 @@ namespace CodeCompletion
                 {
                     if (si is TypeScope)
                     {
-                        RestoreCurrentUsedAssemblies();
                         return (si as TypeScope).GetNames(ev, keyword, false);
                     }
                     else
                     {
                         if (ev.entry_scope.InUsesRange(line + 1, col + 1))
                             keyword = KeywordKind.Uses;
-                        RestoreCurrentUsedAssemblies();
                         return (si as NamespaceScope).GetNames(ev, keyword);
                     }
                 }
             }
-            RestoreCurrentUsedAssemblies();
             return null;
         }
 

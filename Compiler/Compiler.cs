@@ -3455,6 +3455,12 @@ namespace PascalABCCompiler
             return copy;
         }
 
+#if PABCNET_MODERN
+        // Only the editor supplies a filter. It receives a temporary copy, never the
+        // directives stored on the unit or written to its PCU.
+        public Action<List<compiler_directive>> FilterIntelliSenseReferences { get; set; }
+#endif
+
         public unit_node_list GetReferences(CompilationUnit compilationUnit)
         {
             unit_node_list dlls = new unit_node_list();
@@ -3467,6 +3473,10 @@ namespace PascalABCCompiler
                 directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
             
             compiler_directive coreLibraryDirective = NormalizeDirectives(directives);
+#if PABCNET_MODERN
+            if (CompilerOptions.ForIntellisense)
+                FilterIntelliSenseReferences?.Invoke(directives);
+#endif
             
             DisablePABCRtlIfUsingDotnet5(directives);
 

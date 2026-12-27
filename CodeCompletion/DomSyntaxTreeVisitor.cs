@@ -111,6 +111,9 @@ namespace CodeCompletion
 
         internal void Convert(compilation_unit cu, bool deferSemanticCorrection)
         {
+#if PABCNET_MODERN
+            using var desktop = converter.WpfReferences == null ? null : new PascalABCCompiler.NetHelper.WpfTypeIndex.Scope();
+#endif
             method_call_cache.Clear();
             semanticHoverParameters.Clear();
             semanticHoverValues.Clear();
@@ -134,7 +137,11 @@ namespace CodeCompletion
                 //throw e;
             	//System.Diagnostics.Debug.WriteLine(e.StackTrace);
             }
-            cur_used_assemblies = new HashSet<Assembly>(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies);
+            cur_used_assemblies =
+#if PABCNET_MODERN
+                desktop != null ? new PascalABCCompiler.NetHelper.WpfTypeIndex.DocumentAssemblies(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies) :
+#endif
+                new HashSet<Assembly>(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies);
             if (!deferSemanticCorrection && CanApplySemanticCorrection)
                 ApplySemanticCorrection(cu);
         }
@@ -146,6 +153,9 @@ namespace CodeCompletion
 
         internal void ApplySemanticCorrection(compilation_unit cu)
         {
+#if PABCNET_MODERN
+            using var desktop = converter.WpfReferences == null ? null : new PascalABCCompiler.NetHelper.WpfTypeIndex.Scope();
+#endif
             try
             {
                 CorrectTreeWithSemantic(cu);
@@ -1050,6 +1060,10 @@ namespace CodeCompletion
             if (snapshot == null) provider = null;
 #endif
             var semanticCompiler = new Compiler(snapshot?.Bind(provider) ?? provider, null);
+#if PABCNET_MODERN
+            if (converter.WpfReferences != null)
+                semanticCompiler.FilterIntelliSenseReferences = converter.WpfReferences.Filter;
+#endif
             if (snapshot != null)
                 semanticCompiler.OnChangeCompilerState += (_, state, path) =>
                 {
@@ -4414,14 +4428,17 @@ namespace CodeCompletion
             PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetAssemblyPaths(
                 PascalABCCompiler.NetHelper.NetCoreSystemReferences.RootAssemblyNames.Concat(new[] { "System.Linq.Parallel.dll" }));
 
-        private static void AddNetCorePlatformReferences(InterfaceUnitScope unitScope,
+        private void AddNetCorePlatformReferences(InterfaceUnitScope unitScope,
             List<string> namespaces, Assembly coreLibrary,
             IEnumerable<PascalABCCompiler.SyntaxTree.compiler_directive> directives)
         {
+            if (converter.WpfReferences != null)
+                namespaces.AddRange(PascalABCCompiler.NetHelper.WpfTypeIndex.Namespaces);
             if (directives == null) return;
             foreach (var directive in directives)
                 if (string.Equals(directive.Name.text, StringConstants.compiler_directive_platform,
-                    StringComparison.OrdinalIgnoreCase))
+                    StringComparison.OrdinalIgnoreCase) && !(converter.WpfReferences != null &&
+                    string.Equals(directive.Directive.text, "wpf", StringComparison.OrdinalIgnoreCase)))
                     AddNetCoreSystemReferences(unitScope, namespaces, coreLibrary,
                         PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetPlatformAssemblyPaths(directive.Directive.text));
         }

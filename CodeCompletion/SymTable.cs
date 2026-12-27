@@ -4476,7 +4476,7 @@ namespace CodeCompletion
                 : compiledElementType.CompiledType.MakeArrayType(Rank);
 
             return ExtensionMethodApplicability.Filter(TypeTable.get_compiled_type(arrayType),
-                    PascalABCCompiler.NetHelper.NetHelper.GetExtensionMethods(arrayType))
+                    PascalABCCompiler.NetHelper.NetHelper.GetExtensionMethods(arrayType, name))
                 .Where(method => name == null ||
                     string.Equals(method.Name, name, StringComparison.OrdinalIgnoreCase))
                 .Select(method => new CompiledMethodScope(
@@ -6258,6 +6258,35 @@ namespace CodeCompletion
             si.description = CodeCompletionController.CurrentLanguage?.LanguageIntellisenseSupport.GetDescription(this);
         }
 
+#if PABCNET_MODERN
+        private void AddIndexedTypes(List<SymInfo> syms)
+        {
+            foreach (var type in PascalABCCompiler.NetHelper.WpfTypeIndex.GetTypeNames(name))
+            {
+                if (IsHiddenName(type.Name)) continue;
+                var (kind, prefix) = type.BaseName switch
+                {
+                    "Enum" => (SymbolKind.Enum, "enum "),
+                    "ValueType" => (SymbolKind.Struct, "record "),
+                    "MulticastDelegate" => (SymbolKind.Delegate, "sealed class "),
+                    _ when type.Attributes.HasFlag(TypeAttributes.Interface) => (SymbolKind.Interface, "interface "),
+                    _ when type.Attributes.HasFlag(TypeAttributes.Abstract | TypeAttributes.Sealed) =>
+                        (SymbolKind.Class, "static class "),
+                    _ when type.Attributes.HasFlag(TypeAttributes.Abstract) => (SymbolKind.Class, "abstract class "),
+                    _ when type.Attributes.HasFlag(TypeAttributes.Sealed) => (SymbolKind.Class, "sealed class "),
+                    _ => (SymbolKind.Class, "class ")
+                };
+                string label = type.Name, detail = prefix + label;
+                if (type.Parameters != null)
+                {
+                    label += "<>";
+                    detail += "<" + type.Parameters + ">";
+                }
+                syms.Add(new SymInfo(label, kind, detail));
+            }
+        }
+#endif
+
         private SymInfo convertToDefaultNETNames(Type t, SymInfo si)
         {
             if (!t.IsPrimitive)
@@ -6272,7 +6301,9 @@ namespace CodeCompletion
             List<SymInfo> syms = new List<SymInfo>();
             Type[] types = PascalABCCompiler.NetHelper.NetHelper.FindTypesInNamespace(name);
             string[] ns = PascalABCCompiler.NetHelper.NetHelper.FindSubNamespaces(name);
-
+#if PABCNET_MODERN
+            if (keyword != KeywordKind.Uses) AddIndexedTypes(syms);
+#endif
             Hashtable ht = new Hashtable();
             if (keyword != KeywordKind.Uses)
                 if (types != null)
@@ -6453,7 +6484,9 @@ namespace CodeCompletion
             List<SymInfo> syms = new List<SymInfo>();
             Type[] types = PascalABCCompiler.NetHelper.NetHelper.FindTypesInNamespace(name);
             string[] ns = PascalABCCompiler.NetHelper.NetHelper.FindSubNamespaces(name);
-
+#if PABCNET_MODERN
+            AddIndexedTypes(syms);
+#endif
             Hashtable ht = new Hashtable();
             if (types != null)
                 foreach (Type t in types)
@@ -6493,7 +6526,9 @@ namespace CodeCompletion
             List<SymInfo> syms = new List<SymInfo>();
             Type[] types = PascalABCCompiler.NetHelper.NetHelper.FindTypesInNamespace(name);
             string[] ns = PascalABCCompiler.NetHelper.NetHelper.FindSubNamespaces(name);
-
+#if PABCNET_MODERN
+            AddIndexedTypes(syms);
+#endif
             Hashtable ht = new Hashtable();
             if (types != null)
                 foreach (Type t in types)

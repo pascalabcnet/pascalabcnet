@@ -19,6 +19,7 @@ namespace CodeCompletion
         private static readonly LanguageProvider LanguageProvider = LanguageProvider.Instance;
 #if PABCNET_MODERN
         private NuGetIntelliSenseReferences packageReferences;
+        private WpfReferenceIndex wpfReferences;
         private IReadOnlyList<string> preparedReferencePaths;
         private HashSet<string> preparedSourceFiles;
         private bool isDependencyController;
@@ -29,6 +30,7 @@ namespace CodeCompletion
         {
             return new CodeCompletionController {
                 preparedReferencePaths = preparedReferencePaths,
+                wpfReferences = wpfReferences,
                 preparedSourceFiles = preparedSourceFiles,
                 isDependencyController = true
             };
@@ -477,6 +479,7 @@ namespace CodeCompletion
                     if (packageReferences == null) packageReferences = new NuGetIntelliSenseReferences();
                     preparedReferencePaths = packageReferences.Resolve(cu,
                         ReferenceContextChanged, RestorePackagesAutomatically);
+                    wpfReferences = packageReferences.WpfReferences;
                     PackageRestoreRequired = packageReferences.RestoreRequired;
                     preparedSourceFiles = new HashSet<string>(packageReferences.SourceFiles, StringComparer.OrdinalIgnoreCase);
                     // Reuse an unchanged module only in the same package graph.
@@ -496,6 +499,7 @@ namespace CodeCompletion
                 converter.AnalysisReferencePaths = preparedReferencePaths;
                 // Implicit standard modules must not retain a user's package graph.
                 if (!preparedSourceFiles.Contains(Path.GetFullPath(cu.file_name))) return true;
+                converter.WpfReferences = wpfReferences;
                 var paths = preparedReferencePaths;
                 if (paths.Count == 0)
                     return true;

@@ -298,7 +298,7 @@ namespace VisualPascalABCPlugins
             {
                 ConnectionFailed(new IOException("соединение закрыто"));
             }
-            if (client == null && snapshots.Length > 0)
+            if (client == null && active)
             {
                 if (utcNow() < retryAfter) return;
                 Report("LSP: подключение…");
@@ -321,7 +321,8 @@ namespace VisualPascalABCPlugins
                     if (active && !disposed && ReferenceEquals(client, connection))
                         Report("LSP: связь потеряна — " + error.Message);
                 };
-                await client.StartAsync().ConfigureAwait(false);
+                // A real didOpen already initializes the standard environment.
+                await client.StartAsync(warmup: snapshots.Length == 0).ConfigureAwait(false);
             }
             if (disposed || client == null) return;
 #if PABC_LINUX_PLUGIN

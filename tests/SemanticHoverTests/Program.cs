@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Collections.Generic;
 using PascalABCCompiler.Contracts.CodeCompletion;
 using PascalABCCompiler.Contracts.Parsers;
@@ -1089,6 +1090,41 @@ end.";
             Hover(pcuRebuilt, pcuImported, "Pick(arg", true, "Pick(x: integer)");
             File.Delete(pcu);
             Hover(pcuRebuilt, pcuImported, "Pick(arg", false);
+
+#if NET10_0_OR_GREATER
+            if (OperatingSystem.IsWindows() &&
+                PascalABCCompiler.NetHelper.NetCoreSystemReferences.ResolveAssemblyPath("PresentationFramework.dll") != null)
+            {
+                const string wpf = @"uses GraphWPF;
+begin
+  var visual := CreateVisual;
+  Window.Title := 'test';
+end.";
+                var graphics = controller.CompileOpenDocument(file, wpf, false);
+                Check(graphics.SemanticHoverDiagnosticStatus == "published",
+                    "GraphWPF semantic index: " + graphics.SemanticHoverDiagnosticStatus);
+                Hover(graphics, wpf, "visual :=", true, "visual: DrawingVisual");
+                bool HasPing(DomConverter model) =>
+                    model.visitor.cur_used_assemblies.Any(a => a.GetName().Name == "System.Net.Ping");
+                Check(!HasPing(graphics), "WPF defers unused network references");
+                const string ns = "System.Net.NetworkInformation";
+                PascalABCCompiler.SyntaxTree.addressed_value nsExpr = new PascalABCCompiler.SyntaxTree.ident("System");
+                foreach (string part in ns.Split('.').Skip(1))
+                    nsExpr = new PascalABCCompiler.SyntaxTree.dot_node(nsExpr, new PascalABCCompiler.SyntaxTree.ident(part));
+                SymScope nsScope = null;
+                var names = graphics.GetName(nsExpr, ns, 3, ns.Length + 2, KeywordKind.None, ref nsScope);
+                Check(names?.Any(item => item.name == "Ping") == true && !HasPing(graphics),
+                    "Namespace completion lists Ping without loading its assembly");
+                var withPing = wpf.Replace("end.", "  var ping := new System.Net.NetworkInformation.Ping;\nend.");
+                var network = controller.CompileOpenDocument(file, withPing, false);
+                Check(HasPing(network), "Qualified type activates the deferred assembly");
+                Hover(network, withPing, "ping :=", true, "ping: Ping");
+                var importedPing = withPing.Replace("uses GraphWPF;", "uses GraphWPF, System.Net.NetworkInformation;")
+                    .Replace("new System.Net.NetworkInformation.Ping", "new Ping");
+                Hover(controller.CompileOpenDocument(file, importedPing, false), importedPing,
+                    "ping :=", true, "ping: Ping");
+            }
+#endif
 
             var restored = controller.CompileOpenDocument(file, text, false);
             Hover(restored, text, "Pick(12", true);

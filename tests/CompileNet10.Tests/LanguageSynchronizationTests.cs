@@ -28,7 +28,8 @@ internal static partial class Program
         public bool IsConnected { get; private set; } = true;
         public event Action<Exception> ConnectionLost;
         public void LoseConnection() { IsConnected = false; ConnectionLost?.Invoke(new IOException("idle test crash")); }
-        public Task StartAsync() { Starts++; return Task.CompletedTask; }
+        public bool Warmup;
+        public Task StartAsync(bool warmup = false) { Starts++; Warmup = warmup; return Task.CompletedTask; }
         public Task NotifyAsync(string method, object parameters)
         {
             if (FailNext) { FailNext = false; throw new IOException("test disconnection"); }
@@ -159,7 +160,7 @@ internal static partial class Program
         public bool IsConnected { get; private set; } = true;
         public event Action<Exception> ConnectionLost { add { } remove { } }
         public int Notifications;
-        public Task StartAsync() { Starting.TrySetResult(true); return release.Task; }
+        public Task StartAsync(bool warmup = false) { Starting.TrySetResult(true); return release.Task; }
         public Task NotifyAsync(string method, object parameters) { Notifications++; return Task.CompletedTask; }
         public Task StopAsync() => Task.CompletedTask;
         public Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken)) => Task.FromResult<object>(null);
@@ -211,7 +212,7 @@ internal static partial class Program
                 sync.SetActive(true);
                 sync.WhenIdleAsync().GetAwaiter().GetResult();
                 var fake = clients[0];
-                Check(fake.Starts == 1 && fake.Messages.Count == 2 && fake.Messages.All(item => item.Item1 == "textDocument/didOpen"),
+                Check(fake.Starts == 1 && !fake.Warmup && fake.Messages.Count == 2 && fake.Messages.All(item => item.Item1 == "textDocument/didOpen"),
                     "activate opens unsaved and floating Pascal editors only, without a compiler DLL copy");
                 Check(fake.Messages.Any(item => (string)DocumentValue(item, "text") == first.TextEditor.Document.TextContent),
                     "initial LSP snapshot contains unsaved editor text");
@@ -272,6 +273,16 @@ internal static partial class Program
             sync.Flush();
             Check(clients.Last().Messages.Count == finalCount && !Directory.Exists(unique),
                 "disposed synchronization ignores events and never writes unsaved source files");
+        }
+
+        var emptyClient = new FakeLanguageClient();
+        using (var empty = new Net10LanguageDocuments(new WorkbenchDocumentEventSource(
+            () => Array.Empty<ICodeFileDocument>()), () => emptyClient, _ => { }))
+        {
+            empty.SetActive(true);
+            empty.WhenIdleAsync().GetAwaiter().GetResult();
+            Check(emptyClient.Starts == 1 && emptyClient.Warmup && emptyClient.Messages.IsEmpty,
+                "empty IDE starts background warmup without opening a synthetic document");
         }
 
         // Close/exit while initialize is still pending: no callbacks may reopen the server afterwards.

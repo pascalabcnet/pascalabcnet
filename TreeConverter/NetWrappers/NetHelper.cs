@@ -601,6 +601,10 @@ namespace PascalABCCompiler.NetHelper
             Assembly assembly = assemblies.Contains(_assembly) ? _assembly : null;
             List<string> nss = new List<string>();
             cur_used_assemblies.Add(_assembly);
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(_assembly) != null)
+                return new List<Type>();
+#endif
             bool extensionsAdded = false;
             Type entry_type = null;
             if ( !entry_types.TryGetValue(_assembly, out var unit_types) )
@@ -974,6 +978,9 @@ namespace PascalABCCompiler.NetHelper
 		
         public static bool NamespaceExists(string Namespace)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(Namespace) == true) return true;
+#endif
             namespaces.TryGetValue(Namespace, out var t);
 
             if (t != null && cur_used_assemblies.Contains(t.Assembly)) return true;
@@ -1060,6 +1067,9 @@ namespace PascalABCCompiler.NetHelper
 
         public static bool IsNetNamespace(string name, Type tt = null)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(name) == true) return true;
+#endif
             Type t = null;
             if (tt != null)
                 t = tt;
@@ -1074,6 +1084,10 @@ namespace PascalABCCompiler.NetHelper
 
         public static bool IsNetNamespaceInAssembly(string name, Assembly a)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(a) is string[] names)
+                return Array.Exists(names, n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+#endif
             if (cur_used_assemblies != null && cur_used_assemblies.Contains(a) && namespace_assemblies[a].Contains(name))
                 return true;
             return false;
@@ -1083,6 +1097,9 @@ namespace PascalABCCompiler.NetHelper
 		{
 			namespaces.TryGetValue(name, out var t);
 			full_ns = name;
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(name) == true) return true;
+#endif
 			if (t != null)
 			{
                 if (PABCSystemType != null && t.Assembly == PABCSystemType.Assembly && !UsePABCRtl)
@@ -1130,6 +1147,9 @@ namespace PascalABCCompiler.NetHelper
         }
 
         public static IEnumerable<MemberInfo> GetExtensionMethods(Type t)
+            => GetExtensionMethods(t, null);
+
+        public static IEnumerable<MemberInfo> GetExtensionMethods(Type t, string requestedName)
         {
             List<MethodInfo> meths = null;
             if (SystemCoreAssembly == null || !cur_used_assemblies.Contains(SystemCoreAssembly))
@@ -1154,7 +1174,12 @@ namespace PascalABCCompiler.NetHelper
                 meths.AddRange((MethodInfo[])GetExtensionMethodsNoRecursive(tt[i]));
             }
             if (t.BaseType != null)
-                meths.AddRange((MethodInfo[])GetExtensionMethods(t.BaseType));
+                meths.AddRange((MethodInfo[])GetExtensionMethods(t.BaseType, requestedName));
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current is WpfTypeIndex index)
+                foreach (var method in index.Methods(t, requestedName))
+                    if (!meths.Contains(method)) meths.Add(method);
+#endif
             return meths.FindAll(method => IsExtensionAssemblyAvailable(method.DeclaringType.Assembly)).ToArray();
 
         }
@@ -1299,6 +1324,9 @@ namespace PascalABCCompiler.NetHelper
 		
 		public static string[] GetNamespaces(Assembly a)
 		{
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(a) is string[] names) return names;
+#endif
 			var ht = namespace_assemblies[a];
 			List<string> lst = new List<string>();
 			foreach (string s in ht)
@@ -1367,8 +1395,21 @@ namespace PascalABCCompiler.NetHelper
                 }
                 members[t] = table;
             }
-            return table.TryGetValue(name, out var candidates)
+            var result = table.TryGetValue(name, out var candidates)
                 ? FilterCurrentMembers(candidates) : EmptyMemberInfoList;
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current is WpfTypeIndex index)
+            {
+                List<MemberInfo> combined = null;
+                foreach (var extension in index.Methods(t, name))
+                {
+                    combined ??= new List<MemberInfo>(result);
+                    if (!combined.Contains(extension)) combined.Add(extension);
+                }
+                if (combined != null) return combined;
+            }
+#endif
+            return result;
         }
 
         // This table is metadata, not the result for a particular compilation.
@@ -2037,6 +2078,9 @@ namespace PascalABCCompiler.NetHelper
 
 		public static Type FindType(string name)
 		{
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name) is Type indexed) return indexed;
+#endif
             FoundInfo fi = null;
             if (type_search_cache.TryGetValue(name, out fi))
             {
@@ -2136,6 +2180,9 @@ namespace PascalABCCompiler.NetHelper
 		
 		public static Type FindType(string name, PascalABCCompiler.TreeRealization.using_namespace_list _unar)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name, _unar) is Type indexed) return indexed;
+#endif
             FoundInfo fi = null;
             if (type_search_cache.TryGetValue(name, out fi))
             {
@@ -2264,6 +2311,9 @@ namespace PascalABCCompiler.NetHelper
 		
 		public static Type FindTypeOrCreate(string name)
 		{
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name) is Type indexed) return indexed;
+#endif
             types.TryGetValue(name, out var tempTI);
 
 			if (tempTI is TypeInfo ti /*&& cur_used_assemblies.ContainsKey(t.Assembly)*/) return ti.type;
@@ -2303,20 +2353,26 @@ namespace PascalABCCompiler.NetHelper
 		}
 		
         public static bool HasAmbiguousTypeName(Type type)
+            => HasAmbiguousTypeName(type.Name, (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName);
+
+        internal static bool HasAmbiguousTypeName(string name, string fullName)
         {
-            if (!types.TryGetValue(type.Name, out var value))
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.IsAmbiguous(name, fullName) == true)
+                return true;
+#endif
+            if (!types.TryGetValue(name, out var value))
                 return false;
 
-            var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : type;
             if (value is List<TypeInfo> candidates)
-                return candidates.Exists(candidate => IsConflictingTypeName(definition, candidate.type));
-            return value is TypeInfo candidateInfo && IsConflictingTypeName(definition, candidateInfo.type);
+                return candidates.Exists(candidate => IsConflictingTypeName(fullName, candidate.type));
+            return value is TypeInfo candidateInfo && IsConflictingTypeName(fullName, candidateInfo.type);
         }
 
-        private static bool IsConflictingTypeName(Type definition, Type candidate)
+        private static bool IsConflictingTypeName(string fullName, Type candidate)
         {
             return cur_used_assemblies.Contains(candidate.Assembly) &&
-                !string.Equals(definition.FullName, candidate.FullName, StringComparison.OrdinalIgnoreCase);
+                !string.Equals(fullName, candidate.FullName, StringComparison.OrdinalIgnoreCase);
         }
 
 		public static Type[] FindTypesInNamespace(string name)
@@ -2365,6 +2421,9 @@ namespace PascalABCCompiler.NetHelper
                 }
 					
 			}
+#if PABCNET_MODERN
+            WpfTypeIndex.Current?.AddChildren(name, lst);
+#endif
 			if (lst == null) return null;
 			return lst.ToArray();
 		}

@@ -80,7 +80,11 @@ internal sealed class PascalLanguageServerTarget
         _dispatcher.RunAsync(
             () => {
                 if (_languageService is PascalLanguageService service && request.InitializationOptions is Newtonsoft.Json.Linq.JObject options)
+                {
                     service.ManualPackageRestore = options.Value<bool?>("manualNuGetRestore") == true;
+                    if (options.Value<bool?>("warmup") == true)
+                        service.StartBackgroundWarmup();
+                }
                 return Task.FromResult(new InitializeResult
             {
                 Capabilities = new ServerCapabilities

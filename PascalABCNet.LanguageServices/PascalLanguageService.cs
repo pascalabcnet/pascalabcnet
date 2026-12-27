@@ -69,6 +69,39 @@ public sealed class PascalLanguageService : IPascalLanguageService
     }
 
     public DocumentStorage Documents { get; } = new();
+    private int warmupStarted;
+
+    public void StartBackgroundWarmup()
+    {
+        if (Interlocked.Exchange(ref warmupStarted, 1) != 0) return;
+        _ = WarmupAsync();
+    }
+
+    private async Task WarmupAsync()
+    {
+        try
+        {
+            // Let an initial didOpen win the gate if the IDE is still restoring tabs.
+            await Task.Delay(100).ConfigureAwait(false);
+            await ExecuteSerializedAsync(() =>
+            {
+                if (Documents.GetOpenDocuments().Count != 0) return false;
+                var options = CodeCompletionController.comp.CompilerOptions;
+                var previous = options.SourceFileName;
+                try
+                {
+                    var path = Path.Combine(Path.GetTempPath(), "__pabc_warmup_" + Guid.NewGuid().ToString("N") + ".pas");
+                    return new CodeCompletionController().CompileOpenDocument(path, "begin end.", publishModule: false).is_compiled;
+                }
+                finally { options.SourceFileName = previous; }
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("IntelliSense warmup: " + error.Message);
+        }
+    }
+
     public bool ManualPackageRestore { get; set; }
     private bool explicitPackageRestore;
     private readonly HashSet<string> packageRestoreRequired = new(StringComparer.Ordinal);
