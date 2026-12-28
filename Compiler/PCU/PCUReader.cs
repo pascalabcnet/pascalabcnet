@@ -215,6 +215,13 @@ namespace PascalABCCompiler.PCU
 
         public void CloseUnit()
         {
+#if PABCNET_MODERN
+            if (pendingExtensions != null)
+            {
+                cun.scope.SymbolTable.BeforeExtensionLookup -= RestoreExtensions;
+                pendingExtensions = null;
+            }
+#endif
             //SystemLibrary.SystemLibInitializer.RestoreStandardFunctions();
             AllReaders.Remove(this);
             if (br != null)
@@ -567,8 +574,45 @@ namespace PascalABCCompiler.PCU
         //(ssyy) процедура добавления имен в implementation-пространство имен модуля
         private void AddImplementationNames()
         {
+#if PABCNET_MODERN
+            // Only the semantic editor reads these extensions on demand. The interface,
+            // operators and mandatory declarations must be available during unit setup.
+            if (comp.CompilerOptions.ForIntellisense &&
+                string.Equals(unit_name, StringConstants.pascalSystemUnitName, StringComparison.OrdinalIgnoreCase))
+            {
+                var eager = new List<NameRef>();
+                pendingExtensions = new Dictionary<string, List<NameRef>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in pcu_file.implementation_names)
+                {
+                    if (entry.special_scope == 0 || entry.always_restore ||
+                        entry.name.StartsWith("operator", StringComparison.OrdinalIgnoreCase))
+                    {
+                        eager.Add(entry);
+                        continue;
+                    }
+                    if (!pendingExtensions.TryGetValue(entry.name, out var group))
+                        pendingExtensions.Add(entry.name, group = new List<NameRef>());
+                    group.Add(entry);
+                }
+                cun.scope.SymbolTable.BeforeExtensionLookup += RestoreExtensions;
+                AddNames(eager.ToArray(), cun.implementation_scope);
+                return;
+            }
+#endif
             AddNames(pcu_file.implementation_names, cun.implementation_scope);
         }
+
+#if PABCNET_MODERN
+        // PCU offsets and receiver scopes are valid only for this reader.
+        private Dictionary<string, List<NameRef>> pendingExtensions;
+
+        private void RestoreExtensions(string name)
+        {
+            // Remove first: resolving a generic receiver can look up the same name.
+            if (name != null && pendingExtensions.Remove(name, out var overloads))
+                AddNames(overloads.ToArray(), cun.implementation_scope);
+        }
+#endif
 
         private void AddNames(NameRef[] names, SymbolTable.Scope Scope)
         {

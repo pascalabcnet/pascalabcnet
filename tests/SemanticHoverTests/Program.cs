@@ -108,6 +108,34 @@ end.");
             // Hide cached units from this analysis only. Never remove the user's PCUs.
             var compiler = CodeCompletionController.comp;
             var previousProvider = compiler.SourceFilesProvider;
+            const string extensionUse = "begin var parts := 'one two'.tOwOrDs; end.";
+            const string editedUse = "begin var size := 'one two'.HoverEditedLength; end.";
+            Hover(controller.CompileOpenDocument(file, extensionUse, false), extensionUse,
+                "parts :=", true, "parts: array of string");
+            // Simulate an unsaved standard-library edit while the installed PCU still exists.
+            try
+            {
+                compiler.SourceFilesProvider = (path, operation) =>
+                {
+                    if (string.Equals(Path.GetFileName(path), "PABCSystem.pas", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetLastWriteTime)
+                            return DateTime.MaxValue;
+                        if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetText &&
+                            previousProvider(path, operation) is string source)
+                            return source.Replace("\ninitialization",
+                                "\nfunction HoverEditedLength(Self: string): integer; extensionmethod := Self.Length;\ninitialization");
+                    }
+                    return previousProvider(path, operation);
+                };
+                var editedModel = controller.CompileOpenDocument(file, editedUse, false);
+                Hover(editedModel, editedUse, "size :=", true, "size: integer");
+            }
+            finally { compiler.SourceFilesProvider = previousProvider; }
+            Check(controller.CompileOpenDocument(file, editedUse, false).SemanticHoverDiagnosticStatus == "semantic-error",
+                "reverting PABCSystem removes the temporary extension");
+            Hover(controller.CompileOpenDocument(file, extensionUse, false), extensionUse,
+                "parts :=", true, "parts: array of string");
             bool readSystemSource = false;
             try
             {

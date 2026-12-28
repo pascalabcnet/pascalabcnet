@@ -607,6 +607,9 @@ namespace SymbolTable
 		public List<Scope> ScopeTable;
 
         private Scope CurrentScope;
+#if PABCNET_MODERN
+        public event Action<string> BeforeExtensionLookup;
+#endif
         private int ScopeIndex = -1;
 
         /*public override string ToString()
@@ -659,6 +662,9 @@ namespace SymbolTable
 		#region Clear() очистка таблицы
 		public void Clear()
 		{
+#if PABCNET_MODERN
+            BeforeExtensionLookup = null;
+#endif
             ScopeTable = new List<Scope>();
             ScopeIndex = -1;
         }
@@ -760,6 +766,9 @@ namespace SymbolTable
         //в верней ОВ, которая типа UnitInterfaceScope
         public List<SymbolInfo> FindOnlyInScope(Scope scope, string Name, bool FindInUpperBlocks, bool caseSensitiveSearch)
         {
+#if PABCNET_MODERN
+            BeforeExtensionLookup?.Invoke(Name);
+#endif
             // if (!scope.CaseSensitive) Name = Name.ToLower();
             CurrentScope = null;
 
@@ -1056,6 +1065,9 @@ namespace SymbolTable
         private List<SymbolInfo> FindAll(Scope scope, string Name, bool OnlyInType, bool OnlyInThisClass, Scope FromScope, bool caseSensitiveSearch)
         {
             if (OnlyInType && !(scope is ClassScope) && !(scope is SymbolTable.DotNETScope)) return null;
+#if PABCNET_MODERN
+            BeforeExtensionLookup?.Invoke(Name);
+#endif
             //if (!CaseSensitive) Name=Name.ToLower();
 
             /*if (!scope.CaseSensitive)
