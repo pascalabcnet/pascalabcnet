@@ -6,12 +6,30 @@ using ICSharpCode.TextEditor.Util;
 
 namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 {
-    // Form.Show takes focus in Mono despite ShowWithoutActivation. ToolTip uses
-    // Mono's dedicated nonactivating window instead. Never show a Form here.
+    // Form.Show takes focus in Mono despite ShowWithoutActivation.
     public sealed class DeclarationWindow : Component, IDeclarationViewWindow
     {
         private readonly Form owner;
         private readonly ToolTip toolTip;
+        private HoverPopup hoverPopup;
+        private sealed class HoverPopup : PassivePopupWindow
+        {
+            private readonly DeclarationWindow window;
+
+            internal HoverPopup(DeclarationWindow window) { this.window = window; }
+
+            internal void Display(Rectangle bounds)
+            {
+                Bounds = bounds;
+                ShowPassiveWindow();
+                Refresh();
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                window.PaintDescription(e.Graphics, ClientRectangle);
+            }
+        }
         private readonly Control layout;
         private string description;
         private bool visible;
@@ -98,6 +116,14 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
             }
             Location = new Point(Math.Max(area.Left, Math.Min(location.X, area.Right - Width)),
                 Math.Max(area.Top, Math.Min(location.Y, area.Bottom - ClientSize.Height)));
+            if (hoverAnchor.HasValue && VisualPascalABC.Tools.IsUnix())
+            {
+                // Keep one native window across hover requests, including moves between words.
+                if (hoverPopup == null) hoverPopup = new HoverPopup(this);
+                hoverPopup.Display(Bounds);
+                SetVisible(hoverPopup.Visible);
+                return;
+            }
             toolTip.Show(description, owner, GetToolTipPosition());
             SetVisible(true);
         }
@@ -115,6 +141,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
         public void Hide()
         {
             if (IsDisposed) return;
+            hoverPopup?.Hide();
             // In particular, do not ask for owner.Handle from its Disposed event.
             if (!owner.IsDisposed && owner.IsHandleCreated) toolTip.Hide(owner);
             SetVisible(false);
@@ -134,11 +161,17 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 
         private void DrawTip(object sender, DrawToolTipEventArgs e)
         {
-            e.Graphics.Clear(SystemColors.Info);
+            PaintDescription(e.Graphics, e.Bounds);
+        }
+
+        private void PaintDescription(Graphics graphics, Rectangle bounds)
+        {
+            graphics.Clear(SystemColors.Info);
+            if (string.IsNullOrEmpty(description)) return;
             TipPainterTools.DrawHelpTipFromCombinedDescription(
-                layout, e.Graphics, Font, null, description, -1, -1, false);
-            e.Graphics.DrawRectangle(Pens.Black, e.Bounds.X, e.Bounds.Y,
-                e.Bounds.Width - 1, e.Bounds.Height - 1);
+                layout, graphics, Font, null, description, -1, -1, false);
+            graphics.DrawRectangle(Pens.Black, bounds.X, bounds.Y,
+                bounds.Width - 1, bounds.Height - 1);
         }
 
         private void OwnerUnavailable(object sender, EventArgs e) { Hide(); }
@@ -154,6 +187,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
                 owner.Resize -= OwnerUnavailable;
                 owner.FormClosed -= OwnerUnavailable;
                 owner.Disposed -= OwnerDisposed;
+                hoverPopup?.Dispose();
                 toolTip.Dispose();
                 layout.Dispose();
             }

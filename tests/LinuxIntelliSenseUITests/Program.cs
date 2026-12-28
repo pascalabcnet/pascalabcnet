@@ -122,14 +122,21 @@ internal static class Program
                 Check(((Control)window).Font.Equals(SystemFonts.MenuFont), "parameter help uses the menu font");
                 ui.Hide(IntelliSenseHint.Parameters);
                 ui.ShowHover(document, new TextLocation(0, 0), Point.Empty, "old description");
-                newer.ShowHover(document, new TextLocation(0, 0), Point.Empty, "new description");
-                ui.Hide(IntelliSenseHint.Hover);
                 var hover = typeof(TooltipServiceManager).GetField("dvw", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+                var popupField = hover.GetType().GetField("hoverPopup", Private);
+                var firstPopup = (Control)popupField.GetValue(hover);
+                newer.ShowHover(document, new TextLocation(0, 0), new Point(20, 25), "new description");
+                ui.Hide(IntelliSenseHint.Hover);
+                if (Environment.OSVersion.Platform == PlatformID.Unix)
+                    Check(firstPopup != null && firstPopup.Visible && ReferenceEquals(firstPopup, popupField.GetValue(hover)),
+                        "moving between hover targets reuses one visible Linux popup");
                 Check((string)hover.GetType().GetProperty("Description").GetValue(hover) == "new description", "old session cannot hide a newer hover");
                 ui.Dispose(); ui.Dispose();
                 ui.ShowHover(document, new TextLocation(0, 0), Point.Empty, "late response");
                 Check((string)hover.GetType().GetProperty("Description").GetValue(hover) == "new description" && area.Focused && lostFocus == 0, "disposed session ignores late hints; external hints never transfer focus");
                 newer.Hide(IntelliSenseHint.Hover);
+                if (firstPopup != null)
+                    Check(!firstPopup.Visible, "closing hover hides the actual Linux popup");
                 foreach (string name in new[] { "X", new string('W', 100) })
                 {
                     source("s.");
