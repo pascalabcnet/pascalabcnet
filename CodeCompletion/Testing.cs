@@ -44,6 +44,7 @@ namespace CodeCompletion
     	public static void Test()
     	{
     		TestExpressionExtract();
+    		TestLexicalContent();
             //TestVBNETExpressionExtract();
             //TestIntellisense(Path.Combine(@"c:\Work\Miks\_PABCNETGitHub\TestSuite", "intellisense_tests"));
     	}
@@ -412,6 +413,140 @@ namespace CodeCompletion
     		s = parser.LanguageInformation.FindExpression(off,test_str,line,col,out keyw);
     		assert(s.Trim(' ','\n','\t')=="(abc)");
     	}*/
+
+        private static void CheckLexicalContent(ILanguageIntellisenseSupport support, string text, int offset,
+            LexicalContent expected, string message)
+        {
+            var actual = support.GetLexicalContent(text, offset);
+            assert(actual == expected, message + ": expected " + expected + ", actual " + actual);
+        }
+
+        private static void TestLexicalContent()
+        {
+            var support = LanguageProvider.Instance.MainLanguage.LanguageIntellisenseSupport;
+
+            // Код и границы offset
+            CheckLexicalContent(support, "x := 1;", 7, LexicalContent.Code, "code");
+            CheckLexicalContent(support, null, 0, LexicalContent.Code, "null text");
+            CheckLexicalContent(support, "", 0, LexicalContent.Code, "empty text");
+            CheckLexicalContent(support, "x := 1;", -1, LexicalContent.Code, "negative offset");
+            CheckLexicalContent(support, "x := 1;", 100, LexicalContent.Code, "offset past end");
+            CheckLexicalContent(support, "// comment", 100, LexicalContent.LineComment, "offset past end inside comment");
+
+            // Строчные комментарии
+            CheckLexicalContent(support, "//", 0, LexicalContent.Code, "before comment");
+            CheckLexicalContent(support, "//", 1, LexicalContent.Code, "between slashes");
+            CheckLexicalContent(support, "//", 2, LexicalContent.LineComment, "right after //");
+            CheckLexicalContent(support, "x := 1; // comment", 8, LexicalContent.Code, "before // after code");
+            CheckLexicalContent(support, "x := 1; // comment", 10, LexicalContent.LineComment, "after // after code");
+            CheckLexicalContent(support, "x := 1; // comment", 19, LexicalContent.LineComment, "end of line comment");
+            CheckLexicalContent(support, "// comment\nx := 1;", 10, LexicalContent.LineComment, "before newline in comment");
+            CheckLexicalContent(support, "// comment\nx := 1;", 11, LexicalContent.Code, "after newline");
+            CheckLexicalContent(support, "// c\r\nx", 4, LexicalContent.LineComment, "before CR in CRLF comment");
+            CheckLexicalContent(support, "// c\r\nx", 6, LexicalContent.Code, "after CRLF");
+            CheckLexicalContent(support, "/// doc", 3, LexicalContent.LineComment, "triple slash");
+            CheckLexicalContent(support, "// ' quote", 10, LexicalContent.LineComment, "quote inside line comment");
+
+            // Блочные комментарии { }
+            CheckLexicalContent(support, "{ c } x", 0, LexicalContent.Code, "before brace comment");
+            CheckLexicalContent(support, "{ c } x", 1, LexicalContent.BlockComment, "right after {");
+            CheckLexicalContent(support, "{ c } x", 4, LexicalContent.BlockComment, "before closing }");
+            CheckLexicalContent(support, "{ c } x", 5, LexicalContent.Code, "after closing }");
+            CheckLexicalContent(support, "{ c } x", 6, LexicalContent.Code, "code after brace comment");
+            CheckLexicalContent(support, "{}", 1, LexicalContent.BlockComment, "empty brace comment inside");
+            CheckLexicalContent(support, "{}", 2, LexicalContent.Code, "empty brace comment after");
+            CheckLexicalContent(support, "{ line1\nline2 }", 9, LexicalContent.BlockComment, "multiline brace comment");
+            CheckLexicalContent(support, "{ line1\nline2 }", 15, LexicalContent.Code, "after multiline brace comment");
+            CheckLexicalContent(support, "{ a ' b } x", 5, LexicalContent.BlockComment, "quote inside brace comment");
+            CheckLexicalContent(support, "{ a ' b } x", 8, LexicalContent.BlockComment, "before } after quote");
+            CheckLexicalContent(support, "{ a ' b } x", 9, LexicalContent.Code, "after } after quote");
+            CheckLexicalContent(support, "{ a { b } c", 8, LexicalContent.BlockComment, "nested brace before first }");
+            CheckLexicalContent(support, "{ a { b } c", 9, LexicalContent.Code, "nested brace after first }");
+            CheckLexicalContent(support, "{ abc", 5, LexicalContent.BlockComment, "unterminated brace comment");
+            CheckLexicalContent(support, "{ abc", 100, LexicalContent.BlockComment, "unterminated brace past end");
+            CheckLexicalContent(support, "{ ' // (* x } y", 12, LexicalContent.BlockComment, "comment markers inside brace comment");
+
+            // Директивы {$...}
+            CheckLexicalContent(support, "{$mode objfpc}", 0, LexicalContent.Code, "before directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 2, LexicalContent.Directive, "right after {$");
+            CheckLexicalContent(support, "{$mode objfpc}", 6, LexicalContent.Directive, "inside directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 13, LexicalContent.Directive, "before } of directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 14, LexicalContent.Code, "after directive");
+            CheckLexicalContent(support, "{$mode", 6, LexicalContent.Directive, "unterminated directive");
+            CheckLexicalContent(support, "{ $mode }", 5, LexicalContent.BlockComment, "braced space dollar is comment");
+            CheckLexicalContent(support, "{$ifdef X} x", 5, LexicalContent.Directive, "ifdef directive inside");
+            CheckLexicalContent(support, "{$ifdef X} x", 9, LexicalContent.Directive, "ifdef directive before }");
+            CheckLexicalContent(support, "{$ifdef X} x", 10, LexicalContent.Code, "ifdef directive after }");
+            CheckLexicalContent(support, "(*$mode*)", 5, LexicalContent.BlockComment, "paren-star dollar is comment");
+
+            // Блочные комментарии (* *)
+            CheckLexicalContent(support, "(* comment *)", 0, LexicalContent.Code, "before paren comment");
+            CheckLexicalContent(support, "(* comment *)", 2, LexicalContent.BlockComment, "right after (*");
+            CheckLexicalContent(support, "(* comment *)", 5, LexicalContent.BlockComment, "inside paren comment");
+            CheckLexicalContent(support, "(* comment *)", 11, LexicalContent.BlockComment, "before closing *");
+            CheckLexicalContent(support, "(* comment *)", 12, LexicalContent.BlockComment, "between * and )");
+            CheckLexicalContent(support, "(* comment *)", 13, LexicalContent.Code, "after paren comment");
+            CheckLexicalContent(support, "(**)", 2, LexicalContent.BlockComment, "empty-ish paren comment");
+            CheckLexicalContent(support, "(**)", 3, LexicalContent.BlockComment, "paren comment between * and )");
+            CheckLexicalContent(support, "(**)", 4, LexicalContent.Code, "paren comment after");
+            CheckLexicalContent(support, "(* a * b *) x", 9, LexicalContent.BlockComment, "star not closing paren comment");
+            CheckLexicalContent(support, "(* a * b *) x", 11, LexicalContent.Code, "after paren comment with star");
+            CheckLexicalContent(support, "(* abc", 6, LexicalContent.BlockComment, "unterminated paren comment");
+
+            // Обычные строки
+            CheckLexicalContent(support, "'abc'", 0, LexicalContent.Code, "before string");
+            CheckLexicalContent(support, "'abc'", 1, LexicalContent.StringLiteral, "right after opening quote");
+            CheckLexicalContent(support, "'abc'", 4, LexicalContent.StringLiteral, "before closing quote");
+            CheckLexicalContent(support, "'abc'", 5, LexicalContent.Code, "after string");
+            CheckLexicalContent(support, "''", 1, LexicalContent.StringLiteral, "inside empty string");
+            CheckLexicalContent(support, "''", 2, LexicalContent.Code, "after empty string");
+            CheckLexicalContent(support, "'it''s'", 5, LexicalContent.StringLiteral, "inside escaped quote string");
+            CheckLexicalContent(support, "'it''s'", 6, LexicalContent.StringLiteral, "before closing after escape");
+            CheckLexicalContent(support, "'it''s'", 7, LexicalContent.Code, "after escaped quote string");
+            CheckLexicalContent(support, "'a' + 'b'", 2, LexicalContent.StringLiteral, "before closing first string");
+            CheckLexicalContent(support, "'a' + 'b'", 4, LexicalContent.Code, "between strings");
+            CheckLexicalContent(support, "'a' + 'b'", 8, LexicalContent.StringLiteral, "inside second string");
+            CheckLexicalContent(support, "'a' + 'b'", 9, LexicalContent.Code, "after second string");
+            CheckLexicalContent(support, "'// not comment'", 5, LexicalContent.StringLiteral, "slashes inside string");
+            CheckLexicalContent(support, "'// not comment'", 16, LexicalContent.Code, "after string with slashes");
+            CheckLexicalContent(support, "'{ } (* *)'", 3, LexicalContent.StringLiteral, "comment markers inside string");
+            CheckLexicalContent(support, "'abc\nx'", 4, LexicalContent.StringLiteral, "before newline in string");
+            CheckLexicalContent(support, "'abc\nx'", 5, LexicalContent.Code, "after newline unterminated string");
+            CheckLexicalContent(support, "'abc", 4, LexicalContent.StringLiteral, "unterminated string");
+            CheckLexicalContent(support, "'abc'", 100, LexicalContent.Code, "string offset past end");
+
+            // Многострочные строки '''...'''
+            CheckLexicalContent(support, "'''\nabc\n'''", 3, LexicalContent.StringLiteral, "after opening triple before newline");
+            CheckLexicalContent(support, "'''\nabc\n'''", 4, LexicalContent.StringLiteral, "just after opening newline");
+            CheckLexicalContent(support, "'''\nabc\n'''", 8, LexicalContent.StringLiteral, "before closing triple");
+            CheckLexicalContent(support, "'''\nabc\n'''", 10, LexicalContent.StringLiteral, "inside closing triple");
+            CheckLexicalContent(support, "'''\nabc\n'''", 11, LexicalContent.Code, "after closing triple");
+            CheckLexicalContent(support, "'''  \nabc\n'''", 6, LexicalContent.StringLiteral, "multiline with spaces after opening");
+            CheckLexicalContent(support, "'''  \nabc\n'''", 13, LexicalContent.Code, "after multiline with spaces");
+            CheckLexicalContent(support, "'''  \r\nabc\r\n'''", 7, LexicalContent.StringLiteral, "multiline with CRLF after opening");
+            CheckLexicalContent(support, "'''  \r\nabc\r\n'''", 17, LexicalContent.Code, "after CRLF multiline");
+            CheckLexicalContent(support, "'''\t\nabc'''", 5, LexicalContent.Code, "tab after triple is not multiline");
+            CheckLexicalContent(support, "'''\nabc", 7, LexicalContent.StringLiteral, "unterminated multiline string");
+            CheckLexicalContent(support, "'''\nit's ok\n'''", 7, LexicalContent.StringLiteral, "single quote inside multiline string");
+            CheckLexicalContent(support, "'''\nit's ok\n'''", 15, LexicalContent.Code, "after multiline with single quote");
+            CheckLexicalContent(support, "'''abc'''", 4, LexicalContent.StringLiteral, "triple without newline is ordinary string");
+            CheckLexicalContent(support, "'''abc'''", 9, LexicalContent.Code, "triple without newline after string");
+
+            // Смешанные случаи
+            CheckLexicalContent(support, "x := 'a'; // c", 8, LexicalContent.Code, "before line comment after string");
+            CheckLexicalContent(support, "x := 'a'; // c", 12, LexicalContent.LineComment, "line comment after string");
+            CheckLexicalContent(support, "x := { c } 'a'", 6, LexicalContent.BlockComment, "block comment before string");
+            CheckLexicalContent(support, "x := { c } 'a'", 12, LexicalContent.StringLiteral, "string after block comment");
+            CheckLexicalContent(support, "{$x} {y}", 2, LexicalContent.Directive, "directive before block comment");
+            CheckLexicalContent(support, "{$x} {y}", 3, LexicalContent.Directive, "directive before }");
+            CheckLexicalContent(support, "{$x} {y}", 4, LexicalContent.Code, "between directive and comment");
+            CheckLexicalContent(support, "{$x} {y}", 6, LexicalContent.BlockComment, "block comment after directive");
+            CheckLexicalContent(support, "{c}x", 2, LexicalContent.BlockComment, "brace comment before }");
+            CheckLexicalContent(support, "{c}x", 3, LexicalContent.Code, "code right after brace comment");
+            CheckLexicalContent(support, "(*c*)x", 4, LexicalContent.BlockComment, "paren comment between * and )");
+            CheckLexicalContent(support, "(*c*)x", 5, LexicalContent.Code, "code right after paren comment");
+        }
+
 
         private static void TestExpressionExtract()
     	{

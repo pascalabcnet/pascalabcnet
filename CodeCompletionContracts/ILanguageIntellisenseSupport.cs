@@ -4,7 +4,19 @@ using PascalABCCompiler.Contracts.Parsers;
 namespace PascalABCCompiler.Contracts.CodeCompletion
 {
     /// <summary>
-	/// Интерфейс, предоставляющий информацию интеллисенсу
+    /// Лексический элемент исходного текста, внутри которого находится позиция
+    /// </summary>
+    public enum LexicalContent
+    {
+        Code,
+        LineComment,
+        BlockComment,
+        StringLiteral,
+        Directive
+    }
+
+    /// <summary>
+    /// Интерфейс, предоставляющий информацию интеллисенсу
 	/// </summary>
 	public interface ILanguageIntellisenseSupport
     {
@@ -132,6 +144,11 @@ namespace PascalABCCompiler.Contracts.CodeCompletion
         //char GetParameterDelimiter();
         string GetCompiledTypeRepresentation(Type t, System.Reflection.MemberInfo mi, ref int line, ref int col);
         bool IsKeyword(string value);
+
+        /// <summary>
+        /// Определить лексический элемент, внутри которого находится позиция offset
+        /// </summary>
+        LexicalContent GetLexicalContent(string text, int offset);
 
         void RenameOrExcludeSpecialNames(SymInfo[] symInfos);
 

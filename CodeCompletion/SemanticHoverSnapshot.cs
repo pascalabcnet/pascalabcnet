@@ -3,8 +3,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using PascalABCCompiler.Errors;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SemanticHoverTests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("HeadlessSmokeTest")]
 
 namespace CodeCompletion
 {
@@ -24,6 +26,58 @@ namespace CodeCompletion
         private readonly Dictionary<string, DateTime> dependencies = new Dictionary<string, DateTime>(Paths);
         private SemanticHoverIndex published;
         internal SemanticHoverIndex Index => Volatile.Read(ref published);
+
+        internal string DiagnosticStatus { get; private set; } = "index-not-built";
+        private string diagnosticDetail;
+        internal string DiagnosticDetail => diagnosticDetail;
+
+        internal void Report(string status, string detail = null)
+        {
+            DiagnosticStatus = status;
+            if (SemanticHoverDiagnostics.Enabled)
+                diagnosticDetail = detail;
+        }
+
+        internal void ReportErrors(string status, List<Error> errors)
+        {
+            Report(status);
+            if (!SemanticHoverDiagnostics.Enabled)
+            {
+                if (errors.Count != 0) diagnosticDetail = errors[0].GetType().Name;
+                return;
+            }
+            try
+            {
+                diagnosticDetail = "errors=" + errors.Count;
+                if (errors.Count != 0)
+                {
+                    var first = errors[0];
+                    diagnosticDetail += "; first=" + first.GetType().Name + ": " + first;
+                    if (first is LocatedError located && located.SourceLocation is PascalABCCompiler.SourceLocation location)
+                        diagnosticDetail += " [" + location.FileName + ":" + location.BeginPosition.Line +
+                            ":" + location.BeginPosition.Column + "]";
+                }
+            }
+            catch (Exception) { }
+        }
+
+        internal void ReportException(string status, Exception error)
+        {
+            // Keep the first compiler error if correction subsequently throws.
+            bool preserveError = DiagnosticStatus == "semantic-error" || DiagnosticStatus == "dom-error";
+            if (!preserveError)
+                Report(status);
+            if (!SemanticHoverDiagnostics.Enabled) return;
+            string detail;
+            try { detail = error.ToString(); }
+            catch (Exception) { detail = error.GetType().FullName; }
+            diagnosticDetail = preserveError ? diagnosticDetail + "; exception=" + detail : detail;
+        }
+
+        internal void Log(long elapsedMilliseconds)
+        {
+            SemanticHoverDiagnostics.Write(FileName, DiagnosticStatus, diagnosticDetail, elapsedMilliseconds);
+        }
 
         private static string FullPath(string file)
         {
@@ -110,11 +164,26 @@ namespace CodeCompletion
 
         internal bool Publish(SemanticHoverIndex index)
         {
-            if (index == null || !DependenciesCurrent()) return false;
+            if (index == null)
+            {
+                Report("index-not-built");
+                return false;
+            }
+            if (!DependenciesCurrent())
+            {
+                Report("dependencies-changed");
+                return false;
+            }
             lock (Gate)
             {
-                if (!Current() || published != null) return false;
+                if (!Current())
+                {
+                    Report("snapshot-outdated");
+                    return false;
+                }
+                if (published != null) return false;
                 Volatile.Write(ref published, index);
+                Report("published", "entries=" + index.Count);
                 return true;
             }
         }

@@ -110,7 +110,9 @@ namespace VisualPascalABCPlugins
             input = new StreamWriter(process.StandardInput.BaseStream, new UTF8Encoding(false)) { AutoFlush = true };
             started?.Invoke();
             var protocol = new Net10RuntimeProtocol(output, readRequested, exception);
-            Task stdout = PumpAsync(process.StandardOutput, output);
+            // SSM 25.12.26 Task stdout = PumpAsync(process.StandardOutput, output);
+            Task stdout = PumpAsync(process.StandardOutput, output, true); // SSM 25.12.26 
+
             Task stderr = PumpAsync(process.StandardError, protocol.Feed);
             await SendInputAsync("GO").ConfigureAwait(false);
             await Task.Run(() => process.WaitForExit()).ConfigureAwait(false);
@@ -120,12 +122,27 @@ namespace VisualPascalABCPlugins
             return process.ExitCode;
         }
 
-        private static async Task PumpAsync(StreamReader stream, Action<string> receive)
+        /*private static async Task PumpAsync(StreamReader stream, Action<string> receive)
         {
             var buffer = new char[2048];
             int count;
             while ((count = await stream.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
                 receive(new string(buffer, 0, count));
+        }*/
+
+        // SSM 25.12.26
+        private static async Task PumpAsync(StreamReader stream,
+            Action<string> receive, bool throttle = false)
+        {
+            var buffer = new char[2048];
+            int count;
+            while ((count = await stream.ReadAsync(buffer, 0, buffer.Length)
+                .ConfigureAwait(false)) > 0)
+            {
+                receive(new string(buffer, 0, count));
+                if (throttle)
+                    await Task.Delay(30).ConfigureAwait(false);
+            }
         }
 
         public async Task SendInputAsync(string text)

@@ -10,6 +10,8 @@ namespace PascalABCCompiler.Parsers
 {
     public abstract class BaseKeywords : IKeywords
     {
+        public ISet<string> Keywords { get; }
+
         public IDictionary<string, KeywordKind> KeywordKinds { get; }
 
         public ISet<string> KeywordsForIntellisenseSet { get; }
@@ -72,6 +74,8 @@ namespace PascalABCCompiler.Parsers
 
             keywordsToTokens = new Dictionary<string, int>(stringComparer);
 
+            Keywords = new HashSet<string>(stringComparer);
+
             KeywordsForIntellisenseSet = new HashSet<string>(stringComparer);
 
             KeywordsTreatedAsFunctions = new HashSet<string>(stringComparer);
@@ -99,6 +103,8 @@ namespace PascalABCCompiler.Parsers
 
             if (kind != KeywordKind.None)
                 KeywordKinds[name] = kind;
+
+            Keywords.Add(name);
 
             if (!excludedInIntellisense)
             {

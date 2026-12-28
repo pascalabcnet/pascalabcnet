@@ -55,6 +55,94 @@ namespace Languages.SPython.Frontend.Data
             // "__NewSetCreatorInternal"
         };
 
+        /// <summary>
+        /// Определяет лексический элемент в позиции offset: комментарий # и строковые литералы
+        /// </summary>
+        public override LexicalContent GetLexicalContent(string text, int offset)
+        {
+            if (string.IsNullOrEmpty(text) || offset <= 0)
+                return LexicalContent.Code;
+            if (offset > text.Length)
+                offset = text.Length;
+
+            // Проходим текст от начала до каретки. Комментарии и строки
+            // пропускаем целиком; если дойдя до offset мы всё ещё внутри
+            // такой конструкции, значит мы находимся внутри неё.
+            int i = 0;
+            while (i < offset)
+            {
+                char c = text[i];
+
+                // Комментарий # до конца строки
+                if (c == '#')
+                {
+                    // Ищем конец строки только до offset: не нашли — мы внутри комментария
+                    int j = i + 1;
+                    while (j < offset && text[j] != '\r' && text[j] != '\n')
+                        j++;
+                    if (j >= offset)
+                        return LexicalContent.LineComment;
+                    i = j + 1;
+                    continue;
+                }
+
+                // Строковый литерал в одинарных или двойных кавычках
+                if (c == '\'' || c == '"')
+                {
+                    // Тройные кавычки начинают многострочный строковый литерал
+                    if (i + 2 < offset && text[i + 1] == c && text[i + 2] == c)
+                    {
+                        // Ищем закрывающие тройные кавычки до offset
+                        int close = -1;
+                        for (int k = i + 3; k + 2 < offset; k++)
+                        {
+                            if (text[k] == c && text[k + 1] == c && text[k + 2] == c)
+                            {
+                                close = k;
+                                break;
+                            }
+                        }
+                        if (close < 0)
+                            return LexicalContent.StringLiteral;
+                        i = close + 3;
+                        continue;
+                    }
+
+                    // Обычный строковый литерал в пределах одной строки;
+                    // обратный слеш экранирует следующий символ
+                    int j = i + 1;
+                    bool closed = false;
+                    while (j < offset)
+                    {
+                        char s = text[j];
+                        if (s == '\\')
+                        {
+                            j += 2;
+                            continue;
+                        }
+                        if (s == c)
+                        {
+                            closed = true;
+                            j++;
+                            break;
+                        }
+                        if (s == '\r' || s == '\n')
+                            break;
+                        j++;
+                    }
+                    if (!closed && j >= offset)
+                        return LexicalContent.StringLiteral;
+                    i = j;
+                    continue;
+                }
+
+                i++;
+            }
+
+            // offset вне комментариев и строковых литералов
+            return LexicalContent.Code;
+        }
+
         public override void RenameOrExcludeSpecialNames(SymInfo[] symInfos)
         {
             for (var i = 0; i < symInfos.Length; i++)

@@ -62,6 +62,7 @@ var documentUri = "file:///C:/InlineSmoke.pas";
         var customText = GetSingleInsertText(customResponse);
         Check(customText == expectedSuggestion,
             $"pascalabc/inlineCompletion returns the plugin suggestion (got '{customText}')");
+        CheckInlineCompletionRange(customResponse, position, "pascalabc/inlineCompletion");
         Console.WriteLine("PASS pascalabc/inlineCompletion over stdio");
 
         await WriteRequestAsync(input, 3, "textDocument/inlineCompletion", documentUri, position, timeout.Token);
@@ -69,7 +70,38 @@ var documentUri = "file:///C:/InlineSmoke.pas";
         var standardText = GetSingleInsertText(standardResponse);
         Check(standardText == expectedSuggestion,
             $"textDocument/inlineCompletion returns the plugin suggestion (got '{standardText}')");
+        CheckInlineCompletionRange(standardResponse, position, "textDocument/inlineCompletion");
         Console.WriteLine("PASS textDocument/inlineCompletion over stdio");
+
+        // Cancellation contract: a client-cancelled request always fails with
+        // RequestCancelled (-32800), whether it was cancelled while queued in the
+        // serial dispatcher or while the provider was waiting.
+        var cancelSource = "program InlineSmokeCancel;\nbegin\n  Infinite\nend.\n";
+        var cancelCaret = cancelSource.IndexOf("Infinite", StringComparison.Ordinal) + "Infinite".Length;
+        var cancelPosition = GetPosition(cancelSource, cancelCaret);
+        var cancelUri = "file:///C:/InlineSmokeCancel.pas";
+        await WriteDidOpenAsync(input, cancelUri, cancelSource, version: 1, timeout.Token);
+        await WriteRequestAsync(input, 5, "pascalabc/inlineCompletion", cancelUri, cancelPosition, timeout.Token);
+        // Let the request leave the dispatcher and reach the waiting provider.
+        await Task.Delay(1000, timeout.Token);
+        await WriteMessageAsync(input, new
+        {
+            jsonrpc = "2.0",
+            method = "$/cancelRequest",
+            @params = new { id = 5 }
+        }, timeout.Token);
+        using var cancelledResponse = await ReadResponseAsync(output, 5, timeout.Token, allowError: true);
+        Check(cancelledResponse.RootElement.TryGetProperty("error", out var cancellationError) &&
+            cancellationError.GetProperty("code").GetInt32() == -32800,
+            $"cancelled inline completion fails with RequestCancelled: {cancelledResponse.RootElement}");
+        Console.WriteLine("PASS client cancellation answers RequestCancelled");
+
+        // The server stays usable after a cancelled request.
+        await WriteRequestAsync(input, 6, "pascalabc/inlineCompletion", documentUri, position, timeout.Token);
+        using var afterCancelResponse = await ReadResponseAsync(output, 6, timeout.Token);
+        Check(GetSingleInsertText(afterCancelResponse) == expectedSuggestion,
+            "inline completion still works after a cancelled request");
+        Console.WriteLine("PASS inline completion after cancellation");
 
         await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 4, method = "shutdown" }, timeout.Token);
         using var shutdown = await ReadResponseAsync(output, 4, timeout.Token);
@@ -185,6 +217,20 @@ static string? GetSingleInsertText(JsonDocument response)
     return texts.Count == 1 ? texts[0] : null;
 }
 
+static void CheckInlineCompletionRange(JsonDocument response, (int Line, int Character) position, string method)
+{
+    var items = response.RootElement.GetProperty("result").GetProperty("items");
+    Check(items.GetArrayLength() == 1, $"{method} returns exactly one item");
+    var range = items[0].GetProperty("range");
+    foreach (var edge in new[] { "start", "end" })
+    {
+        var point = range.GetProperty(edge);
+        Check(point.GetProperty("line").GetInt32() == position.Line &&
+            point.GetProperty("character").GetInt32() == position.Character,
+            $"{method} {edge} is an empty range at the request position: {range}");
+    }
+}
+
 static async Task WriteDidOpenAsync(
     Stream stream,
     string documentUri,
@@ -236,7 +282,8 @@ static async Task WriteMessageAsync(Stream stream, object message, CancellationT
 static async Task<JsonDocument> ReadResponseAsync(
     Stream stream,
     int expectedId,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    bool allowError = false)
 {
     var header = new List<byte>();
     while (header.Count < 4 ||
@@ -265,7 +312,7 @@ static async Task<JsonDocument> ReadResponseAsync(
     }
 
     var response = JsonDocument.Parse(body);
-    if (response.RootElement.TryGetProperty("error", out var error))
+    if (!allowError && response.RootElement.TryGetProperty("error", out var error))
         throw new InvalidOperationException($"LSP request {expectedId} failed: {error}");
     Check(response.RootElement.GetProperty("id").GetInt32() == expectedId,
         $"Received response for request {expectedId}");

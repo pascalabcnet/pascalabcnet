@@ -22,6 +22,7 @@ namespace CodeCompletion
         private readonly Dictionary<string, ParsedUnit> parsed = new Dictionary<string, ParsedUnit>(StringComparer.OrdinalIgnoreCase);
         internal readonly HashSet<string> SourceFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal bool RestoreRequired { get; private set; }
+        internal WpfReferenceIndex WpfReferences { get; private set; }
 
         internal IReadOnlyList<string> Resolve(compilation_unit root, Action beforeReferenceReload, bool restoreAutomatically)
         {
@@ -30,6 +31,7 @@ namespace CodeCompletion
             var batches = new List<compilation_unit>();
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Collect(root);
+            WpfReferences = WpfReferenceIndex.Select(batches);
             string fileName = Path.GetFullPath(root.file_name);
             string targetFramework = (root.compiler_directives ?? new List<compiler_directive>()).Any(d =>
                 string.Equals(d.Name?.text, "target", StringComparison.OrdinalIgnoreCase) &&

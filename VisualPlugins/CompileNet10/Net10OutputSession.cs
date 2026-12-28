@@ -33,9 +33,33 @@ namespace VisualPascalABCPlugins
 
         private void OutputDisposed(object sender, EventArgs e) { stop(); }
 
-        public void Append(string text)
+        /*public void Append(string text)
         {
             if (!string.IsNullOrEmpty(text)) Post(() => deliverOutput(text));
+        }*/
+
+        public void Append(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+
+            var form = workbench.MainForm;
+            if (disposed || form.IsDisposed) return;
+
+            try
+            {
+                Action action = () =>
+                {
+                    if (disposed) return;
+                    if (document.IsDisposed) { stop(); return; }
+                    deliverOutput(text);
+                };
+
+                if (form.InvokeRequired)
+                    form.Invoke(action);
+                else
+                    action();
+            }
+            catch (InvalidOperationException) { }
         }
 
         public void RequestInput()

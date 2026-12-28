@@ -5,6 +5,11 @@ namespace PascalABCCompiler.Contracts.Parsers
     public interface IKeywords
     {
         /// <summary>
+        /// Все ключевые слова языка
+        /// </summary>
+        ISet<string> Keywords { get; }
+
+        /// <summary>
         /// Типы ключевых слов
         /// </summary>
         IDictionary<string, KeywordKind> KeywordKinds { get; }

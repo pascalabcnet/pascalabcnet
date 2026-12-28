@@ -55,7 +55,8 @@ internal static partial class Program
             using (var session = new ExternalIntelliSenseSession(parent))
             {
                 var events = new WorkbenchDocumentEventSource(() => new List<ICodeFileDocument> { document });
-                using (var sync = new Net10LanguageDocuments(events, () => new FakeLanguageClient(), text => { }))
+                var client = new FakeLanguageClient();
+                using (var sync = new Net10LanguageDocuments(events, () => client, text => { }))
                 using (var completion = new Net10Completion(parent, events, sync, () => true, session))
                 {
                     parent.Controls.Add(document.TextEditor);
@@ -74,6 +75,30 @@ internal static partial class Program
                     area.SimulateKeyPress('.');
                     Check(editor.Document.TextContent == source + "." && closed == 1,
                         "second dot types a range and closes completion without inserting CompareTo");
+
+                    sync.SetActive(true);
+                    sync.WhenIdleAsync().GetAwaiter().GetResult();
+                    client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(CompletionResponse());
+                    editor.Document.TextContent = "s.";
+                    area.Caret.Position = editor.Document.OffsetToPosition(2);
+                    session.ShowCompletion(document, new Net10CompletionProvider(CompletionResponse(), session, ""));
+                    area.ExecuteDialogKey(Keys.Escape);
+                    bool reopened = false;
+                    completion.Opening += () => reopened = true;
+                    Check(area.ExecuteDialogKey(Keys.Control | Keys.Space), "Ctrl+Space consumes the key after a dot");
+                    var timeout = System.Diagnostics.Stopwatch.StartNew();
+                    while (!reopened && timeout.ElapsedMilliseconds < 5000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    Check(reopened && editor.Document.TextContent == "s." && area.Focused,
+                        "Ctrl+Space reopens the member list without editing the document");
+                    area.SimulateKeyPress('S');
+                    area.SimulateKeyPress('u');
+                    area.ExecuteDialogKey(Keys.Enter);
+                    Check(editor.Document.TextContent == "s.Substring", "reopened member list inserts the selected name once");
+                    sync.SetActive(false);
                 }
             }
         }

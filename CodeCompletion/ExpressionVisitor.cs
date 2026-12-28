@@ -1125,6 +1125,14 @@ namespace CodeCompletion
                 }
             }
             selected_methods = saved_selected_methods;
+            ProcScope Instantiate(ProcScope candidate)
+            {
+                if (candidate is CompiledMethodScope method && !method.IsExtension && method.mi.IsGenericMethodDefinition &&
+                    args != null && args.Length == arg_types2.Count)
+                    return ProcScope.BindReflectionCall(method, arg_types2, false, (index, input) =>
+                        args[index] is function_lambda_definition lambda ? InferSelectorResult(lambda, input) : null);
+                return candidate.GetInstance(arg_types2);
+            }
             List<ProcScope> good_procs = new List<ProcScope>();
             for (int i = 0; i < meths.Length; i++)
             {
@@ -1144,7 +1152,7 @@ namespace CodeCompletion
             if (good_procs.Count > 1)
                 for (int i = 0; i < good_procs.Count; i++)
                     if (DomSyntaxTreeVisitor.is_good_exact_overload(good_procs[i] as ProcScope, arg_types))
-                        return good_procs[i].GetInstance(arg_types2);
+                        return Instantiate(good_procs[i]);
             if (good_procs.Count == 0)
             {
                 for (int i = 0; i < meths.Length; i++)
@@ -1185,10 +1193,10 @@ namespace CodeCompletion
                     arg_types.Insert(0, obj);
                     for (int i = 0; i < good_procs.Count; i++)
                         if (DomSyntaxTreeVisitor.is_good_exact_overload(good_procs[i] as ProcScope, arg_types))
-                            return good_procs[i].GetInstance(arg_types2);
+                            return Instantiate(good_procs[i]);
                 }
 
-                return good_procs[ind].GetInstance(arg_types2);
+                return Instantiate(good_procs[ind]);
             }
             return null;
         }
@@ -2057,7 +2065,7 @@ namespace CodeCompletion
                         return;
                     }
                 }
-                returned_scopes[0] = ps.GetInstance(template_params);
+                returned_scopes[0] = ps.GetInstance(template_params, explicitTypes: true);
                 returned_scope = returned_scopes[0];
             }
             else if (returned_scope is ProcScope)
@@ -2075,7 +2083,7 @@ namespace CodeCompletion
                         return;
                     }
                 }
-                returned_scope = ps.GetInstance(template_params);
+                returned_scope = ps.GetInstance(template_params, explicitTypes: true);
             }
             else if (returned_scope is TypeScope && !(returned_scope as TypeScope).IsGeneric)
             {

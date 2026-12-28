@@ -19,6 +19,7 @@ namespace CodeCompletion
         private static readonly LanguageProvider LanguageProvider = LanguageProvider.Instance;
 #if PABCNET_MODERN
         private NuGetIntelliSenseReferences packageReferences;
+        private WpfReferenceIndex wpfReferences;
         private IReadOnlyList<string> preparedReferencePaths;
         private HashSet<string> preparedSourceFiles;
         private bool isDependencyController;
@@ -29,6 +30,7 @@ namespace CodeCompletion
         {
             return new CodeCompletionController {
                 preparedReferencePaths = preparedReferencePaths,
+                wpfReferences = wpfReferences,
                 preparedSourceFiles = preparedSourceFiles,
                 isDependencyController = true
             };
@@ -78,7 +80,7 @@ namespace CodeCompletion
 
         public static PascalABCCompiler.Compiler comp;// = new PascalABCCompiler.Compiler();
         public static Dictionary<string, string> StandartDirectories = new Dictionary<string, string>();
-        public static Hashtable comp_modules = new Hashtable(StringComparer.OrdinalIgnoreCase);
+        public static Hashtable comp_modules = Hashtable.Synchronized(new Hashtable(StringComparer.OrdinalIgnoreCase));
         // public static Hashtable parsers = new Hashtable(StringComparer.OrdinalIgnoreCase);
         public static Dictionary<string, InterfaceUnitScope> pabcNamespaces = new Dictionary<string, InterfaceUnitScope>();
          	
@@ -127,7 +129,40 @@ namespace CodeCompletion
             @"(?=\s*(?<suffix>[),;]|end[ \t]*[.;]|\z))",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         
+        private static readonly Regex PascalParentheses = new Regex(
+            @"//[^\r\n]*|\{[^}]*\}|\(\*[\s\S]*?\*\)|'(?:''|[^'\r\n])*'|[()]",
+            RegexOptions.CultureInvariant);
+
+        // Recover an unfinished member call as part of normal document analysis.
+        // The parser already knows how to complete the remaining Pascal blocks.
+        private static IEnumerable<(int NameEnd, int Opening)> UnfinishedMemberCalls(string text)
+        {
+            var openings = new Stack<int>();
+            foreach (Match token in PascalParentheses.Matches(text))
+            {
+                if (token.Value == "(")
+                    openings.Push(token.Index);
+                else if (token.Value == ")" && openings.Count > 0)
+                    openings.Pop();
+            }
+
+            foreach (int opening in openings)
+            {
+                int end = opening;
+                while (end > 0 && char.IsWhiteSpace(text[end - 1])) end--;
+                int start = end;
+                while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
+                int dot = start - 1;
+                while (dot >= 0 && char.IsWhiteSpace(text[dot])) dot--;
+                if (start < end && dot >= 0 && text[dot] == '.')
+                    yield return (end, opening);
+            }
+        }
+
         private static readonly object compilationLock = new object();
+
+        // Shared by document analysis and consumers of the mutable DOM.
+        public static object ModelSyncRoot => compilationLock;
         private static bool standardEnvironmentReady;
 
         public static void InvalidateSemanticHover(string fileName = null)
@@ -140,7 +175,7 @@ namespace CodeCompletion
             var snapshot = new SemanticHoverSnapshot(fileName, text);
             lock (compilationLock)
             {
-                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule, snapshot: snapshot);
+                var document = CompileWithHoverSnapshot(fileName, text, publishModule, snapshot);
                 if (!standardEnvironmentReady && LanguageProvider.SelectLanguageByExtensionSafe(fileName) == LanguageProvider.MainLanguage)
                 {
                     // A file can already contain unfinished code when it is first opened.
@@ -173,7 +208,28 @@ namespace CodeCompletion
         {
             var snapshot = new SemanticHoverSnapshot(FileName, Text);
             lock (compilationLock)
-                return CompileCore(FileName, Text, ParseMode.Normal, true, snapshot: snapshot);
+                return CompileWithHoverSnapshot(FileName, Text, true, snapshot);
+        }
+
+        private DomConverter CompileWithHoverSnapshot(string fileName, string text, bool publishModule,
+            SemanticHoverSnapshot snapshot)
+        {
+            var timer = SemanticHoverDiagnostics.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
+            try
+            {
+                var document = CompileCore(fileName, text, ParseMode.Normal, publishModule, snapshot: snapshot);
+                document.SemanticHoverDiagnosticStatus = snapshot.DiagnosticStatus;
+                return document;
+            }
+            catch (Exception error)
+            {
+                snapshot.ReportException("analysis-exception", error);
+                throw;
+            }
+            finally
+            {
+                snapshot.Log(timer?.ElapsedMilliseconds ?? 0);
+            }
         }
 
         public DomConverter CompileForDotCompletion(string fileName, string text, int receiverEnd, bool tryWholeFile)
@@ -245,26 +301,42 @@ namespace CodeCompletion
                 cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, mode, false);
 
                 if (cu == null || ErrorsList.Count != 0 || currentLanguage != LanguageProvider.MainLanguage)
+                {
+                    if (currentLanguage != LanguageProvider.MainLanguage)
+                        snapshot?.Report("unsupported-language");
+                    else
+                        snapshot?.ReportErrors("syntax-error", ErrorsList);
                     snapshot = null;
+                }
                 if (cu == null && mode == ParseMode.Normal && currentLanguage == LanguageProvider.MainLanguage)
                 {
                     // Keep the member access inside the lambda so normal overload resolution
                     // can infer the parameter type even before the member name is typed.
+                    bool incompleteAtEof = false;
                     string recoveryText = IncompleteLambdaArgument.Replace(Text, match =>
                     {
                         string suffix = match.Groups["suffix"].Value;
+                        incompleteAtEof |= suffix.Length == 0;
                         string completedMember = match.Value + "pabcCompletionMember";
                         if (suffix == ")" || suffix == ",")
                             return completedMember;
                         if (suffix == ";")
                             return completedMember + ")";
-                        return completedMember + (suffix.Length == 0 ? ");\nend." : ");");
+                        return completedMember + ");";
                     });
                     if (recoveryText != Text)
                     {
                         ErrorsList.Clear();
                         Warnings.Clear();
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText, ErrorsList, Warnings, ParseMode.Normal, false);
+                        if (incompleteAtEof && (cu == null || ErrorsList.Count != 0))
+                        {
+                            cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText,
+                                ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                            if (cu == null || ErrorsList.Count != 0)
+                                cu = currentLanguage.Parser.GetCompilationUnit(FileName, recoveryText + "\nend.",
+                                    ErrorsList, Warnings, ParseMode.Normal, false);
+                        }
                     }
                 }
                 
@@ -276,6 +348,7 @@ namespace CodeCompletion
             }
             catch (Exception e)
             {
+                snapshot?.ReportException("syntax-exception", e);
 #if DEBUG
                 File.AppendAllText("log.txt", e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine);
 #endif
@@ -298,12 +371,25 @@ namespace CodeCompletion
             {
 #if PABCNET_MODERN
                 if (!standardEnvironmentOnly && !PreparePackageReferences(cu, dconv))
+                {
+                    if (dconv.LastConversionError is Exception referenceError)
+                        snapshot?.ReportException("reference-error", referenceError);
+                    else
+                        snapshot?.Report("reference-error");
                     return dconv;
+                }
 #endif
                 PascalABCCompiler.NetHelper.NetHelper.reset();
                 
-                if (snapshot?.FileName != null && dconv.visitor.CanApplySemanticCorrection)
-                    dconv.HoverSnapshot = snapshot;
+                if (snapshot != null)
+                {
+                    if (snapshot.FileName == null)
+                        snapshot.Report("invalid-file-name");
+                    else if (!dconv.visitor.CanApplySemanticCorrection)
+                        snapshot.Report("semantic-analysis-disabled");
+                    else
+                        dconv.HoverSnapshot = snapshot;
+                }
                 dconv.ConvertToDom(cu, deferSemanticCorrection);
             }
             // Попытка поменять текст программы ниже сработает только для PascalABC.NET
@@ -314,10 +400,44 @@ namespace CodeCompletion
                 Warnings.Clear();
                 try
                 {
-                    string tmp = ParsersHelper.GetModifiedProgramm(Text);
-                    if (tmp != null)
+                    if (!Text.TrimEnd().EndsWith("end."))
                     {
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, ParseMode.Special, false);
+                    }
+
+                    if ((cu == null || ErrorsList.Count != 0) && !standardEnvironmentOnly)
+                    {
+                        foreach (var call in UnfinishedMemberCalls(Text))
+                        {
+                            ErrorsList.Clear();
+                            Warnings.Clear();
+                            // An empty unfinished argument list can be replaced without
+                            // shifting the coordinates of the rest of the document.
+                            string recoveredText = Text.Remove(call.Opening, 1).Insert(call.Opening, ";");
+                            var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, recoveredText,
+                                ErrorsList, Warnings, ParseMode.Normal, false);
+                            if (recovered != null && ErrorsList.Count == 0)
+                            {
+                                cu = recovered;
+                                break;
+                            }
+
+                            // For a program with unfinished arguments, the existing
+                            // prefix parser can still recover everything up to the call.
+                            var prefix = currentLanguage.Parser.GetCompilationUnit(FileName, Text.Substring(0, call.NameEnd),
+                                ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                            if (!(prefix is program_module) || ErrorsList.Count != 0) continue;
+                            cu = prefix;
+                            break;
+                        }
+                    }
+
+                    if (cu == null || ErrorsList.Count != 0)
+                    {
+                        var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, Text,
+                            ErrorsList, Warnings, ParseMode.CompletionPrefix, false);
+                        if (recovered != null && ErrorsList.Count == 0)
+                            cu = recovered;
                     }
 
                     ErrorsList.Clear();
@@ -359,6 +479,7 @@ namespace CodeCompletion
                     if (packageReferences == null) packageReferences = new NuGetIntelliSenseReferences();
                     preparedReferencePaths = packageReferences.Resolve(cu,
                         ReferenceContextChanged, RestorePackagesAutomatically);
+                    wpfReferences = packageReferences.WpfReferences;
                     PackageRestoreRequired = packageReferences.RestoreRequired;
                     preparedSourceFiles = new HashSet<string>(packageReferences.SourceFiles, StringComparer.OrdinalIgnoreCase);
                     // Reuse an unchanged module only in the same package graph.
@@ -378,6 +499,7 @@ namespace CodeCompletion
                 converter.AnalysisReferencePaths = preparedReferencePaths;
                 // Implicit standard modules must not retain a user's package graph.
                 if (!preparedSourceFiles.Contains(Path.GetFullPath(cu.file_name))) return true;
+                converter.WpfReferences = wpfReferences;
                 var paths = preparedReferencePaths;
                 if (paths.Count == 0)
                     return true;
@@ -415,12 +537,17 @@ namespace CodeCompletion
             if (currentLanguage == null)
                 return null;
 
-            var cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, new List<Error>(), new List<CompilerWarning>(), ParseMode.Normal, false);
-            
-            return cu;
+            lock (compilationLock)
+                return currentLanguage.Parser.GetCompilationUnit(FileName, Text, new List<Error>(), new List<CompilerWarning>(), ParseMode.Normal, false);
         }
 
         public DomConverter CompileAllIfNeed(string FileName, bool parse_only_interface=false)
+        {
+            lock (compilationLock)
+                return CompileAllIfNeedCore(FileName, parse_only_interface);
+        }
+
+        private DomConverter CompileAllIfNeedCore(string FileName, bool parse_only_interface)
         {
 #if PABCNET_MODERN
             if (!isDependencyController) { preparedReferencePaths = null; preparedSourceFiles = null; }
@@ -471,10 +598,17 @@ namespace CodeCompletion
 
                 if (comp_modules[FileName] == null)
                 {
-                    string tmp = ParsersHelper.GetModifiedProgramm(Text);
-                    if (tmp != null)
+                    if (!Text.TrimEnd().EndsWith("end."))
                     {
                         cu = currentLanguage.Parser.GetCompilationUnit(FileName, Text, ErrorsList, Warnings, ParseMode.Special, true);
+                    }
+
+                    if (cu == null || ErrorsList.Count != 0)
+                    {
+                        var recovered = currentLanguage.Parser.GetCompilationUnit(FileName, Text,
+                            ErrorsList, Warnings, ParseMode.CompletionPrefix, true);
+                        if (recovered != null && ErrorsList.Count == 0)
+                            cu = recovered;
                     }
 
                     ErrorsList.Clear();

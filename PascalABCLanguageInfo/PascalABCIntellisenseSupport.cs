@@ -237,83 +237,15 @@ namespace Languages.Pascal.Frontend.Data
 
         protected override string GetFullTypeName(Type ctn, bool no_alias = true)
         {
-            if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
-                return get_tuple_string(ctn);
-            if (IsPascalFunc(ctn) && !ctn.IsGenericTypeDefinition)
-                return getLambdaRepresentation(ctn, true, new List<string>());
-            TypeCode tc = Type.GetTypeCode(ctn);
-            if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
-                return ctn.Name;
-            if (!ctn.IsEnum)
-            {
-                switch (tc)
-                {
-                    case TypeCode.Object when ctn == typeof(object): return "Object";
-                    case TypeCode.Int32: return "integer";
-                    case TypeCode.Double: return "real";
-                    case TypeCode.Decimal: return "decimal";
-                    case TypeCode.Boolean: return "boolean";
-                    case TypeCode.String: return "string";
-                    case TypeCode.Char: return "char";
-                    case TypeCode.Byte: return "byte";
-                    case TypeCode.SByte: return "shortint";
-                    case TypeCode.Int16: return "smallint";
-                    case TypeCode.Int64: return "int64";
-                    case TypeCode.UInt16: return "word";
-                    case TypeCode.UInt32: return "longword";
-                    case TypeCode.UInt64: return "uint64";
-                    case TypeCode.Single: return "single";
-                }
-                if (ctn.IsPointer)
-                    if (ctn.FullName == "System.Void*")
-                        return "pointer";
-                    else
-                        return "^" + GetFullTypeName(ctn.GetElementType());
-            }
-            else
-                return GetDisplayTypeIdentifier(ctn, ctn.Name);
-            if (!no_alias)
-            {
-                if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                    return getLambdaRepresentation(ctn, true, new List<string>());
-                else if (ctn.Name.Contains("Action`"))
-                    return getLambdaRepresentation(ctn, false, new List<string>());
-                else if (ctn.Name == "IEnumerable`1")
-                    return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                else if (IsRuntimeTuple(ctn))
-                    return get_tuple_string(ctn);
-            }
-            int gen_pos = ctn.Name.IndexOf("`");
-            if (gen_pos != -1 || ctn.IsGenericType)
-            {
-                int len = ctn.GetGenericArguments().Length;
-                Type[] gen_ps = ctn.GetGenericArguments();
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append(GetDisplayTypeIdentifier(ctn, gen_pos == -1 ? ctn.Name : ctn.Name.Substring(0, gen_pos)));
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < len; i++)
-                {
-                    sb.Append(GetFullTypeName(gen_ps[i]));
-                    if (i < len - 1)
-                        sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                return sb.ToString();
-            }
-            if (ctn.IsArray)
-            {
-                var rank = ctn.GetArrayRank();
-                var strrank = rank > 1 ? "[" + new string(',', rank - 1) + "]" : "";
-                return $"array{strrank}" + " of " + GetFullTypeName(ctn.GetElementType());
-            }
-            if (ctn == Type.GetType("System.Void*")) return "pointer";
-            return GetDisplayTypeIdentifier(ctn, ctn.Name);
+            return FormatPascalReflectionType(ctn);
         }
 
         public override string GetShortTypeName(Type ctn, bool noalias = true)
         {
+            if (!noalias && (ctn.IsGenericType || ctn.IsArray || ctn == typeof(Action)))
+                return FormatPascalReflectionType(ctn);
             if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
-                return get_tuple_string(ctn);
+                return FormatPascalReflectionType(ctn);
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -346,40 +278,10 @@ namespace Languages.Pascal.Frontend.Data
             else return GetDisplayTypeIdentifier(ctn, ctn.Name);
             if (ctn.Name.Contains("`"))
             {
-                if (!noalias)
-                {
-                    if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                        return getLambdaRepresentation(ctn, true, new List<string>());
-                    else if (ctn.Name.Contains("Action`"))
-                        return getLambdaRepresentation(ctn, false, new List<string>());
-                    else if (ctn.Name == "IEnumerable`1")
-                        return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                    else if (IsRuntimeTuple(ctn))
-                        return get_tuple_string(ctn);
-                }
-                int len = ctn.GetGenericArguments().Length;
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
                 sb.Append(GetDisplayTypeIdentifier(ctn, ctn.Name.Substring(0, ctn.Name.IndexOf('`'))));
                 sb.Append(GenericTypesStartBracket);
-                if (!noalias)
-                {
-                    Type[] gen_ps = ctn.GetGenericArguments();
-                    for (int i = 0; i < len; i++)
-                    {
-                        sb.Append(GetFullTypeName(gen_ps[i]));
-                        if (i < len - 1)
-                            sb.Append(", ");
-                    }
-                }
                 sb.Append(GenericTypesEndBracket);
-                /*sb.Append('<');
-				for (int i=0; i<len; i++)
-				{
-					sb.Append('T');
-					if (i<len-1)
-					sb.Append(',');
-				}
-				sb.Append('>');*/
                 return sb.ToString();
             }
             if (ctn.IsArray)
@@ -436,27 +338,9 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
-            if (IsRuntimeTuple(scope.CompiledType) || IsPascalFunc(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
-                return GetSimpleDescriptionForCompiledType(scope, true);
-            string s = GetFullTypeName(scope.CompiledType);
-            ITypeScope[] instances = scope.GenericInstances;
-            if (instances.Length > 0)
-            {
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                int ind = s.IndexOf(GenericTypesStartBracket);
-                if (ind != -1) sb.Append(s.Substring(0, ind));
-                else
-                    sb.Append(s);
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < instances.Length; i++)
-                {
-                    sb.Append(GetSimpleDescriptionWithoutNamespace(instances[i]));
-                    //sb.Append(instances[i].Name);
-                    if (i < instances.Length - 1) sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                s = sb.ToString();
-            }
+            string s = FormatPascalScopeType(scope);
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalLambdaType(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
+                return s;
 
             switch (scope.ElemKind)
             {
@@ -893,6 +777,140 @@ namespace Languages.Pascal.Frontend.Data
                 }
             }
             return false;
+        }
+
+        public override LexicalContent GetLexicalContent(string text, int offset)
+        {
+            if (string.IsNullOrEmpty(text) || offset <= 0)
+                return LexicalContent.Code;
+            if (offset > text.Length)
+                offset = text.Length;
+
+            // Проходим текст от начала до каретки. Комментарии, директивы и строки
+            // пропускаем целиком; если дойдя до offset мы всё ещё внутри такой
+            // конструкции, значит мы находимся внутри неё.
+            int i = 0;
+            while (i < offset)
+            {
+                char c = text[i];
+
+                // Строчный комментарий // до конца строки
+                if (c == '/' && i + 1 < offset && text[i + 1] == '/')
+                {
+                    // Ищем конец строки только до offset: не нашли — мы внутри комментария
+                    int j = i + 2;
+                    while (j < offset && text[j] != '\r' && text[j] != '\n')
+                        j++;
+                    if (j >= offset)
+                        return LexicalContent.LineComment;
+                    i = j + 1;
+                    continue;
+                }
+
+                // Фигурные скобки: директива {$...} или блочный комментарий {...}
+                if (c == '{')
+                {
+                    LexicalContent kind = i + 1 < offset && text[i + 1] == '$'
+                        ? LexicalContent.Directive
+                        : LexicalContent.BlockComment;
+                    // Ищем закрывающую скобку только до offset
+                    int close = -1;
+                    for (int j = i + 1; j < offset; j++)
+                    {
+                        if (text[j] == '}')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return kind;
+                    i = close + 1;
+                    continue;
+                }
+
+                // Блочный комментарий (*...*)
+                if (c == '(' && i + 1 < offset && text[i + 1] == '*')
+                {
+                    // Ищем закрывающую пару *) только до offset
+                    int close = -1;
+                    for (int j = i + 2; j + 1 < offset; j++)
+                    {
+                        if (text[j] == '*' && text[j + 1] == ')')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return LexicalContent.BlockComment;
+                    i = close + 2;
+                    continue;
+                }
+
+                // Строковый литерал в апострофах
+                if (c == '\'')
+                {
+                    // Тройной апостроф в начале строки — многострочный литерал '''...'''
+                    if (i + 2 < offset && text[i + 1] == '\'' && text[i + 2] == '\'')
+                    {
+                        // После открывающих ''' до перевода строки допустимы только пробелы
+                        int j = i + 3;
+                        while (j < offset && text[j] == ' ')
+                            j++;
+                        if (j < offset && text[j] == '\r')
+                            j++;
+                        if (j < offset && text[j] == '\n')
+                        {
+                            // Ищем закрывающие ''' до offset
+                            int close = -1;
+                            for (int m = j + 1; m + 2 < offset; m++)
+                            {
+                                if (text[m] == '\'' && text[m + 1] == '\'' && text[m + 2] == '\'')
+                                {
+                                    close = m;
+                                    break;
+                                }
+                            }
+                            if (close < 0)
+                                return LexicalContent.StringLiteral;
+                            i = close + 3;
+                            continue;
+                        }
+                    }
+
+                    // Обычная строка в одну строку: '' — экранированный апостроф
+                    int k = i + 1;
+                    bool closed = false;
+                    while (k < offset)
+                    {
+                        char s = text[k];
+                        if (s == '\r' || s == '\n')
+                            break;
+                        if (s == '\'')
+                        {
+                            if (k + 1 < offset && text[k + 1] == '\'')
+                            {
+                                k += 2;
+                                continue;
+                            }
+                            closed = true;
+                            k++;
+                            break;
+                        }
+                        k++;
+                    }
+                    if (!closed && k >= offset)
+                        return LexicalContent.StringLiteral;
+                    i = k;
+                    continue;
+                }
+
+                i++;
+            }
+
+            // offset вне комментариев, директив и строковых литералов
+            return LexicalContent.Code;
         }
 
         private bool CheckForComment(string Text, int off, out int comment_position, out bool one_line_comment)

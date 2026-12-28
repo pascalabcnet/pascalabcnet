@@ -26,7 +26,8 @@ namespace CodeCompletion
         public static CompiledScope ptr_type;
         public static CompiledScope obj_type;
         public static CompiledScope void_type;
-        private static Dictionary<Type, CompiledScope> type_cache = new Dictionary<Type, CompiledScope>();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, CompiledScope> type_cache =
+            new System.Collections.Concurrent.ConcurrentDictionary<Type, CompiledScope>();
 
         private static readonly CompiledScope[] standardTypes;
 
@@ -1126,8 +1127,7 @@ namespace CodeCompletion
             if (si == null)
                 si = new SymInfo(t.Name, SymbolKind.Type, t.FullName);
             sc = new CompiledScope(si, t);
-        	type_cache[t] = sc;
-        	return sc;
+            return type_cache.GetOrAdd(t, sc);
         }
         
         // нужно, чтобы name у стандартных типов можно было задавать различное в зависимости от языка EVA

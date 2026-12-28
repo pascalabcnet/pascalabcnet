@@ -4,6 +4,7 @@ using PascalABCNet.LanguageServices;
 using PascalABCNet.PackageServices;
 using StreamJsonRpc;
 using Position = Microsoft.VisualStudio.LanguageServer.Protocol.Position;
+using Range = Microsoft.VisualStudio.LanguageServer.Protocol.Range;
 using LspCompletionItem = Microsoft.VisualStudio.LanguageServer.Protocol.CompletionItem;
 
 namespace PascalABCNet.LanguageServer;
@@ -79,7 +80,11 @@ internal sealed class PascalLanguageServerTarget
         _dispatcher.RunAsync(
             () => {
                 if (_languageService is PascalLanguageService service && request.InitializationOptions is Newtonsoft.Json.Linq.JObject options)
+                {
                     service.ManualPackageRestore = options.Value<bool?>("manualNuGetRestore") == true;
+                    if (options.Value<bool?>("warmup") == true)
+                        service.StartBackgroundWarmup();
+                }
                 return Task.FromResult(new InitializeResult
             {
                 Capabilities = new ServerCapabilities
@@ -114,17 +119,16 @@ internal sealed class PascalLanguageServerTarget
     public Task InitializedAsync(InitializedParams notification, CancellationToken cancellationToken) =>
         _dispatcher.RunAsync(() => Task.CompletedTask, cancellationToken);
 
+    // Lifecycle messages must remain available while didOpen is compiling.
     [JsonRpcMethod("shutdown")]
-    public Task<object?> ShutdownAsync(CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync<object?>(() => Task.FromResult<object?>(null), cancellationToken);
+    public Task<object?> ShutdownAsync() => Task.FromResult<object?>(null);
 
     [JsonRpcMethod("exit")]
-    public Task ExitAsync(CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(() =>
-        {
-            _exitSignal.TrySetResult(true);
-            return Task.CompletedTask;
-        }, cancellationToken);
+    public Task ExitAsync()
+    {
+        _exitSignal.TrySetResult(true);
+        return Task.CompletedTask;
+    }
 
     [JsonRpcMethod("textDocument/didOpen", UseSingleObjectParameterDeserialization = true)]
     public Task DidOpenAsync(
@@ -346,18 +350,18 @@ internal sealed class PascalLanguageServerTarget
     // registered plugin source; without a plugin both requests return no items.
     [JsonRpcMethod("textDocument/inlineCompletion", UseSingleObjectParameterDeserialization = true)]
     public Task<InlineCompletionResultDto> InlineCompletionAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken) =>
         InlineCompletionCoreAsync(request, cancellationToken);
 
     [JsonRpcMethod("pascalabc/inlineCompletion", UseSingleObjectParameterDeserialization = true)]
     public Task<InlineCompletionResultDto> CustomInlineCompletionAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken) =>
         InlineCompletionCoreAsync(request, cancellationToken);
 
     private async Task<InlineCompletionResultDto> InlineCompletionCoreAsync(
-        InlineCompletionParamsDto request,
+        TextDocumentPositionParams request,
         CancellationToken cancellationToken)
     {
         var empty = new InlineCompletionResultDto();
@@ -406,16 +410,35 @@ internal sealed class PascalLanguageServerTarget
         try
         {
             var text = await provider.GetCompletionAsync(snapshot, timeout.Token).ConfigureAwait(false);
+            // A provider may swallow the cancellation and answer late; the client
+            // cancellation contract still wins: RequestCancelled (-32800).
+            cancellationToken.ThrowIfCancellationRequested();
 
             return string.IsNullOrEmpty(text)
                 ? empty
                 : new InlineCompletionResultDto
                 {
-                    Items = new[] { new InlineCompletionItemDto { InsertText = text } }
+                    Items = new[]
+                    {
+                        new InlineCompletionItemDto
+                        {
+                            InsertText = text,
+                            Range = new Range
+                            {
+                                Start = new Position(position.Line, position.Character),
+                                End = new Position(position.Line, position.Character)
+                            }
+                        }
+                    }
                 };
         }
         catch (OperationCanceledException)
         {
+            // Client cancellation fails the request with RequestCancelled (-32800)
+            // everywhere (queued or running). Only the server-side timeout
+            // degrades to an empty result.
+            if (cancellationToken.IsCancellationRequested)
+                throw;
             return empty;
         }
         catch (Exception exception)

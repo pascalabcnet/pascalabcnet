@@ -186,13 +186,94 @@ Check(
     signatureTask.Result?.Signatures.Any(signature => signature.Parameters.Count > 0) == true,
     "LanguageServices signature help contains parameters");
 
+long cachedHoverCount = DomSyntaxTreeVisitor.SemanticCompilationCount;
+Check((await languageService.GetHoverAsync(documentId, hoverOffset))?.Contents.Contains("Substring") == true,
+    "Hover uses the already analyzed document");
+Check(DomSyntaxTreeVisitor.SemanticCompilationCount == cachedHoverCount,
+    "Hover does not compile an already analyzed document");
+
+const string hoverEditId = "file:///HoverDuringEditing.pas";
+const string hoverEditFile = "HoverDuringEditing.pas";
+const string hoverEditSource = "begin var s := 'abc'; var x := s.Substring(1); end.";
+const string unfinishedHoverEdit = "begin var s := 'abc'; var x := s.Substring( end.";
+var hoverEditOffset = hoverEditSource.IndexOf("Substring", StringComparison.Ordinal) + 2;
+Check((await languageService.OpenOrUpdateDocumentAsync(hoverEditId, hoverEditFile, hoverEditSource, 1)).IsCompiled,
+    "Hover editing fixture has an initial model");
+await languageService.QueueDocumentUpdateAsync(hoverEditId, hoverEditFile, unfinishedHoverEdit, 2);
+long dirtyHoverCount = DomSyntaxTreeVisitor.SemanticCompilationCount;
+Check((await languageService.GetHoverAsync(hoverEditId, hoverEditOffset))?.Contents.Contains("Substring") == true,
+    "Hover in an unfinished call uses the previous model before background analysis");
+Check((await languageService.GetHoverAsync(documentId, hoverOffset))?.Contents.Contains("Substring") == true,
+    "Hover still works while another document is dirty");
+Check(DomSyntaxTreeVisitor.SemanticCompilationCount == dirtyHoverCount,
+    "Hover does not synchronously flush the pending analysis queue");
+
+const string changedHoverEdit = "begin var s := 42; Println(s); end.";
+await languageService.QueueDocumentUpdateAsync(hoverEditId, hoverEditFile, changedHoverEdit, 3);
+var declarationOffset = changedHoverEdit.IndexOf("s :=", StringComparison.Ordinal);
+HoverInfo? updatedHover = null;
+for (int attempt = 0; attempt < 100; attempt++)
+{
+    await Task.Delay(50);
+    updatedHover = await languageService.GetHoverAsync(hoverEditId, declarationOffset);
+    if (updatedHover?.Contents.Contains("var s: integer") == true)
+        break;
+}
+Check(updatedHover?.Contents.Contains("var s: integer") == true,
+    "The background analysis refreshes hover after the edit");
+await languageService.CloseDocumentAsync(hoverEditId);
+
+const string shiftedId = "file:///ShiftedHover.pas";
+const string shiftedFile = "ShiftedHover.pas";
+const string originalScopes = """
+procedure FirstScopeX;
+begin
+  var localValue := 12345;
+  Println(localValue);
+end;
+procedure SecondScope;
+begin
+  var localValue := 'abc';
+  Println(localValue);
+end;
+begin end.
+""";
+const string shiftedScopes = "\n\n\n\n\n" + originalScopes;
+var shiftedOffset = shiftedScopes.IndexOf("localValue);", StringComparison.Ordinal);
+await languageService.OpenOrUpdateDocumentAsync(shiftedId, shiftedFile, originalScopes, 1);
+var secondOffset = originalScopes.LastIndexOf("localValue);", StringComparison.Ordinal);
+Check((await languageService.GetHoverAsync(shiftedId, secondOffset))?.Contents.Contains("localValue: string") == true,
+    "Before the edit this position belongs to the second procedure");
+await languageService.QueueDocumentUpdateAsync(shiftedId, shiftedFile, shiftedScopes, 2);
+var shiftedHover = await languageService.GetHoverAsync(shiftedId, shiftedOffset);
+Check(shiftedHover == null || shiftedHover.Contents.Contains("localValue: integer"),
+    "Hover never borrows the other procedure's local after a line shift: " + shiftedHover?.Contents);
+await languageService.CloseDocumentAsync(shiftedId);
+
+const string unfinishedChainId = "file:///UnfinishedHoverChain.pas";
+const string unfinishedChain = """
+begin
+  var a := [12, 5, 8];
+  var b := a.Where(x -> x mod 2 = 0).GroupBy(
+  b.Println;
+end.
+""";
+await languageService.OpenOrUpdateDocumentAsync(unfinishedChainId, "UnfinishedHoverChain.pas", unfinishedChain, 1);
+long unfinishedHoverCount = DomSyntaxTreeVisitor.SemanticCompilationCount;
+Check((await languageService.GetHoverAsync(unfinishedChainId,
+    unfinishedChain.IndexOf("GroupBy(", StringComparison.Ordinal) + 2))?.Contents.Contains("GroupBy") == true,
+    "Opening an unfinished chained call builds a model for hover without signature help");
+Check(DomSyntaxTreeVisitor.SemanticCompilationCount == unfinishedHoverCount,
+    "Hover on a newly opened unfinished call does not compile");
+await languageService.CloseDocumentAsync(unfinishedChainId);
+
 var reverseFile = Path.Combine(Path.GetTempPath(), $"ArrayReverseHover_{Guid.NewGuid():N}.pas");
 var reverseId = new Uri(reverseFile).AbsoluteUri;
 const string reverseSource = "begin var values: array of byte; values.Reverse; end.";
 await languageService.OpenOrUpdateDocumentAsync(reverseId, reverseFile, reverseSource, version: 1);
 var reverseHover = await languageService.GetHoverAsync(
     reverseId, reverseSource.IndexOf("Reverse", StringComparison.Ordinal) + 1);
-Check(reverseHover?.Contents.Contains("array of byte) function Reverse<byte>(): sequence of byte;",
+Check(reverseHover?.Contents.Contains("array of byte) function Reverse: sequence of byte;",
     StringComparison.Ordinal) == true, "Array Reverse hover infers byte on .NET 10");
 
 var anonymousFile = Path.Combine(Path.GetTempPath(), $"SemanticHover_{Guid.NewGuid():N}.pas");
@@ -304,6 +385,12 @@ begin
   if c.
 end.
 """;
+var ifPrefixErrors = new List<Error>();
+var ifPrefixWarnings = new List<CompilerWarning>();
+Check(language.Parser.GetCompilationUnit("IfCharCompletion.pas",
+    ifCharSource[..(ifCharSource.IndexOf("c.", StringComparison.Ordinal) + 1)],
+    ifPrefixErrors, ifPrefixWarnings, ParseMode.CompletionPrefix, false) is not null &&
+    ifPrefixErrors.Count == 0, "Prefix parser accepts the unfinished if condition");
 await languageService.QueueDocumentUpdateAsync(ifCharId, "IfCharCompletion.pas", ifCharSource, version: 1);
 var ifCharItems = await languageService.GetCompletionAfterDotAsync(
     ifCharId, ifCharSource.IndexOf("c.", StringComparison.Ordinal) + 2);
@@ -560,6 +647,10 @@ Check(
     "Consumer completion initially contains Foo from dependency A");
 
 File.WriteAllText(dependencyFileName, dependencyBrokenSource);
+long dependencyHoverCount = DomSyntaxTreeVisitor.SemanticCompilationCount;
+await languageService.GetHoverAsync(consumerDocumentId, dependencyMemberOffset + 1);
+Check(DomSyntaxTreeVisitor.SemanticCompilationCount == dependencyHoverCount,
+    "Hover does not rebuild a document when a dependency's disk stamp changes");
 var brokenDependency = await languageService.OpenOrUpdateDocumentAsync(
     dependencyDocumentId,
     dependencyFileName,

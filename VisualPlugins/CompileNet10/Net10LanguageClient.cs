@@ -19,7 +19,7 @@ namespace VisualPascalABCPlugins
         event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged;
         bool IsRestoringPackages { get; }
         Task CancelPackageRestoreAsync();
-        Task StartAsync();
+        Task StartAsync(bool warmup = false);
         Task NotifyAsync(string method, object parameters);
         Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken));
         Task StopAsync();
@@ -61,7 +61,7 @@ namespace VisualPascalABCPlugins
             this.configureStartInfo = configureStartInfo;
         }
 
-        public async Task StartAsync()
+        public async Task StartAsync(bool warmup = false)
         {
             string assembly = Path.Combine(runtimeDirectory, "PascalABCNet.LanguageServer.dll");
             if (!File.Exists(assembly)) throw new FileNotFoundException("Не найден LanguageServer .NET 10", assembly);
@@ -91,7 +91,7 @@ namespace VisualPascalABCPlugins
             {
                 processId = Process.GetCurrentProcess().Id,
                 rootUri = new Uri(runtimeDirectory + Path.DirectorySeparatorChar).AbsoluteUri,
-                capabilities = new { }, initializationOptions = new { manualNuGetRestore }
+                capabilities = new { }, initializationOptions = new { manualNuGetRestore, warmup }
             }).ConfigureAwait(false);
             await NotifyAsync("initialized", new { }).ConfigureAwait(false);
         }

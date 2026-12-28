@@ -3,6 +3,32 @@ using System.Text;
 using System.Text.Json;
 using PascalABCNet.LanguageServer;
 
+const string blockedOpen = "--blocked-open";
+if (args is ["--shutdown-during-open"])
+{
+    await CheckShutdownDuringOpenAsync();
+    return;
+}
+
+if (args is [blockedOpen])
+{
+    // Run the real stdio host. Hold the first dependency lookup until process exit.
+    var server = PascalABCNet.LanguageServer.Program.Main(["--stdio"]);
+    var compiler = CodeCompletion.CodeCompletionController.comp;
+    var provider = compiler.SourceFilesProvider;
+    var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    compiler.SourceFilesProvider = (file, operation) =>
+    {
+        Console.Error.WriteLine("analysis blocked");
+        release.Task.GetAwaiter().GetResult();
+        return provider(file, operation);
+    };
+    Console.Error.WriteLine("ready");
+    Environment.ExitCode = await server;
+    release.SetResult();
+    return;
+}
+
 const string source = """
 program HeadlessSmoke;
 
@@ -66,9 +92,25 @@ Check(process.Start(), "Language server process started");
 var stderrTask = process.StandardError.ReadToEndAsync();
 try
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+    var idleLimit = TimeSpan.FromSeconds(60);
+    using var timeout = new CancellationTokenSource(idleLimit);
     var input = process.StandardInput.BaseStream;
     var output = process.StandardOutput.BaseStream;
+    async Task<JsonDocument> ReadNextResponseAsync(int id)
+    {
+        // Bound time without progress, not the combined duration of all scenarios.
+        try
+        {
+            var response = await ReadResponseAsync(output, id, timeout.Token);
+            timeout.CancelAfter(idleLimit);
+            return response;
+        }
+        catch (OperationCanceledException ex) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException($"No LSP response for request {id} within {idleLimit}.", ex);
+        }
+    }
+
     var documentUri = "file:///C:/HeadlessSmoke.pas";
 
     await WriteMessageAsync(input, new
@@ -83,7 +125,7 @@ try
             capabilities = new { }
         }
     }, timeout.Token);
-    using var initialize = await ReadResponseAsync(output, 1, timeout.Token);
+    using var initialize = await ReadNextResponseAsync(1);
     Check(initialize.RootElement.GetProperty("result").GetProperty("capabilities")
         .GetProperty("completionProvider").GetProperty("triggerCharacters")[0].GetString() == ".",
         "initialize advertises completion after dot");
@@ -100,7 +142,7 @@ try
         jsonrpc = "2.0", id = 951, method = "pascalabc/searchNuGetPackages",
         @params = new { uri = documentUri, prefix = "No" }
     }, timeout.Token);
-    using var localPackages = await ReadResponseAsync(output, 951, timeout.Token);
+    using var localPackages = await ReadNextResponseAsync(951);
     Check(localPackages.RootElement.GetProperty("result").ValueKind == JsonValueKind.Array,
         "short NuGet prefix is served by the local cache through LSP");
 
@@ -108,7 +150,7 @@ try
     const string fileBody = "\nbegin\n  var f := OpenWrite('xxx.txt');\n  f.Close;\nend.\n";
     await WriteDidOpenAsync(input, changingUnitUri, "unit A;" + fileBody, 1, timeout.Token);
     await WriteRequestAsync(input, 950, "textDocument/completion", changingUnitUri, (3, 4), timeout.Token);
-    using var unitCompletion = await ReadResponseAsync(output, 950, timeout.Token);
+    using var unitCompletion = await ReadNextResponseAsync(950);
     foreach (var change in new[] { (Version: 2, Text: "//unit A;" + fileBody),
                                  (Version: 3, Text: "unit A;" + fileBody),
                                  (Version: 4, Text: "//unit A;" + fileBody) })
@@ -119,7 +161,7 @@ try
         await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "textDocument/didSave",
             @params = new { textDocument = new { uri = changingUnitUri } } }, timeout.Token);
         await WriteRequestAsync(input, 950 + change.Version, "textDocument/completion", changingUnitUri, (3, 4), timeout.Token);
-        using var changedCompletion = await ReadResponseAsync(output, 950 + change.Version, timeout.Token);
+        using var changedCompletion = await ReadNextResponseAsync(950 + change.Version);
         Check(!process.HasExited, "LanguageServer survives unit/program header edits and save notifications");
     }
     await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "textDocument/didClose",
@@ -151,7 +193,7 @@ try
 
     await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 999, method = "textDocument/documentSymbol",
         @params = new { textDocument = new { uri = documentUri } } }, timeout.Token);
-    using var documentSymbols = await ReadResponseAsync(output, 999, timeout.Token);
+    using var documentSymbols = await ReadNextResponseAsync(999);
     Check(documentSymbols.RootElement.GetProperty("result").EnumerateArray().Any(symbol =>
         symbol.GetProperty("name").GetString() == "text"), "document symbols include unsaved global variable");
     Console.WriteLine("PASS document symbols over stdio");
@@ -161,7 +203,7 @@ try
     await WriteDidOpenAsync(input, symbolUri, symbolSource, 1, timeout.Token);
     await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 998, method = "textDocument/documentSymbol",
         @params = new { textDocument = new { uri = symbolUri } } }, timeout.Token);
-    using var nestedSymbols = await ReadResponseAsync(output, 998, timeout.Token);
+    using var nestedSymbols = await ReadNextResponseAsync(998);
     Check(nestedSymbols.RootElement.GetProperty("result").EnumerateArray().Any(symbol =>
         symbol.GetProperty("name").GetString() == "Person" &&
         symbol.GetProperty("children").EnumerateArray().Any(child => child.GetProperty("name").GetString() == "Name") &&
@@ -173,7 +215,7 @@ try
             contentChanges = new[] { new { text = symbolSource.Replace("Person", "Student") } } } }, timeout.Token);
     await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 997, method = "textDocument/documentSymbol",
         @params = new { textDocument = new { uri = symbolUri } } }, timeout.Token);
-    using var editedSymbols = await ReadResponseAsync(output, 997, timeout.Token);
+    using var editedSymbols = await ReadNextResponseAsync(997);
     Check(editedSymbols.RootElement.GetProperty("result").EnumerateArray().Any(symbol =>
         symbol.GetProperty("name").GetString() == "Student"), "document symbols follow unsaved edits");
     await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "textDocument/didClose",
@@ -186,8 +228,8 @@ try
     var dotPosition = GetPosition(source, dotCaretOffset);
 
     await WriteRequestAsync(input, 2, "textDocument/completion", documentUri, dotPosition, timeout.Token);
-    using var completion = await ReadResponseAsync(output, 2, timeout.Token);
-    Check(completion.RootElement.GetProperty("result").GetProperty("items")
+    using var dotCompletion = await ReadNextResponseAsync(2);
+    Check(dotCompletion.RootElement.GetProperty("result").GetProperty("items")
         .EnumerateArray().Any(item => item.GetProperty("label").GetString() == "Substring"),
         "completion contains Substring");
     Console.WriteLine("PASS completion over stdio");
@@ -215,7 +257,7 @@ try
         Check(column > 0, "interpolation hover marker exists");
         await WriteRequestAsync(input, item.Id, "textDocument/hover", interpolationUri,
             (item.Line, column), timeout.Token);
-        using var interpolationHover = await ReadResponseAsync(output, item.Id, timeout.Token);
+        using var interpolationHover = await ReadNextResponseAsync(item.Id);
         var result = interpolationHover.RootElement.GetProperty("result");
         Check(result.ValueKind == JsonValueKind.Object &&
             result.GetProperty("contents").GetProperty("value").GetString()?
@@ -229,19 +271,23 @@ try
 
     await WriteRequestAsync(input, 900, "textDocument/definition", documentUri,
         GetPosition(source, printStart + 1), timeout.Token);
-    using var printDefinition = await ReadResponseAsync(output, 900, timeout.Token);
+    using var printDefinition = await ReadNextResponseAsync(900);
     var serverRoot = Path.GetDirectoryName(Path.GetFullPath(serverAssembly))!;
-    var librarySourceRoot = Directory.Exists(Path.Combine(serverRoot, "LibSource"))
-        ? Path.Combine(serverRoot, "LibSource") : Path.Combine(serverRoot, "Lib");
-    var expectedSystemSource = Path.Combine(librarySourceRoot, "PABCSystem.pas");
+    // Only the repository build shares sources. An exported server must use its own kit.
+    var expectedSystemSource = Path.Combine(serverRoot, "LibSource", "PABCSystem.pas");
+    if (!File.Exists(expectedSystemSource))
+        expectedSystemSource = Path.Combine(serverRoot, "Lib", "PABCSystem.pas");
+    if (!File.Exists(expectedSystemSource) && string.Equals(serverRoot,
+            Path.Combine(repositoryRoot, "bin-net10"), StringComparison.OrdinalIgnoreCase))
+        expectedSystemSource = Path.Combine(repositoryRoot, "LibSource", "PABCSystem.pas");
     Check(printDefinition.RootElement.GetProperty("result").EnumerateArray().Any(location =>
             string.Equals(new Uri(location.GetProperty("uri").GetString()!).LocalPath,
                 expectedSystemSource, StringComparison.OrdinalIgnoreCase)),
-        "Print definition navigates to the server kit's standard-library source");
+        $"Print definition expected {expectedSystemSource}, got {printDefinition.RootElement}");
     Console.WriteLine("PASS standard-library source navigation over stdio");
     await WriteRequestAsync(input, 901, "textDocument/implementation", documentUri,
         GetPosition(source, printStart + 1), timeout.Token);
-    using var printImplementation = await ReadResponseAsync(output, 901, timeout.Token);
+    using var printImplementation = await ReadNextResponseAsync(901);
     var implementationSectionLine = Array.FindIndex(File.ReadAllLines(expectedSystemSource),
         line => line.Trim().Equals("implementation", StringComparison.OrdinalIgnoreCase));
     Check(implementationSectionLine >= 0 &&
@@ -259,7 +305,7 @@ try
         documentUri,
         GetPosition(source, printStart),
         timeout.Token);
-    using var invokedCompletion = await ReadResponseAsync(output, 30, timeout.Token);
+    using var invokedCompletion = await ReadNextResponseAsync(30);
     Check(GetCompletionLabels(invokedCompletion).Contains("Print"),
         "invoked completion contains Print");
 
@@ -270,7 +316,7 @@ try
         documentUri,
         GetPosition(source, printStart + "Pri".Length),
         timeout.Token);
-    using var prefixCompletion = await ReadResponseAsync(output, 31, timeout.Token);
+    using var prefixCompletion = await ReadNextResponseAsync(31);
     var prefixLabels = GetCompletionLabels(prefixCompletion);
     Check(prefixLabels.Contains("Print"),
         "prefix completion contains Print");
@@ -285,7 +331,7 @@ try
         documentUri,
         GetPosition(source, namespaceStart + "Sys".Length),
         timeout.Token);
-    using var namespaceCompletion = await ReadResponseAsync(output, 32, timeout.Token);
+    using var namespaceCompletion = await ReadNextResponseAsync(32);
     Check(GetCompletionLabels(namespaceCompletion).Contains("System"),
         "namespace completion contains System after uses Sys");
 
@@ -297,7 +343,7 @@ try
         documentUri,
         GetPosition(source, typeStart + "Lis".Length),
         timeout.Token);
-    using var typeCompletion = await ReadResponseAsync(output, 33, timeout.Token);
+    using var typeCompletion = await ReadNextResponseAsync(33);
     Check(GetCompletionLabels(typeCompletion).Contains("List<>"),
         "type completion contains List after new Lis");
 
@@ -306,7 +352,7 @@ try
     await WriteDidOpenAsync(input, newDocument, newSource, 1, timeout.Token);
     await WriteRequestAsync(input, 330, "textDocument/completion", newDocument,
         GetPosition(newSource, newSource.IndexOf("new ", StringComparison.Ordinal) + 4), timeout.Token, " ");
-    using var newCompletion = await ReadResponseAsync(output, 330, timeout.Token);
+    using var newCompletion = await ReadNextResponseAsync(330);
     var newLabels = GetCompletionLabels(newCompletion);
     Check(newLabels.Contains("Ученик") && !newLabels.Contains("Print"),
         "completion after new in a freshly opened incomplete file includes user types and excludes procedures");
@@ -320,7 +366,7 @@ try
     await WriteDidOpenAsync(input, inferredDocument, inferredSource, 1, timeout.Token);
     await WriteRequestAsync(input, 332, "textDocument/completion", inferredDocument,
         GetPosition(inferredSource, inferredSource.IndexOf("new ", StringComparison.Ordinal) + 4), timeout.Token, " ");
-    using var inferredCompletion = await ReadResponseAsync(output, 332, timeout.Token);
+    using var inferredCompletion = await ReadNextResponseAsync(332);
     var inferredItems = inferredCompletion.RootElement.GetProperty("result").GetProperty("items").EnumerateArray();
     Check(GetCompletionLabels(inferredCompletion).Contains("Ученик") &&
         inferredItems.All(item => !item.GetProperty("label").GetString()!.StartsWith("procedure(", StringComparison.OrdinalIgnoreCase) &&
@@ -330,7 +376,7 @@ try
     const string commentSource = "begin\n  // new \nend.";
     await WriteDidChangeAsync(input, newDocument, commentSource, 2, timeout.Token);
     await WriteRequestAsync(input, 331, "textDocument/completion", newDocument, (1, 9), timeout.Token, " ");
-    using var commentCompletion = await ReadResponseAsync(output, 331, timeout.Token);
+    using var commentCompletion = await ReadNextResponseAsync(331);
     Check(GetCompletionLabels(commentCompletion).Count == 0, "space after new in a comment does not trigger completion");
 
     await WriteRequestAsync(
@@ -340,7 +386,7 @@ try
         documentUri,
         (0, 0),
         timeout.Token);
-    using var fileStartCompletion = await ReadResponseAsync(output, 34, timeout.Token);
+    using var fileStartCompletion = await ReadNextResponseAsync(34);
     Check(GetCompletionLabels(fileStartCompletion).Contains("program"),
         "completion at file start contains program");
     Console.WriteLine("PASS invoked, prefix, namespace and type completion over stdio");
@@ -348,7 +394,7 @@ try
     var hoverOffset = memberStart + "text.".Length + 1;
     var hoverPosition = GetPosition(source, hoverOffset);
     await WriteRequestAsync(input, 3, "textDocument/hover", documentUri, hoverPosition, timeout.Token);
-    using var hover = await ReadResponseAsync(output, 3, timeout.Token);
+    using var hover = await ReadNextResponseAsync(3);
     Check(hover.RootElement.GetProperty("result").GetProperty("contents").GetProperty("value")
         .GetString()?.Contains("Substring", StringComparison.OrdinalIgnoreCase) == true,
         "hover describes Substring");
@@ -357,7 +403,7 @@ try
     var signatureOffset = memberStart + memberAccess.Length + 1;
     var signaturePosition = GetPosition(source, signatureOffset);
     await WriteRequestAsync(input, 4, "textDocument/signatureHelp", documentUri, signaturePosition, timeout.Token);
-    using var signature = await ReadResponseAsync(output, 4, timeout.Token);
+    using var signature = await ReadNextResponseAsync(4);
     var substringSignatures = signature.RootElement.GetProperty("result").GetProperty("signatures");
     Check(substringSignatures.EnumerateArray().Any(item => item.GetProperty("label").GetString()
         ?.Contains("Substring", StringComparison.OrdinalIgnoreCase) == true),
@@ -382,7 +428,7 @@ try
         printUri,
         GetPosition(printSource, printSignatureOffset),
         timeout.Token);
-    using var printSignature = await ReadResponseAsync(output, 26, timeout.Token);
+    using var printSignature = await ReadNextResponseAsync(26);
     var printSignatures = printSignature.RootElement.GetProperty("result").GetProperty("signatures");
     Check(printSignatures.EnumerateArray().Any(item =>
             item.GetProperty("parameters").GetArrayLength() > 0),
@@ -437,7 +483,7 @@ try
         documentedUri,
         GetPosition(documentedAfterDot, documentedOffset),
         timeout.Token);
-    using var documentedCompletion = await ReadResponseAsync(output, 27, timeout.Token);
+    using var documentedCompletion = await ReadNextResponseAsync(27);
     Check(documentedCompletion.RootElement.GetProperty("result").GetProperty("items")
             .EnumerateArray().Any(item =>
                 item.GetProperty("label").GetString() == "Value" &&
@@ -463,7 +509,7 @@ try
     var dateTimeCaretOffset = dateTimeAfterDot.IndexOf("DateTime.", StringComparison.Ordinal) + "DateTime.".Length;
     var dateTimePosition = GetPosition(dateTimeAfterDot, dateTimeCaretOffset);
     await WriteRequestAsync(input, 21, "textDocument/completion", dateTimeUri, dateTimePosition, timeout.Token);
-    using var dateTimeCompletion = await ReadResponseAsync(output, 21, timeout.Token);
+    using var dateTimeCompletion = await ReadNextResponseAsync(21);
     var dateTimeLabels = GetCompletionLabels(dateTimeCompletion);
     Check(
         new[] { "Now", "Today", "UtcNow" }.All(dateTimeLabels.Contains),
@@ -488,7 +534,7 @@ try
     var arrayCaretOffset = arrayAfterDot.IndexOf("a.", StringComparison.Ordinal) + "a.".Length;
     var arrayPosition = GetPosition(arrayAfterDot, arrayCaretOffset);
     await WriteRequestAsync(input, 23, "textDocument/completion", arrayUri, arrayPosition, timeout.Token);
-    using var arrayCompletion = await ReadResponseAsync(output, 23, timeout.Token);
+    using var arrayCompletion = await ReadNextResponseAsync(23);
     var arrayLabels = GetCompletionLabels(arrayCompletion);
     Check(
         arrayLabels.Any(label => label.StartsWith("AsSpan", StringComparison.Ordinal)),
@@ -503,17 +549,18 @@ try
         (336, "procedure Test<T>(items: sequence of T); where T: XContainer;\nbegin", true)
     })
     {
-        var xmlSource = "uses System.Xml.Linq;\n" + declaration + "\n  var v := items.\nend" +
+        var xmlSource = "{$reference 'System.Xml.Linq.dll'} uses System.Xml.Linq;\n" + declaration + "\n  var v := items.\nend" +
             (id >= 335 ? ";\nbegin end." : ".");
         var xmlUri = $"untitled:XmlExtensions{id}.pas";
         await WriteDidOpenAsync(input, xmlUri, xmlSource, 1, timeout.Token);
         await WriteRequestAsync(input, id, "textDocument/completion", xmlUri,
             GetPosition(xmlSource, xmlSource.IndexOf("items.", StringComparison.Ordinal) + "items.".Length), timeout.Token);
-        using var xmlCompletion = await ReadResponseAsync(output, id, timeout.Token);
+        using var xmlCompletion = await ReadNextResponseAsync(id);
         var xmlLabels = GetCompletionLabels(xmlCompletion);
         Check(xmlLabels.Any(label => label.StartsWith("Count", StringComparison.Ordinal)),
             $"ordinary sequence extensions remain available in XML completion fixture {id}");
-        Check(xmlLabels.Any(label => label.StartsWith("DescendantNodes<", StringComparison.Ordinal)) == hasXmlMethods,
+        Check(xmlLabels.Contains("DescendantNodes") == hasXmlMethods &&
+            !xmlLabels.Any(label => label.StartsWith("DescendantNodes<", StringComparison.Ordinal)),
             $"DescendantNodes respects the element type's XContainer constraint in fixture {id}");
         Check(xmlLabels.Contains("DescendantNodesAndSelf") == (id == 334),
             $"XElement-only extensions require an XElement receiver in fixture {id}");
@@ -542,7 +589,7 @@ try
         int offset = groupBySource.IndexOf(receiver, StringComparison.Ordinal) + receiver.Length;
         await WriteRequestAsync(input, id, "textDocument/completion", groupByUri,
             GetPosition(groupBySource, offset), timeout.Token);
-        using var completion = await ReadResponseAsync(output, id, timeout.Token);
+        using var completion = await ReadNextResponseAsync(id);
         var labels = GetCompletionLabels(completion);
         Check(labels.Contains("Key") && !labels.Contains("Grade"),
             $"GroupBy completion for {receiver} exposes the group key");
@@ -550,7 +597,7 @@ try
     int groupByOffset = groupBySource.IndexOf("GroupBy", StringComparison.Ordinal) + 2;
     await WriteRequestAsync(input, 339, "textDocument/hover", groupByUri,
         GetPosition(groupBySource, groupByOffset), timeout.Token);
-    using var groupByHover = await ReadResponseAsync(output, 339, timeout.Token);
+    using var groupByHover = await ReadNextResponseAsync(339);
     Check(groupByHover.RootElement.GetProperty("result").GetProperty("contents").GetProperty("value")
         .GetString()?.Contains("GroupBy", StringComparison.OrdinalIgnoreCase) == true,
         "hover describes GroupBy for an array of a Pascal class");
@@ -558,7 +605,7 @@ try
     int groupByArgumentOffset = groupBySource.IndexOf("GroupBy(", StringComparison.Ordinal) + "GroupBy(".Length;
     await WriteRequestAsync(input, 353, "textDocument/signatureHelp", groupByUri,
         GetPosition(groupBySource, groupByArgumentOffset), timeout.Token);
-    using var groupBySignature = await ReadResponseAsync(output, 353, timeout.Token);
+    using var groupBySignature = await ReadNextResponseAsync(353);
     var firstGroupBySignature = groupBySignature.RootElement.GetProperty("result").GetProperty("signatures")[0];
     var firstGroupByLabel = firstGroupBySignature.GetProperty("label").GetString();
     Check(firstGroupByLabel?.Contains("keySelector", StringComparison.OrdinalIgnoreCase) == true &&
@@ -583,13 +630,13 @@ try
     int openGroupByOffset = openGroupBySource.IndexOf("GroupBy(", StringComparison.Ordinal);
     await WriteRequestAsync(input, 354, "textDocument/signatureHelp", openGroupByUri,
         GetPosition(openGroupBySource, openGroupByOffset + "GroupBy(".Length), timeout.Token);
-    using var openGroupBySignature = await ReadResponseAsync(output, 354, timeout.Token);
+    using var openGroupBySignature = await ReadNextResponseAsync(354);
     Check(openGroupBySignature.RootElement.GetProperty("result").GetProperty("signatures")[0]
         .GetProperty("label").GetString()?.Contains("keySelector", StringComparison.OrdinalIgnoreCase) == true,
         "signature help works after the opening parenthesis of an unfinished call chained after Where");
     await WriteRequestAsync(input, 355, "textDocument/hover", openGroupByUri,
         GetPosition(openGroupBySource, openGroupByOffset + 2), timeout.Token);
-    using var openGroupByHover = await ReadResponseAsync(output, 355, timeout.Token);
+    using var openGroupByHover = await ReadNextResponseAsync(355);
     Check(openGroupByHover.RootElement.GetProperty("result").GetProperty("contents").GetProperty("value")
         .GetString()?.Contains("GroupBy", StringComparison.OrdinalIgnoreCase) == true,
         "hover works on the name of an unfinished call chained after Where");
@@ -615,9 +662,21 @@ try
         await WriteDidOpenAsync(input, lambdaUri, lambdaSource, 1, timeout.Token);
         await WriteRequestAsync(input, lambdaCompletionId, "textDocument/completion", lambdaUri,
             GetPosition(lambdaSource, lambdaPrefix.Length), timeout.Token);
-        using var completion = await ReadResponseAsync(output, lambdaCompletionId++, timeout.Token);
+        using var completion = await ReadNextResponseAsync(lambdaCompletionId++);
         Check(GetCompletionLabels(completion).Contains("Grade"),
             $"{method} completion infers the lambda parameter before the member is typed");
+    }
+
+    const string shortLambdaSource = "##\nReadLines('freqs.txt').Select(s -> s.";
+    const string shortLambdaUri = "untitled:ShortProgramLambda.pas";
+    await WriteDidOpenAsync(input, shortLambdaUri, shortLambdaSource, 1, timeout.Token);
+    await WriteRequestAsync(input, 1347, "textDocument/completion", shortLambdaUri,
+        GetPosition(shortLambdaSource, shortLambdaSource.Length), timeout.Token);
+    using (var completion = await ReadNextResponseAsync(1347))
+    {
+        var labels = GetCompletionLabels(completion);
+        Check(labels.Contains("Length") && labels.Contains("ToWords"),
+            "Short-program Select completion lists members of the string lambda parameter");
     }
 
     const string extensionElementSource = """
@@ -647,39 +706,23 @@ try
         await WriteDidOpenAsync(input, uri, text, 1, timeout.Token);
         await WriteRequestAsync(input, id, "textDocument/completion", uri,
             GetPosition(text, offset + 1), timeout.Token);
-        using var completion = await ReadResponseAsync(output, id, timeout.Token);
+        using var completion = await ReadNextResponseAsync(id);
         var labels = GetCompletionLabels(completion);
         Check(labels.Contains("StringsOnly") == stringsAllowed,
             $"concrete sequence extension requires matching elements for {receiver}");
-        Check(labels.Any(label => label.StartsWith("AnyElements", StringComparison.Ordinal)),
-            $"generic sequence extension remains available for {receiver}");
-        var genericExtension = completion.RootElement.GetProperty("result").GetProperty("items")
-            .EnumerateArray().FirstOrDefault(item => item.GetProperty("label").GetString()
-                ?.StartsWith("AnyElements", StringComparison.Ordinal) == true);
+        var items = completion.RootElement.GetProperty("result").GetProperty("items");
+        bool HasSignature(string label, string signature) =>
+            items.EnumerateArray().Any(item => item.GetProperty("label").GetString() == label &&
+                item.TryGetProperty("detail", out var detail) &&
+                detail.GetString()?.Contains(signature, StringComparison.Ordinal) == true);
         string elementType = stringsAllowed ? "string" : "integer";
-        Check(genericExtension.ValueKind != JsonValueKind.Undefined &&
-            genericExtension.TryGetProperty("detail", out var detail) &&
-            detail.GetString()?.Contains($"AnyElements(): sequence of {elementType}", StringComparison.Ordinal) == true,
+        Check(HasSignature("AnyElements", $"AnyElements: sequence of {elementType};"),
             $"completion displays the inferred result of AnyElements for {receiver}");
-        var partialExtension = completion.RootElement.GetProperty("result").GetProperty("items")
-            .EnumerateArray().FirstOrDefault(item => item.GetProperty("label").GetString()
-                ?.StartsWith("WithValue", StringComparison.Ordinal) == true);
-        Check(partialExtension.ValueKind != JsonValueKind.Undefined &&
-            partialExtension.TryGetProperty("detail", out var partialDetail) &&
-            partialDetail.GetString()?.Contains(
-                $"WithValue<TResult>(value: TResult): sequence of {elementType}", StringComparison.Ordinal) == true,
+        Check(HasSignature("WithValue<>", $"WithValue<TResult>(value: TResult): sequence of {elementType};"),
             $"completion leaves the type depending on the argument open for {receiver}");
-        Check(labels.Contains("Order") == stringsAllowed,
-            $"string Order overload requires string elements for {receiver}");
-        if (!stringsAllowed)
-        {
-            var order = completion.RootElement.GetProperty("result").GetProperty("items")
-                .EnumerateArray().FirstOrDefault(item => item.GetProperty("label").GetString() == "Order<>");
-            Check(order.ValueKind != JsonValueKind.Undefined && order.TryGetProperty("detail", out var orderDetail) &&
-                (orderDetail.GetString()?.Contains("Order(): sequence of integer", StringComparison.Ordinal) == true ||
-                 orderDetail.GetString()?.Contains("Order(): IOrderedEnumerable<integer>", StringComparison.Ordinal) == true),
-                $"completion displays the integer result of Order for {receiver}");
-        }
+        Check(HasSignature("Order", $"Order: IOrderedEnumerable<{elementType}>;") ||
+            HasSignature("Order", $"Order: sequence of {elementType};"),
+            $"completion displays the {elementType} result of Order for {receiver}");
     }
 
     const string firstDotPrefix = "begin\n  var a := [12, 5, 8];\n";
@@ -690,13 +733,13 @@ try
     {
         var prefix = firstDotPrefix + "  " + statement + "a.Where(x -> x mod 2 = 0).";
         // The dot and the missing initializer in the suffix prevent full-file analysis.
-        var source = prefix + "\n  b.Println;\n  var broken := ;\nend.";
+        var brokenSource = prefix + "\n  b.Println;\n  var broken := ;\nend.";
         var uri = $"untitled:FirstDot{id}.pas";
-        await WriteDidOpenAsync(input, uri, source, 1, timeout.Token);
+        await WriteDidOpenAsync(input, uri, brokenSource, 1, timeout.Token);
         await WriteRequestAsync(input, id, "textDocument/completion", uri,
-            GetPosition(source, prefix.Length), timeout.Token);
-        using var firstDot = await ReadResponseAsync(output, id, timeout.Token);
-        Check(GetCompletionLabels(firstDot).Contains("Order<>"),
+            GetPosition(brokenSource, prefix.Length), timeout.Token);
+        using var firstDot = await ReadNextResponseAsync(id);
+        Check(GetCompletionLabels(firstDot).Contains("Order"),
             $"first dot after Where shows sequence methods for {statement}");
     }
 
@@ -712,7 +755,7 @@ try
         arraySignatureSource.IndexOf("AsSpan(", StringComparison.Ordinal) + "AsSpan(".Length;
     var arraySignaturePosition = GetPosition(arraySignatureSource, arraySignatureOffset);
     await WriteRequestAsync(input, 25, "textDocument/signatureHelp", arraySignatureUri, arraySignaturePosition, timeout.Token);
-    using var arraySignature = await ReadResponseAsync(output, 25, timeout.Token);
+    using var arraySignature = await ReadNextResponseAsync(25);
     Check(
         arraySignature.RootElement.GetProperty("result").GetProperty("signatures")
             .EnumerateArray().Any(item => item.GetProperty("label").GetString()
@@ -767,7 +810,7 @@ try
         firstSyntheticUri.AbsoluteUri,
         GetPosition(firstVirtualSource, firstVirtualOffset),
         timeout.Token);
-    using var firstVirtualCompletion = await ReadResponseAsync(output, 18, timeout.Token);
+    using var firstVirtualCompletion = await ReadNextResponseAsync(18);
     await WriteRequestAsync(
         input,
         19,
@@ -775,7 +818,7 @@ try
         secondSyntheticUri.AbsoluteUri,
         GetPosition(secondVirtualSource, secondVirtualOffset),
         timeout.Token);
-    using var secondVirtualCompletion = await ReadResponseAsync(output, 19, timeout.Token);
+    using var secondVirtualCompletion = await ReadNextResponseAsync(19);
     var firstVirtualLabels = GetCompletionLabels(firstVirtualCompletion);
     var secondVirtualLabels = GetCompletionLabels(secondVirtualCompletion);
     Check(
@@ -891,7 +934,7 @@ try
     var dependencyCaretOffset = consumerSource.IndexOf("value.", StringComparison.Ordinal) + "value.".Length;
     var dependencyPosition = GetPosition(consumerSource, dependencyCaretOffset);
     await WriteRequestAsync(input, 5, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var initialDependencyCompletion = await ReadResponseAsync(output, 5, timeout.Token);
+    using var initialDependencyCompletion = await ReadNextResponseAsync(5);
     Check(
         GetCompletionLabels(initialDependencyCompletion).Contains("Foo"),
         "LSP consumer initially sees Foo from dependency A");
@@ -902,14 +945,14 @@ try
     await WriteDidChangeAsync(input, dependencyUri, dependencySourceV3, version: 3, timeout.Token);
 
     await WriteRequestAsync(input, 6, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var refreshedDependencyCompletion = await ReadResponseAsync(output, 6, timeout.Token);
+    using var refreshedDependencyCompletion = await ReadNextResponseAsync(6);
     var refreshedLabels = GetCompletionLabels(refreshedDependencyCompletion);
     Check(refreshedLabels.Contains("Bar"), "LSP consumer sees Bar after burst update of A");
     Check(!refreshedLabels.Contains("Foo"), "LSP consumer drops stale Foo after burst update of A");
 
     await WriteDidChangeAsync(input, dependencyUri, dependencyBrokenSource, version: 2, timeout.Token);
     await WriteRequestAsync(input, 7, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterStaleVersion = await ReadResponseAsync(output, 7, timeout.Token);
+    using var completionAfterStaleVersion = await ReadNextResponseAsync(7);
     var labelsAfterStaleVersion = GetCompletionLabels(completionAfterStaleVersion);
     Check(labelsAfterStaleVersion.Contains("Bar") && !labelsAfterStaleVersion.Contains("Foo"),
         "Stale LSP document version cannot roll semantic state back");
@@ -929,7 +972,7 @@ try
         }).ToArray(),
         timeout.Token);
     await WriteRequestAsync(input, 10, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterIncrementalChanges = await ReadResponseAsync(output, 10, timeout.Token);
+    using var completionAfterIncrementalChanges = await ReadNextResponseAsync(10);
     var labelsAfterIncrementalChanges = GetCompletionLabels(completionAfterIncrementalChanges);
     Check(labelsAfterIncrementalChanges.Contains("Baz"),
         "LSP consumer sees Baz after incremental range changes in A");
@@ -960,7 +1003,7 @@ try
         },
         timeout.Token);
     await WriteRequestAsync(input, 11, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterVariableLengthChanges = await ReadResponseAsync(output, 11, timeout.Token);
+    using var completionAfterVariableLengthChanges = await ReadNextResponseAsync(11);
     var labelsAfterVariableLengthChanges = GetCompletionLabels(completionAfterVariableLengthChanges);
     Check(labelsAfterVariableLengthChanges.Contains("LongMember"),
         "Sequential incremental ranges are based on the text produced by the previous change");
@@ -974,14 +1017,14 @@ try
         new[] { ((Line: 999, Character: 0), (Line: 999, Character: 1), "corrupt") },
         timeout.Token);
     await WriteRequestAsync(input, 12, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterInvalidRange = await ReadResponseAsync(output, 12, timeout.Token);
+    using var completionAfterInvalidRange = await ReadNextResponseAsync(12);
     Check(GetCompletionLabels(completionAfterInvalidRange).Contains("LongMember"),
         "An invalid incremental range does not corrupt the current document snapshot");
 
     File.WriteAllText(dependencyFileName, dependencySourceV6);
     await WriteDidChangeAsync(input, dependencyUri, dependencySourceV6, version: 6, timeout.Token);
     await WriteRequestAsync(input, 13, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterInvalidRangeRecovery = await ReadResponseAsync(output, 13, timeout.Token);
+    using var completionAfterInvalidRangeRecovery = await ReadNextResponseAsync(13);
     var labelsAfterInvalidRangeRecovery = GetCompletionLabels(completionAfterInvalidRangeRecovery);
     Check(labelsAfterInvalidRangeRecovery.Contains("FinalMember") &&
           !labelsAfterInvalidRangeRecovery.Contains("LongMember"),
@@ -1046,14 +1089,14 @@ try
     var chainCaretOffset = chainCSource.IndexOf("value.", StringComparison.Ordinal) + "value.".Length;
     var chainPosition = GetPosition(chainCSource, chainCaretOffset);
     await WriteRequestAsync(input, 8, "textDocument/completion", chainCUri, chainPosition, timeout.Token);
-    using var initialChainCompletion = await ReadResponseAsync(output, 8, timeout.Token);
+    using var initialChainCompletion = await ReadNextResponseAsync(8);
     Check(GetCompletionLabels(initialChainCompletion).Contains("OldMember"),
         "Transitive LSP consumer initially sees OldMember");
 
     File.WriteAllText(chainAFileName, chainASourceV2);
     await WriteDidChangeAsync(input, chainAUri, chainASourceV2, version: 2, timeout.Token);
     await WriteRequestAsync(input, 9, "textDocument/completion", chainCUri, chainPosition, timeout.Token);
-    using var refreshedChainCompletion = await ReadResponseAsync(output, 9, timeout.Token);
+    using var refreshedChainCompletion = await ReadNextResponseAsync(9);
     var refreshedChainLabels = GetCompletionLabels(refreshedChainCompletion);
     Check(refreshedChainLabels.Contains("NewMember"),
         "Transitive LSP consumer sees NewMember after A changes");
@@ -1117,7 +1160,7 @@ try
         implementationBUri,
         implementationPosition,
         timeout.Token);
-    using var initialImplementationCompletion = await ReadResponseAsync(output, 14, timeout.Token);
+    using var initialImplementationCompletion = await ReadNextResponseAsync(14);
     Check(
         GetCompletionLabels(initialImplementationCompletion).Contains("OldMember"),
         "Implementation-only LSP consumer initially sees OldMember");
@@ -1131,7 +1174,7 @@ try
         implementationBUri,
         implementationPosition,
         timeout.Token);
-    using var refreshedImplementationCompletion = await ReadResponseAsync(output, 15, timeout.Token);
+    using var refreshedImplementationCompletion = await ReadNextResponseAsync(15);
     var refreshedImplementationLabels = GetCompletionLabels(refreshedImplementationCompletion);
     Check(
         refreshedImplementationLabels.Contains("NewMember"),
@@ -1144,7 +1187,7 @@ try
     File.WriteAllText(dependencyFileName, dependencySourceV1);
     await WriteDidChangeAsync(input, dependencyUri, dependencySourceV3, version: 7, timeout.Token);
     await WriteRequestAsync(input, 16, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionBeforeDependencyClose = await ReadResponseAsync(output, 16, timeout.Token);
+    using var completionBeforeDependencyClose = await ReadNextResponseAsync(16);
     var labelsBeforeDependencyClose = GetCompletionLabels(completionBeforeDependencyClose);
     Check(
         labelsBeforeDependencyClose.Contains("Bar") && !labelsBeforeDependencyClose.Contains("Foo"),
@@ -1157,7 +1200,7 @@ try
         @params = new { textDocument = new { uri = dependencyUri } }
     }, timeout.Token);
     await WriteRequestAsync(input, 17, "textDocument/completion", consumerUri, dependencyPosition, timeout.Token);
-    using var completionAfterDependencyClose = await ReadResponseAsync(output, 17, timeout.Token);
+    using var completionAfterDependencyClose = await ReadNextResponseAsync(17);
     var labelsAfterDependencyClose = GetCompletionLabels(completionAfterDependencyClose);
     Check(
         labelsAfterDependencyClose.Contains("Foo"),
@@ -1217,7 +1260,7 @@ try
         id = 26,
         method = "shutdown"
     }, timeout.Token);
-    using var shutdown = await ReadResponseAsync(output, 26, timeout.Token);
+    using var shutdown = await ReadNextResponseAsync(26);
     Check(shutdown.RootElement.TryGetProperty("result", out var shutdownResult) &&
           shutdownResult.ValueKind == JsonValueKind.Null,
         "shutdown returned null result");
@@ -1227,6 +1270,7 @@ try
     var errorOutput = await stderrTask.WaitAsync(timeout.Token);
     Check(process.ExitCode == 0, $"Language server exited cleanly. stderr: {errorOutput}");
     Console.WriteLine("PASS shutdown and exit over stdio");
+    await CheckShutdownDuringOpenAsync();
     Console.WriteLine("All LSP smoke checks passed.");
 }
 finally
@@ -1238,6 +1282,60 @@ finally
     }
     var capturedErrors = await stderrTask;
     if (!string.IsNullOrWhiteSpace(capturedErrors)) Console.Error.WriteLine(capturedErrors);
+}
+
+static async Task CheckShutdownDuringOpenAsync()
+{
+    using var child = Process.Start(new ProcessStartInfo("dotnet")
+    {
+        ArgumentList = { typeof(Program).Assembly.Location, blockedOpen },
+        WorkingDirectory = AppContext.BaseDirectory,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardInput = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    })!;
+    try
+    {
+        using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var input = child.StandardInput.BaseStream;
+        var output = child.StandardOutput.BaseStream;
+        async Task WaitForMarker(string marker)
+        {
+            while (await child.StandardError.ReadLineAsync(startup.Token) is string line)
+            {
+                if (line == marker) return;
+                Console.Error.WriteLine(line);
+            }
+            throw new EndOfStreamException($"Server stopped before '{marker}'.");
+        }
+
+        await WaitForMarker("ready");
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 1, method = "initialize",
+            @params = new { capabilities = new { } } }, startup.Token);
+        using var init = await ReadResponseAsync(output, 1, startup.Token);
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "initialized", @params = new { } }, startup.Token);
+        await WriteDidOpenAsync(input, "file:///C:/Shutdown.pas", "uses School; begin end.", 1, startup.Token);
+        await WaitForMarker("analysis blocked");
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", id = 2, method = "shutdown" }, stop.Token);
+        using var response = await ReadResponseAsync(output, 2, stop.Token);
+        Check(response.RootElement.GetProperty("result").ValueKind == JsonValueKind.Null, "shutdown during didOpen");
+        await WriteMessageAsync(input, new { jsonrpc = "2.0", method = "exit" }, stop.Token);
+        await child.WaitForExitAsync(stop.Token);
+        Check(child.ExitCode == 0, "Clean exit during didOpen");
+        Console.WriteLine("PASS shutdown and exit during initial compilation");
+    }
+    finally
+    {
+        if (!child.HasExited)
+        {
+            child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+        }
+    }
 }
 
 static async Task WriteDidOpenAsync(

@@ -119,7 +119,7 @@ namespace VisualPascalABC
 		public void UpdateFolding()
 		{
             if (Languages.Facade.LanguageProvider.Instance.HasLanguageForExtension(FileName))
-			    CodeCompletionParserController.filesToParse[FileName] = true;
+			    WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(FileName);
 		}
 		
         public void CollapseRegions()

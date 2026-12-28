@@ -34,7 +34,7 @@ partial class Program
         public event Action<Net10RestoreProgress> RestoreProgressChanged{add{}remove{}}
         public event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged{add{}remove{}}
         internal readonly List<Message> Sent=new List<Message>(); internal int Starts;
-        public Task StartAsync(){Starts++;return Task.CompletedTask;}
+        public Task StartAsync(bool warmup = false){Starts++;return Task.CompletedTask;}
         public Task NotifyAsync(string method,object args){Sent.Add(new Message{Method=method,Args=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(new JavaScriptSerializer().Serialize(args))});return Task.CompletedTask;}
         internal Func<Task<object>> Completion, Signature, Hover, Navigation;
         internal Func<string, Task<object>> PackageDiscovery;

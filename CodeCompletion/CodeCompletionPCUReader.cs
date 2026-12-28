@@ -156,6 +156,8 @@ namespace CodeCompletion
                 pcu_file.names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.names[i].special_scope = br.ReadByte();
                 pcu_file.names[i].always_restore = br.ReadBoolean();
+                br.ReadByte(); // DeclarationKind
+                br.ReadUInt64(); // DeclarationHash
             }
             //ssyy
             num_names = br.ReadInt32();
@@ -167,13 +169,18 @@ namespace CodeCompletion
                 pcu_file.implementation_names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.implementation_names[i].special_scope = br.ReadByte();
                 pcu_file.implementation_names[i].always_restore = br.ReadBoolean();
+                br.ReadByte(); // DeclarationKind
+                br.ReadUInt64(); // DeclarationHash
             }
             //\ssyy
 			int num_incl = br.ReadInt32();
 			pcu_file.incl_modules = new string[num_incl];
 			for (int i=0; i<num_incl; i++)
 			{
-				pcu_file.incl_modules[i] = br.ReadString();
+                string dependency = br.ReadString();
+                // Link-only dependencies carry a NUL prefix in the PCU header.
+                pcu_file.incl_modules[i] = dependency.Length != 0 && dependency[0] == '\0'
+                    ? dependency.Substring(1) : dependency;
 			}
 			int num_used_ns = br.ReadInt32();
 			pcu_file.used_namespaces = new string[num_used_ns];
@@ -215,6 +222,11 @@ namespace CodeCompletion
 			ext_pos = (int)br.BaseStream.Position;
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
 			br.BaseStream.Seek(num_imp_entity*ImportedEntity.GetClassSize(),SeekOrigin.Current);
+            int hashCount = br.ReadInt32();
+            if (hashCount < 0 || hashCount > 2L * num_imp_entity ||
+                hashCount > (br.BaseStream.Length - br.BaseStream.Position) / sizeof(ulong))
+                InvalidUnitDetected();
+            br.BaseStream.Seek((long)hashCount * sizeof(ulong), SeekOrigin.Current);
 
             pcu_file.interface_synonyms_offset = br.ReadInt32();
             pcu_file.implementation_synonyms_offset = br.ReadInt32();

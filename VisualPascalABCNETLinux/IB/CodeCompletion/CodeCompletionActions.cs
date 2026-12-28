@@ -694,6 +694,9 @@ namespace VisualPascalABC
                 is_begin = true;
 
                 completionDataProvider.preSelection = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindPattern(off, text, out is_pattern);
+                int dotOffset = off - (is_pattern ? completionDataProvider.preSelection.Length : 0) - 1;
+                bool afterDot = dotOffset >= 0 && text[dotOffset] == '.' &&
+                    (dotOffset == 0 || text[dotOffset - 1] != '.');
 
                 if (!is_pattern && off > 0 && text[off - 1] == '.')
                     key = '_';//was '$'
@@ -704,7 +707,7 @@ namespace VisualPascalABC
                     completionDataProvider,		// Provider to get the list of possible completions
                     key,							// Key pressed - will be passed to the provider
                     false,
-                    false,
+                    afterDot,
                     KeywordKind.None
                 );
                 key = '_';

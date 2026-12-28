@@ -5,7 +5,7 @@ function B1(x: function: byte) := x.DynamicInvoke{@function Delegate.DynamicInvo
 function B2(x: function: byte) := x.Invoke{@function Invoke: byte; virtual;@}();
 
 function D1(x: Func0<byte>) := x.DynamicInvoke{@function Delegate.DynamicInvoke(params args: array of Object): Object;@}();
-function D2(x: Func0<byte>) := x.Invoke{@function Func<>.Invoke: byte; virtual;@}();
+function D2(x: Func0<byte>) := x.Invoke{@function Func<byte>.Invoke: byte; virtual;@}();
 
 begin
 

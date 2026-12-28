@@ -112,6 +112,7 @@ namespace Languages.Pascal.Frontend.Wrapping
 #endif
                 };
                 parser.CompletionFinalToken = (int)Tokens.tkPoint;
+                parser.CompletionWithoutFinalTokenStarts = new[] { (int)Tokens.tkShortProgram, (int)Tokens.tkShortSFProgram };
             }
 
             if (!parser.Parse())

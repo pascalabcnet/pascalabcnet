@@ -41,12 +41,27 @@ namespace CodeCompletion
         public CodeCompletionController controller;
         internal bool PublishModule { get; set; } = true;
         internal SemanticHoverSnapshot HoverSnapshot;
+        internal string SemanticHoverDiagnosticStatus { get; set; }
+        private volatile bool retired;
+        internal bool IsRetired => retired;
+
+        public void Retire()
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (retired) return;
+                retired = true;
+                visitor.entry_scope?.Clear();
+                visitor.cur_scope?.Clear();
+            }
+        }
         public bool is_compiled = false;
         private Exception preparationError;
 #if PABCNET_MODERN
         /// <summary>Source/PCU files consulted while preparing this document's references.</summary>
         public IReadOnlyCollection<string> ReferencedSourceFiles { get; internal set; } = Array.Empty<string>();
         internal string AnalysisSourceText;
+        internal WpfReferenceIndex WpfReferences;
         internal IReadOnlyList<string> AnalysisReferencePaths = Array.Empty<string>();
 #endif
 
@@ -131,7 +146,7 @@ namespace CodeCompletion
         {
             get
             {
-                return is_compiled;
+                return is_compiled && !IsRetired;
             }
         }
 
@@ -139,7 +154,7 @@ namespace CodeCompletion
         {
             get
             {
-                return visitor.entry_scope;
+                return IsRetired ? null : visitor.entry_scope;
             }
         }
 
@@ -195,6 +210,17 @@ namespace CodeCompletion
         /// </summary>
         public SymInfo[] GetName(expression expr, string str, int line, int col, KeywordKind keyword, ref SymScope root)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                SetCurrentUsedAssemblies();
+                try { return GetNameCore(expr, str, line, col, keyword, ref root); }
+                finally { RestoreCurrentUsedAssemblies(); }
+            }
+        }
+
+        private SymInfo[] GetNameCore(expression expr, string str, int line, int col, KeywordKind keyword, ref SymScope root)
+        {
             if (visitor.cur_scope == null) return null;
             if (col + 1 > str.Length)
                 col -= str.Length;
@@ -205,7 +231,6 @@ namespace CodeCompletion
                 if (si == null)
                     return null;
             }
-            SetCurrentUsedAssemblies();
             string trimed = str.Trim();
             if (trimed.Length > 0 && trimed[0] == '(' && trimed[trimed.Length - 1] == ')')
                 expr = new bracket_expr(expr);
@@ -233,7 +258,6 @@ namespace CodeCompletion
                     lst.AddRange(syms);
                     if (ext_syms != null)
                         lst.AddRange(ext_syms);
-                    RestoreCurrentUsedAssemblies();
                     List<SymInfo> lst_to_remove = new List<SymInfo>();
                     foreach (SymInfo si2 in lst)
                         if (si2.name.StartsWith("operator"))
@@ -246,23 +270,29 @@ namespace CodeCompletion
                 {
                     if (si is TypeScope)
                     {
-                        RestoreCurrentUsedAssemblies();
                         return (si as TypeScope).GetNames(ev, keyword, false);
                     }
                     else
                     {
                         if (ev.entry_scope.InUsesRange(line + 1, col + 1))
                             keyword = KeywordKind.Uses;
-                        RestoreCurrentUsedAssemblies();
                         return (si as NamespaceScope).GetNames(ev, keyword);
                     }
                 }
             }
-            RestoreCurrentUsedAssemblies();
             return null;
         }
 
         public SymInfo[] GetOverridableMethods(int line, int col)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetOverridableMethodsCore(line, col);
+            }
+        }
+
+        private SymInfo[] GetOverridableMethodsCore(int line, int col)
         {
             if (visitor.cur_scope == null) return null;
             SymScope ss = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
@@ -294,6 +324,15 @@ namespace CodeCompletion
         }
 
         public ProcScope[] GetNotImplementedMethodHeaders(int line, int col, ref Position pos)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetNotImplementedMethodHeadersCore(line, col, ref pos);
+            }
+        }
+
+        private ProcScope[] GetNotImplementedMethodHeadersCore(int line, int col, ref Position pos)
         {
             if (visitor.cur_scope == null) return null;
             SymScope ss = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
@@ -356,6 +395,15 @@ namespace CodeCompletion
         /// Получение списка нереализованных методов
         /// </summary>
         public ProcScope[] GetNotImplementedMethods(int line, int col, ref Position pos)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetNotImplementedMethodsCore(line, col, ref pos);
+            }
+        }
+
+        private ProcScope[] GetNotImplementedMethodsCore(int line, int col, ref Position pos)
         {
             try
             {
@@ -458,6 +506,15 @@ namespace CodeCompletion
         /// </summary>
         public IBaseScope GetSymDefinition(expression expr, int line, int col, KeywordKind keyword)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetSymDefinitionCore(expr, line, col, keyword);
+            }
+        }
+
+        private IBaseScope GetSymDefinitionCore(expression expr, int line, int col, KeywordKind keyword)
+        {
             if (visitor.cur_scope == null) return null;
             SymScope ss = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
             if (ss == null) return null;
@@ -497,6 +554,15 @@ namespace CodeCompletion
         /// </summary>
         public SymScope FindScopeByLocation(int line, int col)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return FindScopeByLocationCore(line, col);
+            }
+        }
+
+        private SymScope FindScopeByLocationCore(int line, int col)
+        {
             if (visitor.entry_scope != null)
                 return visitor.entry_scope.FindScopeByLocation(line, col);
             return null;
@@ -506,6 +572,15 @@ namespace CodeCompletion
         /// Получение списка пространств имен
         /// </summary>
         public SymInfo[] GetNamespaces()
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return Array.Empty<SymInfo>();
+                return GetNamespacesCore();
+            }
+        }
+
+        private SymInfo[] GetNamespacesCore()
         {
             SymInfo[] elems = visitor.entry_scope.GetNamesInAllTopScopes(true, null, false);
             List<SymInfo> result_names = new List<SymInfo>();
@@ -523,6 +598,15 @@ namespace CodeCompletion
         /// Получение имен, начинающихся с pattern
         /// </summary>
         public SymInfo[] GetNameByPattern(string pattern, int line, int col, bool all_names, int nest_level)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetNameByPatternCore(pattern, line, col, all_names, nest_level);
+            }
+        }
+
+        private SymInfo[] GetNameByPatternCore(string pattern, int line, int col, bool all_names, int nest_level)
         {
             if (visitor.cur_scope == null) return null;
             SymScope si = visitor.FindScopeByLocation(line + 1, col);
@@ -585,6 +669,15 @@ namespace CodeCompletion
         /// </summary>
         public SymInfo[] GetTypeByPattern(string pattern, int line, int col, bool all_names, int nest_level)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetTypeByPatternCore(pattern, line, col, all_names, nest_level);
+            }
+        }
+
+        private SymInfo[] GetTypeByPatternCore(string pattern, int line, int col, bool all_names, int nest_level)
+        {
             if (visitor.cur_scope == null) return null;
             SymScope si = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
             SymInfo[] elems = null;
@@ -616,6 +709,19 @@ namespace CodeCompletion
         /// Выдает все типы (используется после new)
         /// </summary>
         public SymInfo[] GetTypes(expression expr, int line, int col, out SymInfo out_si)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired)
+                {
+                    out_si = default;
+                    return null;
+                }
+                return GetTypesCore(expr, line, col, out out_si);
+            }
+        }
+
+        private SymInfo[] GetTypesCore(expression expr, int line, int col, out SymInfo out_si)
         {
             out_si = null;
             if (visitor.cur_scope == null) return null;
@@ -739,6 +845,15 @@ namespace CodeCompletion
         /// Получить определение expr
         /// </summary>
         public List<Position> GetDefinition(expression expr, int line, int col, KeywordKind keyword, bool only_check)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetDefinitionCore(expr, line, col, keyword, only_check);
+            }
+        }
+
+        private List<Position> GetDefinitionCore(expression expr, int line, int col, KeywordKind keyword, bool only_check)
         {
             List<Position> poses = new List<Position>();
             Position pos = new Position(); pos.line = -1; pos.column = -1;
@@ -964,6 +1079,15 @@ namespace CodeCompletion
         /// </summary>
         public List<Position> GetRealization(expression expr, int line, int col, KeywordKind keyword)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetRealizationCore(expr, line, col, keyword);
+            }
+        }
+
+        private List<Position> GetRealizationCore(expression expr, int line, int col, KeywordKind keyword)
+        {
             List<Position> poses = new List<Position>();
             Position pos = new Position(); pos.line = -1; pos.column = -1;
             try
@@ -1028,6 +1152,15 @@ namespace CodeCompletion
         /// Получить описание элемента при наведении мышью
         /// </summary>
         public string GetDescription(expression expr, string FileName, string expr_without_brackets, int line, int col, KeywordKind keyword, bool header)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetDescriptionCore(expr, FileName, expr_without_brackets, line, col, keyword, header);
+            }
+        }
+
+        private string GetDescriptionCore(expression expr, string FileName, string expr_without_brackets, int line, int col, KeywordKind keyword, bool header)
         {
             if (visitor.cur_scope == null) return null;
             SymScope ss = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
@@ -1160,6 +1293,15 @@ namespace CodeCompletion
         /// </summary>
         public string[] GetIndex(expression expr, int line, int col)
         {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired) return null;
+                return GetIndexCore(expr, line, col);
+            }
+        }
+
+        private string[] GetIndexCore(expression expr, int line, int col)
+        {
             if (visitor.cur_scope == null) return null;
             SymScope si = visitor.FindScopeByLocation(line + 1, col + 1);//stv.cur_scope;
             if (si == null)
@@ -1194,6 +1336,19 @@ namespace CodeCompletion
         /// Получить подсказку параметров метода
         /// </summary>
         public string[] GetNameOfMethod(expression expr, string str, int line, int col, int num_param, ref int defIndex, int choose_param_num, out int param_count)
+        {
+            lock (CodeCompletionController.ModelSyncRoot)
+            {
+                if (IsRetired)
+                {
+                    param_count = default;
+                    return null;
+                }
+                return GetNameOfMethodCore(expr, str, line, col, num_param, ref defIndex, choose_param_num, out param_count);
+            }
+        }
+
+        private string[] GetNameOfMethodCore(expression expr, string str, int line, int col, int num_param, ref int defIndex, int choose_param_num, out int param_count)
         {
             param_count = 0;
             if (visitor.cur_scope == null) return null;

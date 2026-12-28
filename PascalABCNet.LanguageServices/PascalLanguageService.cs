@@ -69,6 +69,39 @@ public sealed class PascalLanguageService : IPascalLanguageService
     }
 
     public DocumentStorage Documents { get; } = new();
+    private int warmupStarted;
+
+    public void StartBackgroundWarmup()
+    {
+        if (Interlocked.Exchange(ref warmupStarted, 1) != 0) return;
+        _ = WarmupAsync();
+    }
+
+    private async Task WarmupAsync()
+    {
+        try
+        {
+            // Let an initial didOpen win the gate if the IDE is still restoring tabs.
+            await Task.Delay(100).ConfigureAwait(false);
+            await ExecuteSerializedAsync(() =>
+            {
+                if (Documents.GetOpenDocuments().Count != 0) return false;
+                var options = CodeCompletionController.comp.CompilerOptions;
+                var previous = options.SourceFileName;
+                try
+                {
+                    var path = Path.Combine(Path.GetTempPath(), "__pabc_warmup_" + Guid.NewGuid().ToString("N") + ".pas");
+                    return new CodeCompletionController().CompileOpenDocument(path, "begin end.", publishModule: false).is_compiled;
+                }
+                finally { options.SourceFileName = previous; }
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("IntelliSense warmup: " + error.Message);
+        }
+    }
+
     public bool ManualPackageRestore { get; set; }
     private bool explicitPackageRestore;
     private readonly HashSet<string> packageRestoreRequired = new(StringComparer.Ordinal);
@@ -350,7 +383,17 @@ public sealed class PascalLanguageService : IPascalLanguageService
             var full = GetCompiledState(document.DocumentId);
             if (full is { IsStale: false })
                 symbols = FindMembers(full.DomConverter, position);
-            else if (!packageRestoreRequired.Contains(document.DocumentId))
+            else if (full != null && full.DomConverter.is_compiled &&
+                (full.AnalyzedText == text || IsLocalCompletionEdit(full.AnalyzedText, text, dotOffset, '.')))
+            {
+                // Refresh may fail because an open dependency is being edited.
+                // Its last successful model still describes this receiver.
+                symbols = FindMembers(full.DomConverter, TextCoordinates.GetPosition(full.AnalyzedText,
+                    full.AnalyzedText == text ? caretOffset : dotOffset));
+            }
+
+            if (symbols is not { Length: > 0 } && (full is null || full.IsStale) &&
+                !packageRestoreRequired.Contains(document.DocumentId))
             {
                 var analysis = text.Remove(dotOffset, 1).Insert(dotOffset, " ");
                 var recovered = _controller.CompileOpenDocument(document.FileName, analysis, publishModule: false);
@@ -364,6 +407,26 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
     private DocumentState? GetCompletionModel(DocumentSnapshot document, int triggerOffset, char trigger)
     {
+        // Prefix recovery also reads cached units. Refresh pending imports first,
+        // otherwise even a successful lookup may return members of an old base class.
+        if (_states.TryGetValue(document.DocumentId, out var current) &&
+            _states.Values.Any(other => other.IsDirty && other != current))
+        {
+            var dependencies = new HashSet<string>(current.Dependencies, StringComparer.OrdinalIgnoreCase);
+            var visited = new HashSet<string>(StringComparer.Ordinal) { document.DocumentId };
+            while (true)
+            {
+                var next = _states.Values.FirstOrDefault(unit =>
+                    !visited.Contains(unit.Document.DocumentId) &&
+                    dependencies.Contains(NormalizeFileName(unit.Document.FileName)));
+                if (next == null)
+                    break;
+                visited.Add(next.Document.DocumentId);
+                dependencies.UnionWith(next.Dependencies);
+            }
+            visited.Remove(document.DocumentId);
+            EnsureDirtyDocumentsFresh(visited);
+        }
         var state = GetCurrentCompletionModel(document.DocumentId);
         if (state is null)
             return null;
@@ -372,7 +435,6 @@ public sealed class PascalLanguageService : IPascalLanguageService
             return null;
         if (state.IsDirty && !state.IsCompletionEdit)
         {
-            CancelPendingAnalysis(document.DocumentId);
             _states[document.DocumentId] = state = state with { IsCompletionEdit = true };
         }
         return state;
@@ -549,6 +611,29 @@ public sealed class PascalLanguageService : IPascalLanguageService
         return new CompletionItem(label, detail, documentation, symbol.kind.ToString(), extension);
     }
 
+    private static bool CanUseHoverPosition(string analyzed, string current, int offset)
+    {
+        if (ReferenceEquals(analyzed, current))
+            return true;
+
+        // The DOM resolves scopes by line and column. Keep the entire prefix through
+        // the name stable, but allow unfinished arguments and edits further down.
+        static bool IsNameChar(char ch) => ch == '_' || char.IsLetterOrDigit(ch);
+        int end = offset + 1;
+        while (end < current.Length && IsNameChar(current[end]))
+            end++;
+        if (analyzed.AsSpan().StartsWith(current.AsSpan(0, end)) &&
+            (end == analyzed.Length || !IsNameChar(analyzed[end])))
+            return true;
+
+        // A newly typed selector can still use the unchanged receiver's scope.
+        int start = offset;
+        while (start > 0 && IsNameChar(current[start - 1]))
+            start--;
+        return start > 0 && current[start - 1] == '.' &&
+            IsLocalCompletionEdit(analyzed, current, start - 1, '.');
+    }
+
     public Task<HoverInfo?> GetHoverAsync(
         string documentId,
         int offset,
@@ -556,8 +641,11 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         return ExecuteSerializedAsync(() =>
         {
-            var state = GetCompiledState(documentId, requireSuccessful: false);
-            if (state is null)
+            // Hover reads the last completed analysis. Queued edits are handled by
+            // AnalyzeAfterDebounceAsync; a request must never flush that queue.
+            if (!_states.TryGetValue(documentId, out var state) ||
+                offset < 0 || offset >= state.Document.Text.Length ||
+                !CanUseHoverPosition(state.AnalyzedText, state.Document.Text, offset))
                 return null;
 
             var position = TextCoordinates.GetPosition(state.Document.Text, offset);
@@ -1040,11 +1128,12 @@ public sealed class PascalLanguageService : IPascalLanguageService
             "Could not locate the PascalABC.NET standard library containing PABCSystem.pas.");
     }
 
-    private void EnsureDirtyDocumentsFresh()
+    private void EnsureDirtyDocumentsFresh(IReadOnlySet<string>? documentIds = null)
     {
         while (true)
         {
-            var dirtyStates = _states.Values.Where(state => state.IsDirty).ToArray();
+            var dirtyStates = _states.Values.Where(state => state.IsDirty &&
+                (documentIds == null || documentIds.Contains(state.Document.DocumentId))).ToArray();
             if (dirtyStates.Length == 0)
                 return;
 
@@ -1087,8 +1176,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 if (!Documents.TryGet(scheduledDocument.DocumentId, out var latestDocument) ||
                     latestDocument is null ||
                     latestDocument != scheduledDocument ||
-                    !_states.TryGetValue(scheduledDocument.DocumentId, out var state) ||
-                    !state.IsDirty)
+                    (_states.TryGetValue(scheduledDocument.DocumentId, out var state) && !state.IsDirty))
                 {
                     return true;
                 }

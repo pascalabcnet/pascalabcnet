@@ -1,7 +1,29 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Errors;
 using CodeCompletion;
 using Languages.Pascal;
+
+internal abstract class FormatterTypes<TFirst, TSecond>
+{
+    public abstract Dictionary<TFirst, TItem[]> Combine<TItem>(TSecond key, TItem value);
+    public abstract TSecond[,] Project(TFirst[,] values, Action<TSecond[]> action,
+        Predicate<List<TSecond>> predicate, IEnumerable<TSecond> sequence);
+    public abstract TSecond this[TFirst key] { get; }
+    public abstract IEnumerable<TSecond> Items { get; }
+    public abstract IEnumerable<KeyValuePair<TFirst, TSecond>> Pairs { get; }
+}
+
+internal static class ArrayExtensionFixtures
+{
+    public static T[] CopyItems<T>(this T[] items) => items;
+    public static TSecond[,] MapItems<TFirst, TSecond>(this Dictionary<TFirst, TSecond> items,
+        TFirst[][] rows, TSecond[,] matrix) => matrix;
+}
 
 internal static class Program
 {
@@ -61,13 +83,154 @@ end.";
             var text = Source.Replace("\r", "");
             var changed = text.Replace("'xx'", "1234");
             File.WriteAllText(file, changed);
+
+            // Conditions in source dependencies need type inference before closure conversion.
+            File.WriteAllText(Path.Combine(dir, "HoverConditions.pas"), @"unit HoverConditions;
+interface
+implementation
+function Positive(values: array of integer): sequence of integer;
+begin
+  var n := values.Length;
+  for var i := 0 to n - 1 do
+    if values[i] > 0 then yield values[i];
+end;
+procedure Scan(values: array of integer; limit: integer);
+begin
+  if values.Any(i -> i > limit) then exit;
+  while values.Any(j -> j > limit) do break;
+  repeat
+    limit += 1;
+  until values.Any(k -> k > limit);
+end;
+end.");
+            var withConditions = "uses HoverConditions;\n" + text;
+#if NET10_0_OR_GREATER
+            // Hide cached units from this analysis only. Never remove the user's PCUs.
+            var compiler = CodeCompletionController.comp;
+            var previousProvider = compiler.SourceFilesProvider;
+            const string extensionUse = "begin var parts := 'one two'.tOwOrDs; end.";
+            const string editedUse = "begin var size := 'one two'.HoverEditedLength; end.";
+            Hover(controller.CompileOpenDocument(file, extensionUse, false), extensionUse,
+                "parts :=", true, "parts: array of string");
+            // Simulate an unsaved standard-library edit while the installed PCU still exists.
+            try
+            {
+                compiler.SourceFilesProvider = (path, operation) =>
+                {
+                    if (string.Equals(Path.GetFileName(path), "PABCSystem.pas", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetLastWriteTime)
+                            return DateTime.MaxValue;
+                        if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetText &&
+                            previousProvider(path, operation) is string source)
+                            return source.Replace("\ninitialization",
+                                "\nfunction HoverEditedLength(Self: string): integer; extensionmethod := Self.Length;\ninitialization");
+                    }
+                    return previousProvider(path, operation);
+                };
+                var editedModel = controller.CompileOpenDocument(file, editedUse, false);
+                Hover(editedModel, editedUse, "size :=", true, "size: integer");
+            }
+            finally { compiler.SourceFilesProvider = previousProvider; }
+            Check(controller.CompileOpenDocument(file, editedUse, false).SemanticHoverDiagnosticStatus == "semantic-error",
+                "reverting PABCSystem removes the temporary extension");
+            Hover(controller.CompileOpenDocument(file, extensionUse, false), extensionUse,
+                "parts :=", true, "parts: array of string");
+            bool readSystemSource = false;
+            try
+            {
+                compiler.SourceFilesProvider = (path, operation) =>
+                {
+                    if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.Exists &&
+                        string.Equals(Path.GetExtension(path), ".pcu", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    var value = previousProvider(path, operation);
+                    if (operation == PascalABCCompiler.CoreUtils.SourceFileOperation.GetText && value is string &&
+                        string.Equals(Path.GetFileName(path), "PABCSystem.pas", StringComparison.OrdinalIgnoreCase))
+                        readSystemSource = true;
+                    return value;
+                };
+#endif
+                var conditionsModel = controller.CompileOpenDocument(file, withConditions, false);
+                Check(conditionsModel.SemanticHoverDiagnosticStatus == "published",
+                    "source dependency with lambdas and yield: " + conditionsModel.SemanticHoverDiagnosticStatus +
+                    " " + conditionsModel.HoverSnapshot?.DiagnosticDetail);
+                Hover(conditionsModel, withConditions, "Pick('xx'", true, "Pick(s: string)");
+#if NET10_0_OR_GREATER
+                Check(readSystemSource, "PABCSystem analysed from source without PCUs");
+            }
+            finally
+            {
+                compiler.SourceFilesProvider = previousProvider;
+            }
+#endif
+
             var first = controller.CompileOpenDocument(file, text, false);
+            Check(first.SemanticHoverDiagnosticStatus == "published" && first.HoverSnapshot.Index.Count > 0,
+                "successful analysis reports the published index");
+
+            // Cache keys distinguish declarations, even when their inference names match.
+            var cacheOwner = new TypeScope(SymbolKind.Class, null, null) { si = new SymInfo("Owner", SymbolKind.Class, "") };
+            var otherOwner = new TypeScope(SymbolKind.Class, null, null) { si = new SymInfo("Other", SymbolKind.Class, "") };
+            var formal = new TemplateParameterScope("T", TypeTable.obj_type, cacheOwner);
+            var otherFormal = new TemplateParameterScope("T", TypeTable.obj_type, otherOwner);
+            cacheOwner.AddName("T", formal);
+            otherOwner.AddName("T", otherFormal);
+            var unknown = new UnknownScope(new SymInfo("T", SymbolKind.Type, ""));
+            var arguments = new List<TypeScope> { formal, TypeTable.string_type };
+            var key = new InstanceCreationContext(cacheOwner, arguments, true);
+            int hash = key.GetHashCode();
+            var cache = new Dictionary<InstanceCreationContext, string> { [key] = "cached" };
+            arguments.RemoveAt(1);
+            formal.si.description = "changed documentation";
+            var sameKey = new InstanceCreationContext(cacheOwner, new List<TypeScope> { formal, TypeTable.string_type }, true);
+            Check(key.Equals(sameKey) && key.GetHashCode() == hash &&
+                sameKey.GetHashCode() == hash && cache.TryGetValue(sameKey, out var cached) && cached == "cached",
+                "generic cache key survives argument list and description changes");
+            Check(!key.Equals(new InstanceCreationContext(cacheOwner, new List<TypeScope> { otherFormal, TypeTable.string_type }, true)),
+                "unrelated formal type parameters have distinct cache keys");
+            Check(!key.Equals(new InstanceCreationContext(cacheOwner, new List<TypeScope> { formal, TypeTable.string_type }, false)),
+                "exact and inferred instances have distinct cache keys");
+            var resolved = new TypeScope(SymbolKind.Class, null, null)
+                { original_type = cacheOwner, instances = new List<TypeScope> { formal } };
+            var unresolved = new TypeScope(SymbolKind.Class, null, null)
+                { original_type = cacheOwner, instances = new List<TypeScope> { unknown } };
+            Check(resolved.IsEqual(unresolved) && ReferenceEquals(unresolved.instances[0], unknown),
+                "type compatibility does not mutate generic arguments");
+            Check(!resolved.IsTypeStrictEqual(unresolved) && ReferenceEquals(unresolved.instances[0], unknown),
+                "strict type correction distinguishes an unresolved placeholder");
+
             Hover(first, text, "Pick('xx'", true, "Pick(s: string)", 2);
             Hover(first, text, "Pick(12", true, "Pick(x: integer)");
             Hover(first, text, "M('xx'", true, "C.M(s: string)");
             Hover(first, text, "M(\n", true, "C.M(x: integer)");
             Hover(first, text, "Pick(\n", true, "Pick(s: string)");
             Hover(first, text, "Pick(12", false, null, 4);
+
+            using (var entered = new System.Threading.ManualResetEventSlim())
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                var analysis = new System.Threading.Thread(() =>
+                {
+                    lock (CodeCompletionController.ModelSyncRoot)
+                    {
+                        entered.Set();
+                        release.Wait(5000);
+                    }
+                }) { IsBackground = true };
+                analysis.Start();
+                try
+                {
+                    Check(entered.Wait(5000), "background analysis owns the DOM gate");
+                    Hover(first, text, "Pick(12", true, "Pick(x: integer)");
+                    Hover(first, changed, "Pick(1234", false, hidden: true);
+                }
+                finally
+                {
+                    release.Set();
+                    analysis.Join();
+                }
+            }
             Hover(first, text, "M('omitted'", true, "C.M(s: string)");
             Hover(first, changed, "Pick(1234", false);
             var delayedIndex = first.HoverSnapshot.Index;
@@ -76,11 +239,57 @@ end.";
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             Hover(first, text, "Pick(12", false);
             Check(delayedIndex != null && !late.Publish(delayedIndex) && late.Index == null, "late publication rejected");
+            Check(late.DiagnosticStatus == "snapshot-outdated", "outdated index reports why it was discarded");
+            first.Retire();
+            Hover(first, text, "Pick(12", false, hidden: true);
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
             var incomplete = controller.CompileOpenDocument(file, unfinished, false);
+            Check(incomplete.SemanticHoverDiagnosticStatus == "syntax-error", "incomplete source reports a syntax error");
             Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
             Hover(second, changed, "Pick(1234", false);
+
+            var parseErrors = new List<Error>();
+            var parseWarnings = new List<CompilerWarning>();
+            foreach (string prefix in new[] { "begin Print(123", "## Print(123", "### Print(123",
+                "begin begin Print(123", "## begin Print(123", "unit Incomplete; interface var v: integer; implementation" })
+            {
+                Check(language.Parser.GetCompilationUnit(file, prefix, parseErrors, parseWarnings,
+                    ParseMode.CompletionPrefix, false) != null && parseErrors.Count == 0,
+                    "grammar completes " + prefix);
+            }
+            Check(language.Parser.GetCompilationUnit(file, "## var x := ; Print(123", parseErrors, parseWarnings,
+                ParseMode.CompletionPrefix, false) == null && parseErrors.Count != 0,
+                "completion does not hide an earlier syntax error");
+            foreach (string prefix in new[] { "begin var count := 123; Print(count", "## var count := 123; Print(count" })
+            {
+                var recoveredModel = controller.CompileOpenDocument(file, prefix, false);
+                Check(recoveredModel.is_compiled && recoveredModel.HoverSnapshot == null,
+                    "recovered document uses the DOM: " + prefix);
+                Hover(recoveredModel, prefix, "count :=", false, "var count: integer");
+            }
+
+            string incompleteUnit = Path.Combine(dir, "Incomplete.pas");
+            File.WriteAllText(incompleteUnit, "unit Incomplete; interface var v: integer; implementation");
+            Check(controller.CompileAllIfNeed(incompleteUnit, true).is_compiled,
+                "unfinished dependency is recovered");
+
+            var unfinishedMember = @"begin
+  var a := [12, 5, 8];
+  var b := a.Where(x -> x mod 2 = 0).GroupBy(
+  b.Println;
+  var tail := 7;
+end.";
+            // Hover must not recover a document by compiling it on demand.
+            Hover(null, unfinishedMember, "GroupBy(", false, delta: 2, hidden: true);
+            var unfinishedMemberModel = controller.CompileOpenDocument(file, unfinishedMember, false);
+            Hover(unfinishedMemberModel, unfinishedMember, "GroupBy(", false, "GroupBy", 2);
+            Hover(unfinishedMemberModel, unfinishedMember, "tail :=", false, "var tail: integer");
+
+            var completeMember = "begin var s := 'abc'; var x := s.Substring(1); end.";
+            var partialMember = completeMember.Replace("Substring(1);", "Substring(");
+            var completeMemberModel = controller.CompileOpenDocument(file, completeMember, false);
+            Hover(completeMemberModel, partialMember, "Substring(", false, "Substring", 2);
 
             var example = @"function Pick(x: integer): integer := 1;
 function Pick(s: string): string := 'ok';
@@ -115,6 +324,30 @@ end.";
             Hover(genericModel, genericFunctions, "Identity(12", true, "Identity(x: integer): integer;");
             Hover(genericModel, genericFunctions, "Identity('abc'", true, "Identity(x: string): string;");
             Hover(genericModel, genericFunctions, "Identity&<real>", true, "Identity(x: real): real;");
+
+            File.WriteAllText(Path.Combine(dir, "GenericHoverUnit.pas"), @"unit GenericHoverUnit;
+interface
+function Identity<T>(x: T): T;
+implementation
+function Identity<T>(x: T): T := x;
+end.");
+            var qualifiedCalls = @"uses GenericHoverUnit;
+type C = class
+  function Echo<T>(x: T): T := x;
+end;
+begin
+  var obj := new C;
+  var a := obj.Echo('abc');
+  var b := obj.Echo(12);
+  var d := GenericHoverUnit.Identity(123);
+  var e := GenericHoverUnit.Identity&<real>(1);
+end.";
+            var qualifiedModel = controller.CompileOpenDocument(file, qualifiedCalls, false);
+            Hover(qualifiedModel, qualifiedCalls, "Echo('abc'", true, "function C.Echo(x: string): string;");
+            Hover(qualifiedModel, qualifiedCalls, "Echo(12", true, "function C.Echo(x: integer): integer;");
+            Hover(qualifiedModel, qualifiedCalls, "Identity(123", true, "Identity(x: integer): integer;");
+            Hover(qualifiedModel, qualifiedCalls, "Identity&<real>", true, "Identity(x: real): real;");
+
             var properties = @"type Holder = class
   function GetValue: integer := 42;
   property Value: integer read GetValue;
@@ -131,6 +364,72 @@ end.";
             Hover(propertyModel, properties, "Current;", true, "property IEnumerator<byte>.Current: byte; readonly;");
             Hover(propertyModel, properties, "Count;", true, "property List<string>.Count: integer;");
             Hover(propertyModel, properties, "h.Value;", true, "Value: integer;", 2);
+            var dictionaryProperties = @"begin
+  var ddd := new Dictionary<(integer, integer), DateTime>;
+  var values := ddd.Values;
+  var keys := ddd.Keys;
+end.";
+            var dictionaryModel = controller.CompileOpenDocument(file, dictionaryProperties, false);
+            const string dictionary = "Dictionary<(integer, integer), DateTime>";
+            Hover(dictionaryModel, dictionaryProperties, "Values;", true,
+                "property " + dictionary + ".Values: " + dictionary + ".ValueCollection; readonly;");
+            Hover(dictionaryModel, dictionaryProperties, "Keys;", true,
+                "property " + dictionary + ".Keys: " + dictionary + ".KeyCollection; readonly;");
+            Hover(dictionaryModel, dictionaryProperties + " ", "Values;", false,
+                "property " + dictionary + ".Values: " + dictionary + ".ValueCollection; readonly;");
+
+            // Exercise the common formatter with open reflection types bound to actual types.
+            var formatter = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport;
+            var openType = typeof(FormatterTypes<,>);
+            var actualTypes = new List<TypeScope> { TypeTable.byte_type, TypeTable.string_type };
+            // Exercise the DOM path directly, even when the semantic index is available.
+            string DescribeExtension(string name, TypeScope receiver)
+            {
+                var method = new CompiledMethodScope(new SymInfo(name, SymbolKind.Method, ""),
+                    typeof(ArrayExtensionFixtures).GetMethod(name), receiver);
+                return method.GetExtensionCompletionInfo(receiver, requireComplete: true).description;
+            }
+            var copy = DescribeExtension("CopyItems", new ArrayScope(TypeTable.byte_type, null));
+            Check(copy.Contains("array of byte) function CopyItems: array of byte;"), copy);
+            var mapItems = DescribeExtension("MapItems", CompiledScope.get_type_instance(typeof(Dictionary<,>), actualTypes));
+            Check(mapItems.Contains("MapItems(rows: array of array of byte; matrix: array[,] of string): array[,] of string;"), mapItems);
+            var owner = (CompiledScope)CompiledScope.get_type_instance(openType, actualTypes);
+            string DescribeProperty(string name)
+            {
+                var property = new CompiledPropertyScope(new SymInfo(name, SymbolKind.Property, ""),
+                    openType.GetProperty(name), owner);
+                return formatter.GetDescription(property);
+            }
+            var project = new CompiledMethodScope(new SymInfo("Project", SymbolKind.Method, ""),
+                openType.GetMethod("Project"), owner);
+            var projectDescription = formatter.GetDescription(project);
+            Check(projectDescription == "function FormatterTypes<byte, string>.Project(values: array[,] of byte; " +
+                "action: (array of string) -> (); predicate: List<string> -> boolean; sequence: sequence of string): " +
+                "array[,] of string; abstract;", projectDescription);
+            var indexedProperty = DescribeProperty("Item");
+            Check(indexedProperty == "property FormatterTypes<byte, string>.Item[byte]: string; abstract; readonly;", indexedProperty);
+            var secondParameter = DescribeProperty("Items");
+            Check(secondParameter == "property FormatterTypes<byte, string>.Items: sequence of string; abstract; readonly;", secondParameter);
+            var nestedParameters = DescribeProperty("Pairs");
+            Check(nestedParameters == "property FormatterTypes<byte, string>.Pairs: sequence of KeyValuePair<byte, string>; abstract; readonly;", nestedParameters);
+            var matrix = CompiledScope.get_type_instance(openType.GetMethod("Project").ReturnType, actualTypes);
+            Check(formatter.GetSimpleDescription(matrix) == "array[,] of string", formatter.GetSimpleDescription(matrix));
+            var secondMatrix = new ArrayScope(TypeTable.string_type, new TypeScope[2]);
+            Check(matrix.IsTypeStrictEqual(secondMatrix), "equal array types without generic argument lists compare safely");
+            var nestedCollection = TypeTable.get_compiled_type(typeof(Dictionary<(int, int), DateTime>.ValueCollection));
+            Check(formatter.GetSimpleDescription(nestedCollection) == dictionary + ".ValueCollection",
+                formatter.GetSimpleDescription(nestedCollection));
+            var tupleList = (CompiledScope)CompiledScope.get_type_instance(typeof(List<>),
+                new List<TypeScope> { TypeTable.get_compiled_type(typeof((int, int))) });
+            var addMethod = new CompiledMethodScope(new SymInfo("Add", SymbolKind.Method, ""),
+                typeof(List<>).GetMethod("Add"), tupleList);
+            string addDescription = formatter.GetDescription(addMethod);
+            Check(addDescription == "procedure List<(integer, integer)>.Add(item: (integer, integer));", addDescription);
+            var complexAction = TypeTable.get_compiled_type(typeof(Action<string[]>));
+            Check(formatter.GetSimpleDescription(complexAction) == "(array of string) -> ()", formatter.GetSimpleDescription(complexAction));
+            var complexPredicate = TypeTable.get_compiled_type(typeof(Predicate<List<string>>));
+            Check(formatter.GetSimpleDescription(complexPredicate) == "List<string> -> boolean", formatter.GetSimpleDescription(complexPredicate));
+
             var lambdas = @"begin
   var a := Arr(1, 2).Select(x -> x + 1);
   var b := Arr('abc', 'def').Where(x -> x.Length > 0);
@@ -289,6 +588,8 @@ end.";
 
             var invalidCondition = statements.Replace("Pick(301) < 0", "UnknownCondition");
             var invalidConditionModel = controller.CompileOpenDocument(file, invalidCondition, false);
+            Check(invalidConditionModel.SemanticHoverDiagnosticStatus == "semantic-error",
+                "semantically invalid source reports a semantic error");
             Hover(invalidConditionModel, invalidCondition, "Pick(302", false);
 
             var ordinaryStatements = @"type Holder = class
@@ -417,6 +718,200 @@ end.";
             Hover(importedGlobalsModel, importedGlobals, "GlobalHoverUnit.shared", true, "shared: integer", 16);
             Hover(importedGlobalsModel, importedGlobals, "t: SharedType", true, "SharedType", 3);
 
+            var routineUnit = Path.Combine(dir, "RoutineHoverUnit.pas");
+            File.WriteAllText(routineUnit, @"unit RoutineHoverUnit;
+interface
+function PickValue(x: integer): integer;
+function PickValue(s: string): integer;
+procedure UseValue(x: integer);
+procedure UseValue(s: string);
+function NextValue: integer;
+function PickDefault(value: integer := 7): integer;
+function PickList(items: List<integer>): integer;
+function PickList(items: List<string>): integer;
+type RemotePicker = class
+  class function Choose(x: integer): integer := 1;
+  class function Choose(s: string): integer := 2;
+end;
+implementation
+function PickValue(x: integer): integer := 1;
+function PickValue(s: string): integer := 2;
+procedure UseValue(x: integer); begin end;
+procedure UseValue(s: string); begin end;
+function NextValue: integer := 3;
+function PickDefault(value: integer): integer := value;
+function PickList(items: List<integer>): integer := 1;
+function PickList(items: List<string>): integer := 2;
+end.");
+            var importedRoutines = @"uses RoutineHoverUnit;
+begin
+  var a := PickValue(123);
+  var b := PickValue('text');
+  var c := RoutineHoverUnit.PickValue(456);
+  var d := RoutineHoverUnit.PickValue('second');
+  UseValue(123);
+  RoutineHoverUnit.UseValue('third');
+  var e := NextValue;
+  var f := RoutineHoverUnit.NextValue;
+  var g := RemotePicker.Choose('remote');
+  var h := PickList(new List<integer>);
+  var i := PickList(new List<string>);
+  var j := PickDefault;
+end.";
+            var importedRoutineModel = controller.CompileOpenDocument(file, importedRoutines, false);
+            Hover(importedRoutineModel, importedRoutines, "PickValue(123", true, "PickValue(x: integer): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue('text'", true, "PickValue(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue(456", true, "PickValue(x: integer): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickValue('second'", true, "PickValue(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "UseValue(123", true, "UseValue(x: integer);");
+            Hover(importedRoutineModel, importedRoutines, "UseValue('third'", true, "UseValue(s: string);");
+            Hover(importedRoutineModel, importedRoutines, "NextValue;", true, "NextValue: integer;");
+            Hover(importedRoutineModel, importedRoutines, "RoutineHoverUnit.NextValue;", true, "NextValue: integer;", 17);
+            Hover(importedRoutineModel, importedRoutines, "Choose('remote'", true, "RemotePicker.Choose(s: string): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickList(new List<integer>", true, "PickList(items: List<integer>): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickList(new List<string>", true, "PickList(items: List<string>): integer;");
+            Hover(importedRoutineModel, importedRoutines, "PickDefault;", true, "PickDefault(value: integer:=7): integer;");
+
+            var staticRoutines = @"type LocalPicker = class
+  class function Pick(x: integer): integer := 1;
+  class function Pick(s: string): integer := 2;
+  class function CallPick: integer := Pick(789);
+  class procedure Store(x: integer); begin end;
+  class procedure Store(s: string); begin end;
+end;
+begin
+  var a := LocalPicker.Pick(123);
+  var b := LocalPicker.Pick('local');
+  var c := LocalPicker.CallPick;
+  LocalPicker.Store(123);
+  LocalPicker.Store('local');
+end.";
+            var staticRoutineModel = controller.CompileOpenDocument(file, staticRoutines, false);
+            Hover(staticRoutineModel, staticRoutines, "Pick(789", true, "static function LocalPicker.Pick(x: integer): integer;");
+            Hover(staticRoutineModel, staticRoutines, "Pick(123", true, "static function LocalPicker.Pick(x: integer): integer;");
+            Hover(staticRoutineModel, staticRoutines, "Pick('local'", true, "static function LocalPicker.Pick(s: string): integer;");
+            Hover(staticRoutineModel, staticRoutines, "CallPick;", true, "static function LocalPicker.CallPick: integer;");
+            Hover(staticRoutineModel, staticRoutines, "Store(123", true, "static procedure LocalPicker.Store(x: integer);");
+            Hover(staticRoutineModel, staticRoutines, "Store('local'", true, "static procedure LocalPicker.Store(s: string);");
+
+            var genericBody = @"function Other<U>(item: U): U := item;
+function PickOverload(x: integer): integer := 1;
+function PickOverload(s: string): integer := 2;
+function NeverCalled<V>(sample: V): V;
+begin
+  var stored := sample;
+  Result := stored;
+end;
+function CompareGeneric<W>(left, right: W): integer; where W: System.IComparable<W>;
+begin
+  Result := left.CompareTo(right);
+end;
+function GenericBody<T>(value: T): T;
+begin
+  var copy := value;
+  var items := Arr(copy);
+  var matrix: array[,] of T;
+  var list := new List<T>;
+  list.Add(copy);
+  var answer := Other(copy);
+  var numeric := PickOverload(123);
+  Result := answer;
+end;
+begin
+  var a := GenericBody(123);
+  var b := GenericBody('text');
+end.";
+            var genericBodyModel = controller.CompileOpenDocument(file, genericBody, false);
+            Hover(genericBodyModel, genericBody, "sample: V", true, "parameter sample: V");
+            Hover(genericBodyModel, genericBody, "stored := sample", true, "var stored: V");
+            Hover(genericBodyModel, genericBody, "left.CompareTo", true, "function IComparable<W>.CompareTo(other: W): integer;", 5);
+            Hover(genericBodyModel, genericBody, "matrix: array", true, "var matrix: array[,] of T");
+            Hover(genericBodyModel, genericBody, "value: T", true, "parameter value: T");
+            Hover(genericBodyModel, genericBody, "value: T", true, "T in GenericBody<T>", 7);
+            Hover(genericBodyModel, genericBody, "copy := value", true, "var copy: T");
+            Hover(genericBodyModel, genericBody, "copy := value", true, "parameter value: T", 8);
+            Hover(genericBodyModel, genericBody, "items := Arr", true, "var items: array of T");
+            Hover(genericBodyModel, genericBody, "Arr(copy", true, "Arr(params a: array of T): array of T;");
+            Hover(genericBodyModel, genericBody, "Arr(copy", true, "var copy: T", 4);
+            Hover(genericBodyModel, genericBody, "list := new", true, "var list: List<T>");
+            Hover(genericBodyModel, genericBody, "Add(copy", true, "procedure List<T>.Add(item: T);");
+            Hover(genericBodyModel, genericBody, "answer := Other", true, "var answer: T");
+            Hover(genericBodyModel, genericBody, "Other(copy", true, "Other(item: T): T;");
+            Hover(genericBodyModel, genericBody, "PickOverload(123", true, "PickOverload(x: integer): integer;");
+            Hover(genericBodyModel, genericBody, "GenericBody(123", true, "GenericBody(value: integer): integer;");
+            Hover(genericBodyModel, genericBody, "GenericBody('text'", true, "GenericBody(value: string): string;");
+
+            var paramsClass = @"type Bag<T,U> = class
+  procedure Add(params a: array of T); begin end;
+  function Second: U := default(U);
+end;
+begin
+  var b := new Bag<integer,string>;
+  b.Add(1, 2, 3);
+  var second := b.Second;
+  b.Add(4, 5);
+end.";
+            var paramsClassModel = controller.CompileOpenDocument(file, paramsClass, false);
+            Hover(paramsClassModel, paramsClass, "Add(params", false, "procedure Bag<T,U>.Add(params a: array of T);");
+            Hover(paramsClassModel, paramsClass, "Second: U", false, "function Bag<T,U>.Second: U;");
+            Hover(paramsClassModel, paramsClass, "Add(1", true, "procedure Bag<integer, string>.Add(params a: array of integer);");
+            Hover(paramsClassModel, paramsClass, "Second;", true, "function Bag<integer, string>.Second: string;");
+            Hover(paramsClassModel, paramsClass, "Add(4", true, "procedure Bag<integer, string>.Add(params a: array of integer);");
+
+            // The local name shadows the type name in the user's unfinished example.
+            // Verify the ordinary hover path too, including a second member after params inference.
+            var paramsClassFallback = paramsClass.Replace("var b :=", "var bag :=").Replace("b.", "bag.");
+            var paramsClassFallbackModel = controller.CompileOpenDocument(file, paramsClassFallback, false);
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(params", false, "procedure Bag<T,U>.Add(params a: array of T);");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(1", false, "procedure Bag<integer, string>.Add(params a: array of integer);");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "bag :=", false, "var bag: Bag<integer, string>");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Second;", false, "function Bag<integer, string>.Second: string;");
+            Hover(paramsClassFallbackModel, paramsClassFallback, "Add(4", false, "procedure Bag<integer, string>.Add(params a: array of integer);");
+
+            var genericClassBody = @"type GenericHolder<T> = class
+  data: T;
+  class shared: T;
+  property Value: T read data write data;
+  function Fetch: T;
+  begin
+    var localValue := data;
+    var readProperty := Value;
+    Result := localValue;
+  end;
+  function Combine<U>(item: U): (T,U);
+  begin
+    var pair := (data, item);
+    Result := pair;
+  end;
+  function ReadSelf: T := self.Fetch;
+  class function GetShared: T := shared;
+end;
+begin
+  var h1 := new GenericHolder<integer>;
+  var h2 := new GenericHolder<string>;
+  var a := h1.Fetch;
+  var b := h2.Fetch;
+  var c := h1.Combine('text');
+  var d := h2.Combine(12);
+end.";
+            var genericClassBodyModel = controller.CompileOpenDocument(file, genericClassBody, false);
+            Hover(genericClassBodyModel, genericClassBody, "data: T", true, "var GenericHolder<T>.data: T");
+            Hover(genericClassBodyModel, genericClassBody, "data: T", true, "T in GenericHolder<T>", 6);
+            Hover(genericClassBodyModel, genericClassBody, "shared: T", true, "static GenericHolder<T>.shared: T");
+            Hover(genericClassBodyModel, genericClassBody, "localValue := data", true, "var localValue: T");
+            Hover(genericClassBodyModel, genericClassBody, "localValue := data", true, "var GenericHolder<T>.data: T", 14);
+            Hover(genericClassBodyModel, genericClassBody, "readProperty := Value", true, "property GenericHolder<T>.Value: T;", 16);
+            Hover(genericClassBodyModel, genericClassBody, "item: U", true, "parameter item: U");
+            Hover(genericClassBodyModel, genericClassBody, "item: U", true, "U in Combine<U>", 6);
+            Hover(genericClassBodyModel, genericClassBody, "pair := (data", true, "var pair: (T, U)");
+            Hover(genericClassBodyModel, genericClassBody, "data, item", true, "parameter item: U", 6);
+            Hover(genericClassBodyModel, genericClassBody, "self.Fetch", true, "function GenericHolder<T>.Fetch: T;", 5);
+            Hover(genericClassBodyModel, genericClassBody, "T := shared", true, "static GenericHolder<T>.shared: T", 5);
+            Hover(genericClassBodyModel, genericClassBody, "h1.Fetch", true, "function GenericHolder<integer>.Fetch: integer;", 3);
+            Hover(genericClassBodyModel, genericClassBody, "h2.Fetch", true, "function GenericHolder<string>.Fetch: string;", 3);
+            Hover(genericClassBodyModel, genericClassBody, "Combine('text'", true, "Combine(item: string): (integer, string);");
+            Hover(genericClassBodyModel, genericClassBody, "Combine(12", true, "Combine(item: integer): (string, integer);");
+
             var aliases = @"type ByteAction = byte -> ();
 var action: ByteAction;
 begin
@@ -486,6 +981,74 @@ end.";
             Hover(genericPropertyModel, genericProperties, "arr[0]", false, delta: 3);
             Hover(genericPropertyModel, genericProperties, "h.Secret", false, delta: 2, hidden: true);
 
+            var clrIndexers = @"begin
+  var raw := new System.Collections.ArrayList;
+  raw.Add(1);
+  var a := raw[0];
+  raw[0] := 2;
+  var builder := new System.Text.StringBuilder('abc');
+  var ch := builder[0];
+  builder[0] := 'x';
+  var list := new List<integer>;
+  list.Add(1);
+  var n := list[0];
+  list[0] := 2;
+  var dict := new Dictionary<string, integer>;
+  dict['key'] := 3;
+  var d := dict['key'];
+end.";
+            var clrIndexerModel = controller.CompileOpenDocument(file, clrIndexers, false);
+            foreach (string marker in new[] { "raw[0];", "raw[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property ArrayList.Item[integer]: Object;", 3);
+            foreach (string marker in new[] { "builder[0];", "builder[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property StringBuilder.Chars[integer]: char;", 7);
+            foreach (string marker in new[] { "list[0];", "list[0] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property List<integer>.Item[integer]: integer;", 4);
+            foreach (string marker in new[] { "dict['key'];", "dict['key'] :=" })
+                Hover(clrIndexerModel, clrIndexers, marker, true, "property Dictionary<string, integer>.Item[string]: integer;", 4);
+            Hover(clrIndexerModel, clrIndexers, "raw[0];", true, "var raw: ArrayList");
+            Hover(clrIndexerModel, clrIndexers, "list[0];", true, "var list: List<integer>");
+
+            var events = @"type Publisher<T> = class
+  event Changed: Action<T>;
+end;
+type LocalPublisher = class
+  class event Updated: procedure;
+  class procedure Notify;
+  begin
+    Updated();
+  end;
+end;
+procedure OnNumber(n: integer); begin end;
+procedure OnUpdate; begin end;
+procedure OnExit(sender: Object; e: System.EventArgs); begin end;
+procedure OnCancel(sender: Object; e: System.ConsoleCancelEventArgs); begin end;
+begin
+  var p := new Publisher<integer>;
+  p.Changed += OnNumber;
+  p.Changed -= OnNumber;
+  LocalPublisher.Updated += OnUpdate;
+  LocalPublisher.Updated -= OnUpdate;
+  var domain := System.AppDomain.CurrentDomain;
+  domain.ProcessExit += OnExit;
+  domain.ProcessExit -= OnExit;
+  System.Console.CancelKeyPress += OnCancel;
+  System.Console.CancelKeyPress -= OnCancel;
+end.";
+            var eventModel = controller.CompileOpenDocument(file, events, false);
+            Hover(eventModel, events, "event Changed:", true, "event Publisher<T>.Changed:", 6);
+            Hover(eventModel, events, "event Updated:", true, "static event LocalPublisher.Updated:", 6);
+            Hover(eventModel, events, "Updated();", true, "static event LocalPublisher.Updated:");
+            foreach (string marker in new[] { "Changed += OnNumber", "Changed -= OnNumber" })
+                Hover(eventModel, events, marker, true, "event Publisher<integer>.Changed: integer -> ()");
+            foreach (string marker in new[] { "Updated += OnUpdate", "Updated -= OnUpdate" })
+                Hover(eventModel, events, marker, true, "static event LocalPublisher.Updated:");
+            foreach (string marker in new[] { "ProcessExit += OnExit", "ProcessExit -= OnExit" })
+                Hover(eventModel, events, marker, true, "event AppDomain.ProcessExit: EventHandler;");
+            foreach (string marker in new[] { "CancelKeyPress += OnCancel", "CancelKeyPress -= OnCancel" })
+                Hover(eventModel, events, marker, true, "Console.CancelKeyPress: ConsoleCancelEventHandler;");
+            Hover(eventModel, events, "CancelKeyPress += OnCancel", true, "static event ");
+
             var propertyUnit = Path.Combine(dir, "PropertyHoverUnit.pas");
             File.WriteAllText(propertyUnit, "unit PropertyHoverUnit; interface type Container<T> = class data: T; property Value: T read data write data; end; implementation end.");
             var importedProperties = "uses PropertyHoverUnit; begin var box := new Container<integer>; var x := box.Value; box.Value := 1; end.";
@@ -499,7 +1062,7 @@ end;
 begin
 end.";
             var constrainedModel = controller.CompileOpenDocument(file, constrainedType, false);
-            Hover(constrainedModel, constrainedType, "value: T;", false, "T in MyList<T> where T: IComparable<T>", 7);
+            Hover(constrainedModel, constrainedType, "value: T;", true, "T in MyList<T> where T: IComparable<T>", 7);
 
             var hiddenSource = @"var
   ///--
@@ -533,12 +1096,162 @@ end.";
             Hover(rebuilt, imported, "Pick(arg", true, "Pick(s: string)");
             CodeCompletionController.InvalidateSemanticHover(unit);
             Hover(rebuilt, imported, "Pick(arg", false);
+
+            // A compiled-only unit bypasses the source-file provider.
+            string pcuSource = Path.Combine(dir, "PcuHoverUnit.pas");
+            string pcu = Path.ChangeExtension(pcuSource, ".pcu");
+            File.WriteAllText(pcuSource, "unit PcuHoverUnit; interface const arg = 12; implementation end.");
+            var pcuCompiler = new PascalABCCompiler.Compiler();
+            pcuCompiler.Compile(new PascalABCCompiler.CompilerOptions(pcuSource,
+                PascalABCCompiler.CompilerOptions.OutputType.PascalCompiledUnit) { GenerateCode = false });
+            Check(pcuCompiler.ErrorsList.Count == 0 && File.Exists(pcu),
+                "compiled-only fixture created: " + string.Join("; ", pcuCompiler.ErrorsList));
+            File.Delete(pcuSource);
+            string pcuImported = imported.Replace("uses HoverUnit;", "uses PcuHoverUnit;");
+            var pcuDependent = controller.CompileOpenDocument(file, pcuImported, false);
+            Check(pcuDependent.SemanticHoverDiagnosticStatus == "published",
+                "compiled-only index: " + pcuDependent.SemanticHoverDiagnosticStatus + " " + pcuDependent.LastConversionError);
+            Hover(pcuDependent, pcuImported, "Pick(arg", true, "Pick(x: integer)");
+            File.SetLastWriteTimeUtc(pcu, File.GetLastWriteTimeUtc(pcu).AddSeconds(3));
+            Hover(pcuDependent, pcuImported, "Pick(arg", false);
+            var pcuRebuilt = controller.CompileOpenDocument(file, pcuImported, false);
+            Hover(pcuRebuilt, pcuImported, "Pick(arg", true, "Pick(x: integer)");
+            File.Delete(pcu);
+            Hover(pcuRebuilt, pcuImported, "Pick(arg", false);
+
+#if NET10_0_OR_GREATER
+            if (OperatingSystem.IsWindows() &&
+                PascalABCCompiler.NetHelper.NetCoreSystemReferences.ResolveAssemblyPath("PresentationFramework.dll") != null)
+            {
+                const string wpf = @"uses GraphWPF;
+begin
+  var visual := CreateVisual;
+  Window.Title := 'test';
+end.";
+                var graphics = controller.CompileOpenDocument(file, wpf, false);
+                Check(graphics.SemanticHoverDiagnosticStatus == "published",
+                    "GraphWPF semantic index: " + graphics.SemanticHoverDiagnosticStatus);
+                Hover(graphics, wpf, "visual :=", true, "visual: DrawingVisual");
+                bool HasPing(DomConverter model) =>
+                    model.visitor.cur_used_assemblies.Any(a => a.GetName().Name == "System.Net.Ping");
+                Check(!HasPing(graphics), "WPF defers unused network references");
+                const string ns = "System.Net.NetworkInformation";
+                PascalABCCompiler.SyntaxTree.addressed_value nsExpr = new PascalABCCompiler.SyntaxTree.ident("System");
+                foreach (string part in ns.Split('.').Skip(1))
+                    nsExpr = new PascalABCCompiler.SyntaxTree.dot_node(nsExpr, new PascalABCCompiler.SyntaxTree.ident(part));
+                SymScope nsScope = null;
+                var names = graphics.GetName(nsExpr, ns, 3, ns.Length + 2, KeywordKind.None, ref nsScope);
+                Check(names?.Any(item => item.name == "Ping") == true && !HasPing(graphics),
+                    "Namespace completion lists Ping without loading its assembly");
+                var withPing = wpf.Replace("end.", "  var ping := new System.Net.NetworkInformation.Ping;\nend.");
+                var network = controller.CompileOpenDocument(file, withPing, false);
+                Check(HasPing(network), "Qualified type activates the deferred assembly");
+                Hover(network, withPing, "ping :=", true, "ping: Ping");
+                var importedPing = withPing.Replace("uses GraphWPF;", "uses GraphWPF, System.Net.NetworkInformation;")
+                    .Replace("new System.Net.NetworkInformation.Ping", "new Ping");
+                Hover(controller.CompileOpenDocument(file, importedPing, false), importedPing,
+                    "ping :=", true, "ping: Ping");
+            }
+#endif
+
             var restored = controller.CompileOpenDocument(file, text, false);
             Hover(restored, text, "Pick(12", true);
             CodeCompletionController.InvalidateSemanticHover();
             Hover(restored, text, "Pick(12", false);
             DomSyntaxTreeVisitor.use_semantic_for_intellisense = false;
             Hover(controller.CompileOpenDocument(file, text, false), text, "Pick(12", false, "Pick(");
+            // Incomplete programs rely on the DOM for both hover and completion.
+            var domCalls = @"function Second<T,U>(x: T; y: U): U := y;
+function MakeArray<T,U>(x: T; y: U): array of T := Arr(x);
+function Flip<T,U>(x: U; y: T): T := y;
+function Nest<T,U>(x: T; y: U): List<array of T> := nil;
+begin
+  var wordValue := Second(1,'abc');
+  var numbers := MakeArray(1,'abc');
+  var flipped := Flip(1,'abc');
+  var explicitValue := Flip&<string,integer>(1,'abc');
+  var nested := Nest(1,'abc');
+  var nestedItem := nested[0][0];
+  var reversedTypes := Second('abc',42);
+  wordValue.ToString;
+end.".Replace("\r", "");
+            var domCallsModel = controller.CompileOpenDocument(file, domCalls, false);
+            Hover(domCallsModel, domCalls, "Second(1", false, "function Second(x: integer; y: string): string;");
+            Hover(domCallsModel, domCalls, "wordValue :=", false, "var wordValue: string");
+            Hover(domCallsModel, domCalls, "numbers :=", false, "var numbers: array of integer");
+            Hover(domCallsModel, domCalls, "flipped :=", false, "var flipped: string");
+            Hover(domCallsModel, domCalls, "explicitValue :=", false, "var explicitValue: string");
+            Hover(domCallsModel, domCalls, "nested :=", false, "var nested: List<array of integer>");
+            Hover(domCallsModel, domCalls, "nestedItem :=", false, "var nestedItem: integer");
+            Hover(domCallsModel, domCalls, "reversedTypes :=", false, "var reversedTypes: integer");
+            SymScope domReceiver = null;
+            int memberLine = domCalls.Substring(0, domCalls.IndexOf("wordValue.ToString", StringComparison.Ordinal)).Split('\n').Length - 1;
+            var wordMembers = domCallsModel.GetName(new PascalABCCompiler.SyntaxTree.ident("wordValue"),
+                "wordValue", memberLine, "  wordValue".Length, KeywordKind.None, ref domReceiver);
+            Check(wordMembers != null && Array.Exists(wordMembers, item => item.name == "Substring"),
+                "DOM completion offers Substring on the inferred result of Second");
+
+            var clrCalls = @"begin
+  var a := new List<integer>;
+  var b := a.ConvertAll(x -> x.ToString);
+  var converted := b[0];
+  var sizes := b.ConvertAll(s -> s.Length);
+  var specified := a.ConvertAll&<string>(x -> x.ToString);
+  var flags := a.ConvertAll(x -> true);
+  converted.ToString;
+end.".Replace("\r", "");
+            var clrCallsModel = controller.CompileOpenDocument(file, clrCalls, false);
+            Hover(clrCallsModel, clrCalls, "ConvertAll(x", false,
+                "function List<integer>.ConvertAll(converter: Converter<integer, string>): List<string>;");
+            Hover(clrCallsModel, clrCalls, "x -> x.ToString", false, "parameter x: integer");
+            Hover(clrCallsModel, clrCalls, "b :=", false, "var b: List<string>");
+            Hover(clrCallsModel, clrCalls, "converted :=", false, "var converted: string");
+            Hover(clrCallsModel, clrCalls, "sizes :=", false, "var sizes: List<integer>");
+            Hover(clrCallsModel, clrCalls, "specified :=", false, "var specified: List<string>");
+            Hover(clrCallsModel, clrCalls, "flags :=", false, "var flags: List<boolean>");
+            var convertedMembers = clrCallsModel.GetName(new PascalABCCompiler.SyntaxTree.ident("converted"),
+                "converted", 7, "  converted".Length, KeywordKind.None, ref domReceiver);
+            Check(convertedMembers != null && Array.Exists(convertedMembers, item => item.name == "Substring"),
+                "DOM completion offers Substring on ConvertAll result element");
+
+            var clrOwner = CompiledScope.get_type_instance(typeof(FormatterTypes<,>),
+                new List<TypeScope> { TypeTable.byte_type, TypeTable.string_type });
+            var combineMethod = new CompiledMethodScope(new SymInfo("Combine", SymbolKind.Method, ""),
+                typeof(FormatterTypes<,>).GetMethod("Combine"), clrOwner);
+            var combined = combineMethod.GetInstance(new List<TypeScope> { TypeTable.string_type, TypeTable.int_type });
+            var combinedType = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport
+                .GetSimpleDescription(combined.return_type);
+            Check(combinedType == "Dictionary<byte, array of integer>", "CLR method result: " + combinedType);
+
+            const string intHolder = "var h := new Holder<integer>;";
+            const string stringHolder = "var s := new Holder<string>;";
+            foreach (var declarations in new[] { intHolder + " " + stringHolder, stringHolder + " " + intHolder })
+            {
+                var holderSource = (@"type Holder<T> = class
+  data: T;
+  function Combine<U>(item: U): (T,U) := (data,item);
+  function Echo<U>(item: U): U := item;
+  function Pack<U>(item: U): List<array of U> := nil;
+end;
+begin
+  " + declarations + @"
+  var firstPair := h.Combine('abc');
+  var otherPair := s.Combine(42);
+  var lastPair := h.Combine(true);
+  var echoed := s.Echo&<integer>(42);
+  var packedItems := h.Pack('words');
+  var packedWord := packedItems[0][0];
+end.").Replace("\r", "");
+                var holderModel = controller.CompileOpenDocument(file, holderSource, false);
+                Hover(holderModel, holderSource, "Combine('abc'", false,
+                    "function Holder<integer>.Combine(item: string): (integer, string);");
+                Hover(holderModel, holderSource, "firstPair :=", false, "var firstPair: (integer, string)");
+                Hover(holderModel, holderSource, "otherPair :=", false, "var otherPair: (string, integer)");
+                Hover(holderModel, holderSource, "lastPair :=", false, "var lastPair: (integer, boolean)");
+                Hover(holderModel, holderSource, "echoed :=", false, "var echoed: integer");
+                Hover(holderModel, holderSource, "packedWord :=", false, "var packedWord: string");
+                Hover(holderModel, holderSource, "item: U", false, "parameter item: U");
+            }
             return 0;
         }
         finally
