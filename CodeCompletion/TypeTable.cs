@@ -39,22 +39,46 @@ namespace CodeCompletion
                    StringConstants.IsTupleTypeName(type.GetGenericTypeDefinition().FullName);
         }
 
+        private static TypeScope ExpressionType(SymScope scope)
+        {
+            if (scope is ElementScope element) scope = element.sc;
+            if (scope is ProcScope procedure)
+            {
+                bool canCall = procedure.parameters != null && procedure.parameters.TrueForAll(parameter =>
+                    parameter.param_kind == parametr_kind.params_parametr || parameter.cnst_val != null);
+                scope = canCall && procedure.return_type != null ? procedure.return_type : new ProcType(procedure);
+            }
+            return scope as TypeScope;
+        }
+
+        internal static TypeScope CoalescingType(SymScope left, SymScope right)
+        {
+            var a = ExpressionType(left);
+            var b = ExpressionType(right);
+            if (a == null || a is NullTypeScope || a is UnknownScope) return b;
+            if (b == null || b is NullTypeScope || b is UnknownScope) return a;
+            // PascalABC.NET keeps Nullable<T> for nullableValue ?? fallbackOfTypeT.
+            if (a is CompiledScope nullable && nullable.ctn.IsGenericType &&
+                nullable.ctn.GetGenericTypeDefinition() == typeof(Nullable<>) &&
+                nullable.instances?.Count == 1 && nullable.instances[0].IsEqual(b))
+                return a;
+            return a.IsConvertable(b, true) && !b.IsConvertable(a, true) ? b : a;
+        }
+
+        internal static TypeScope PairType(SymScope key, SymScope value)
+        {
+            var k = ExpressionType(key);
+            var v = ExpressionType(value);
+            return k == null || v == null ? null :
+                CompiledScope.get_type_instance(typeof(KeyValuePair<,>), new List<TypeScope> { k, v });
+        }
+
         internal static TypeScope GetTupleLiteralType(List<SymScope> elementScopes)
         {
             var elementTypes = new List<TypeScope>(elementScopes.Count);
             foreach (var elementScope in elementScopes)
             {
-                var scope = elementScope is ElementScope element ? element.sc : elementScope;
-                if (scope is ProcScope procedure)
-                {
-                    bool canCallWithoutArguments = procedure.parameters != null &&
-                        procedure.parameters.TrueForAll(parameter =>
-                            parameter.param_kind == parametr_kind.params_parametr || parameter.cnst_val != null);
-                    scope = canCallWithoutArguments && procedure.return_type != null
-                        ? procedure.return_type : new ProcType(procedure);
-                }
-
-                elementTypes.Add(scope as TypeScope ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
+                elementTypes.Add(ExpressionType(elementScope) ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
             }
             return GetTupleType(elementTypes);
         }

@@ -2180,6 +2180,28 @@ namespace CodeCompletion
         {
             _slice_expr_question.v.visit(this);
         }
+        public override void visit(double_question_node node)
+        {
+            returned_scope = null;
+            node.left?.visit(this);
+            var left = returned_scope;
+            returned_scope = null;
+            node.right?.visit(this);
+            var result = TypeTable.CoalescingType(left, returned_scope);
+            returned_scope = result == null ? null : new ElementScope(result);
+        }
+
+        public override void visit(to_expr node)
+        {
+            returned_scope = null;
+            node.key?.visit(this);
+            var key = returned_scope;
+            returned_scope = null;
+            node.value?.visit(this);
+            var result = TypeTable.PairType(key, returned_scope);
+            returned_scope = result == null ? null : new ElementScope(result);
+        }
+
         public override void visit(tuple_node _tuple_node)
         {
             var elementScopes = new List<SymScope>();

@@ -1248,6 +1248,13 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
+        public override void visit(assign_tuple assignment)
+        {
+            foreach (var target in assignment.vars.variables)
+                RecordStatementBindings(target);
+            RecordStatementBindings(assignment.expr);
+        }
+
         public override void visit(assign _assign)
         {
             RecordStatementBindings(_assign.to);
@@ -7074,15 +7081,29 @@ namespace CodeCompletion
             ttr.params_list.params_list.Add(_sequence_type.elements_type);
             visit(ttr);
         }
-        public override void visit(assign_var_tuple _assign_var_tuple)
+        public override void visit(var_tuple_def_statement declaration)
         {
-            _assign_var_tuple.expr.visit(this);
+            DeclareTupleVariables(declaration.vars, declaration.inital_value);
+        }
+
+        public override void visit(assign_var_tuple assignment)
+        {
+            DeclareTupleVariables(assignment.idents, assignment.expr);
+        }
+
+        private void DeclareTupleVariables(ident_list names, expression initializer)
+        {
+            if (names == null || initializer == null) return;
+            returned_scope = null;
+            initializer.visit(this);
+            if (returned_scope is ElementScope element)
+                returned_scope = element.sc;
             TypeScope ts = returned_scope as TypeScope;
             if (ts != null && ts.instances != null && ts.instances.Count > 0)
             {
-                for (int i = 0; i < _assign_var_tuple.idents.idents.Count; i++)
+                for (int i = 0; i < names.idents.Count; i++)
                 {
-                    ident id = _assign_var_tuple.idents.idents[i];
+                    ident id = names.idents[i];
                     if (id != null)
                     {
                         SymInfo si = new SymInfo(id.name, SymbolKind.Variable, id.name);
@@ -7093,11 +7114,34 @@ namespace CodeCompletion
                         es.loc = get_location(id);
                         cur_scope.AddName(id.name, es);
                         es.declaringUnit = cur_scope;
+                        RecordSemanticDeclaration(id, es, semanticHoverValues);
                     }
                 }
             }
             
         }
+        public override void visit(double_question_node node)
+        {
+            returned_scope = null;
+            node.left?.visit(this);
+            var left = returned_scope;
+            returned_scope = null;
+            node.right?.visit(this);
+            var result = TypeTable.CoalescingType(left, returned_scope);
+            returned_scope = result;
+        }
+
+        public override void visit(to_expr node)
+        {
+            returned_scope = null;
+            node.key?.visit(this);
+            var key = returned_scope;
+            returned_scope = null;
+            node.value?.visit(this);
+            var result = TypeTable.PairType(key, returned_scope);
+            returned_scope = result;
+        }
+
         public override void visit(tuple_node _tuple_node)
         {
             var elementScopes = new List<SymScope>();
