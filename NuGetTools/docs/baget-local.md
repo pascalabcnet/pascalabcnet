@@ -2,7 +2,8 @@
 
 `NuGetTools/baget-local` поднимает локальный NuGet v3-сервер BaGet на
 `http://127.0.0.1:5555/v3/index.json` с ApiKey `PABC-LOCAL-KEY`. Исходники BaGet и
-данные сервера лежат **вне репозитория**; в git попадают только скрипты и `SampleLib`.
+данные сервера лежат **вне репозитория**; в git попадают только скрипты, документация,
+`SampleLib` и опциональный `baget.patch`.
 
 ## Пути
 
@@ -16,10 +17,20 @@
 | логи | `<данные>\baget.log`, `baget.err.log` | — |
 | PID | `<данные>\baget.pid` | — |
 
-Исходники: `git clone --depth 1 https://github.com/loic-sharma/BaGet.git ..\..\..\BaGet`
-(из `NuGetTools\baget-local`). Нужен .NET SDK 10; upstream BaGet нацелен на EOL
-`netcoreapp3.1`, поэтому скрипт публикует его self-contained (`win-x64`). Конфликт
-`NU1605` в неиспользуемом Azure-провайдере подавляется при publish.
+## Bootstrap исходников
+
+Нужны Git, .NET SDK 10 и сеть для первого `git clone`/`dotnet restore`. Если каталога
+исходников нет (по умолчанию `..\..\..\BaGet`; путь можно задать `BAGET_HOME`),
+`baget.ps1` сам выполняет:
+
+1. `git clone https://github.com/loic-sharma/BaGet.git` во внешний путь;
+2. `git checkout --detach 5a8502ca4e3b21acd369d4a98c2529dac2d81cfe`;
+3. применяет `NuGetTools\baget-local\baget.patch`, если файл есть;
+4. публикует self-contained `win-x64` в `<данные>\app`.
+
+Ручной `git clone` не требуется. Upstream BaGet нацелен на EOL `netcoreapp3.1`, поэтому
+публикация self-contained; конфликт `NU1605` в неиспользуемом Azure-провайдере
+подавляется при publish.
 
 ## Запуск и остановка
 

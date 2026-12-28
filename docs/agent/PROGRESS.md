@@ -46,4 +46,5 @@
   `run-demo.ps1` → «ИТОГ: демо пройдено.».
 - 2026-12-29: пользовательская документация `NuGetTools/docs/` (README, cli, packager, core-api,
   baget-local, demo); примеры проверены, ссылки валидны.
+- 2026-12-29: BaGet bootstrap: pin `5a8502c`, auto-clone/checkout в `baget.ps1` (+ опциональный `baget.patch`); исходники/данные вне репо.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.

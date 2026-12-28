@@ -11,6 +11,9 @@ $app = Join-Path $data 'app'
 $pidFile = Join-Path $data 'baget.pid'
 $index = 'http://127.0.0.1:5555/v3/index.json'
 $apiKey = 'PABC-LOCAL-KEY'
+$pin = '5a8502ca4e3b21acd369d4a98c2529dac2d81cfe'
+$repoUrl = 'https://github.com/loic-sharma/BaGet.git'
+$patch = Join-Path $PSScriptRoot 'baget.patch'
 
 if ($Stop) {
     if (-not (Test-Path $pidFile)) { 'BaGet is not running (no PID file).'; exit 0 }
@@ -28,6 +31,30 @@ if ($Stop) {
 }
 
 New-Item -ItemType Directory -Force -Path $data | Out-Null
+
+if (-not (Test-Path $source)) {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw 'git not found; install Git to bootstrap BaGet.'
+    }
+    "Cloning BaGet $pin to $source ..."
+    git clone $repoUrl $source
+    if ($LASTEXITCODE -ne 0) {
+        Remove-Item $source -Recurse -Force -ErrorAction SilentlyContinue
+        throw 'BaGet clone failed.'
+    }
+    git -C $source checkout --detach $pin
+    if ($LASTEXITCODE -ne 0) {
+        Remove-Item $source -Recurse -Force -ErrorAction SilentlyContinue
+        throw "BaGet checkout $pin failed."
+    }
+    if (Test-Path $patch) {
+        git -C $source apply $patch
+        if ($LASTEXITCODE -ne 0) {
+            Remove-Item $source -Recurse -Force -ErrorAction SilentlyContinue
+            throw 'BaGet patch failed.'
+        }
+    }
+}
 
 if (-not (Test-Path (Join-Path $app 'BaGet.exe'))) {
     "Publishing BaGet (netcoreapp3.1, self-contained) to $app ..."
