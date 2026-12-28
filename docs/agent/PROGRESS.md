@@ -44,4 +44,6 @@
   `run-chase-demo.ps1`: pack → push → versions/search → `ODBPNO`/`LCφλPCU`,
   кеш `chasecipher\1.0.0`. Регрессия: сборка 0 предупреждений; Core/Cli/Chase тесты OK;
   `run-demo.ps1` → «ИТОГ: демо пройдено.».
+- 2026-12-29: пользовательская документация `NuGetTools/docs/` (README, cli, packager, core-api,
+  baget-local, demo); примеры проверены, ссылки валидны.
 - Вывод: критический путь Проекта №1 (discovery → restore → build → publish → search) зелёный.
