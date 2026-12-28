@@ -108,6 +108,14 @@ Write-Fixture $manifestPath $cleanManifest
 
 # Any accidentally invoked production build fails the test immediately.
 Write-Fixture (Join-Path $fixtureScripts 'build-net10-runtime.ps1') "throw 'Unexpected runtime build'"
+Copy-Item -LiteralPath (Join-Path $scripts 'prepare-linux-net10.ps1') -Destination $fixtureScripts
+Write-Fixture (Join-Path $fixtureScripts 'build-compile-net10-linux.ps1') '# Use the fixture plugin.'
+Write-Fixture (Join-Path $fixture 'bin\PluginsLinux\CompileNet10Plugin.dll') 'fixture plugin'
+$linuxPackage = Join-Path $fixture 'Release\PascalABCNETLinux'
+Write-Fixture (Join-Path $linuxPackage 'PascalABCNETLinux.exe') 'fixture IDE'
+& (Join-Path $fixtureScripts 'prepare-linux-net10.ps1') -Destination $linuxPackage
+Check (Test-Path -LiteralPath (Join-Path $linuxPackage 'net10\Lib\PABCSystem.pcu')) 'Linux ships the modern PABCSystem PCU on first launch'
+Check (Test-Path -LiteralPath (Join-Path $linuxPackage 'net10\Lib\PABCSystem.pas')) 'Linux keeps standard sources for navigation'
 Write-Fixture (Join-Path $runtime 'leftover-test.dll') 'must not enter the package'
 & (Join-Path $fixtureScripts 'build-console-net10-distribution.ps1') -SkipBuild
 $package = Join-Path $fixture 'Release\PascalABCNET-Console-net10'

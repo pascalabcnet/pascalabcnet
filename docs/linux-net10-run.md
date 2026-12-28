@@ -4,7 +4,7 @@ The IDE still runs under Mono. Only the compiler controller, worker and compiled
 
 ## Build and package on Windows
 
-Build `VisualPascalABCNETLinux`, the common `PluginsSupport.dll`, and the unified `bin-net10` runtime kit first. Then run:
+Build `VisualPascalABCNETLinux` and the common `PluginsSupport.dll` first. Then run:
 
 ```
 _GenerateLinuxNet10Version.bat
@@ -12,7 +12,9 @@ _GenerateLinuxNet10Version.bat
 
 This calls `_GenerateLinuxVersion.bat --net10`. Calling `_GenerateLinuxVersion.bat` without an argument still creates the ordinary Mono distribution.
 
-The .NET 10 variant adds `CompileNet10Plugin.dll`, `CompileNet10Plugin.ini` and a single `net10/` kit inside `Release/PascalABCNETLinux`. The kit is exported from the existing `bin-net10` manifest; no second compiler build or bundled Microsoft runtime is created. The Windows plugin in `bin` is preserved. A package-only update can use `scripts/prepare-linux-net10.ps1` after preparing the Linux IDE folder.
+Packaging prepares missing .NET 10 standard units with `/pcuonly` and verifies that the exported `net10/Lib` contains the required PCUs alongside the sources. The Mono IDE uses its own separate set of units.
+
+The .NET 10 variant adds `CompileNet10Plugin.dll`, `CompileNet10Plugin.ini` and a single `net10/` kit inside `Release/PascalABCNETLinux`. Packaging reuses a verified Release kit in `bin-net10`. If the kit is missing, uses `-DeveloperLayout` or fails validation, packaging rebuilds it in place as a standalone Release kit before export. The Windows plugin in `bin` is preserved. A package-only update can use `scripts/prepare-linux-net10.ps1` after preparing the Linux IDE folder.
 
 ## Run on Linux
 
