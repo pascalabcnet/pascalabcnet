@@ -547,7 +547,13 @@ namespace CodeCompletion
                 return CompileAllIfNeedCore(FileName, parse_only_interface);
         }
 
-        private DomConverter CompileAllIfNeedCore(string FileName, bool parse_only_interface)
+        public DomConverter CompileNavigationHeaders(string fileName)
+        {
+            lock (compilationLock)
+                return CompileAllIfNeedCore(fileName, true, navigationHeaders: true);
+        }
+
+        private DomConverter CompileAllIfNeedCore(string FileName, bool parse_only_interface, bool navigationHeaders = false)
         {
 #if PABCNET_MODERN
             if (!isDependencyController) { preparedReferencePaths = null; preparedSourceFiles = null; }
@@ -557,7 +563,8 @@ namespace CodeCompletion
             List<CompilerWarning> Warnings = new List<CompilerWarning>();
             compilation_unit cu = null;
 
-            DomConverter dconv = new DomConverter(this);
+            DomConverter dconv = new DomConverter(this) { PublishModule = !navigationHeaders };
+            dconv.visitor.IncludeImplementationHeaders = navigationHeaders;
 #if PABCNET_MODERN
             dconv.AnalysisSourceText = Text;
 #endif
@@ -631,7 +638,7 @@ namespace CodeCompletion
                     dconv.ConvertToDom(cu);
                 }
             }
-            if (dconv.is_compiled) comp_modules[FileName] = dconv;
+            if (dconv.is_compiled && !navigationHeaders) comp_modules[FileName] = dconv;
             if (docs != null) docs.Clear();
             //comp_modules[file_name] = dconv;
             // GC.Collect();

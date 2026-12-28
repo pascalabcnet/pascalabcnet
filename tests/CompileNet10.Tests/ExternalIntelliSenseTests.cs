@@ -98,6 +98,24 @@ internal static partial class Program
                     area.SimulateKeyPress('u');
                     area.ExecuteDialogKey(Keys.Enter);
                     Check(editor.Document.TextContent == "s.Substring", "reopened member list inserts the selected name once");
+                    client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(
+                        new Dictionary<string, object> { ["items"] = new object[] {
+                            new Dictionary<string, object> { ["label"] = "Sleep", ["kind"] = 3 },
+                            new Dictionary<string, object> { ["label"] = "SleepMore", ["kind"] = 3 }
+                        } });
+                    editor.Document.TextContent = "Sle";
+                    area.Caret.Position = editor.Document.OffsetToPosition(3);
+                    reopened = false;
+                    Check(area.ExecuteDialogKey(Keys.Control | Keys.Space), "Ctrl+Space handles an ordinary prefix");
+                    timeout.Restart();
+                    while (!reopened && timeout.ElapsedMilliseconds < 5000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    Check(reopened, "Ctrl+Space opens completion for Sle");
+                    area.ExecuteDialogKey(Keys.Enter);
+                    Check(editor.Document.TextContent == "Sleep", "completion replaces Sle exactly once");
                     sync.SetActive(false);
                 }
             }

@@ -127,7 +127,7 @@ namespace VisualPascalABCPlugins
                 Dialog = key =>
                 {
                     if (key == (Keys.Control | Keys.Space) &&
-                        (RequestPackageCompletion(document) || RequestMemberCompletion(document))) return true;
+                        (RequestPackageCompletion(document) || RequestManualCompletion(document))) return true;
                     if (key == Keys.Escape || scheduled != null) Invalidate();
                     return false;
                 },
@@ -199,7 +199,7 @@ namespace VisualPascalABCPlugins
             return false;
         }
 
-        private bool RequestMemberCompletion(ICodeFileDocument document)
+        private bool RequestManualCompletion(ICodeFileDocument document)
         {
             if (!CanShow(document)) return false;
             var area = document.TextEditor.ActiveTextAreaControl.TextArea;
@@ -211,15 +211,15 @@ namespace VisualPascalABCPlugins
                 if (!char.IsLetterOrDigit(ch) && ch != '_') break;
                 offset--;
             }
-            if (offset == 0 || area.Document.GetCharAt(offset - 1) != '.' ||
-                (offset > 1 && area.Document.GetCharAt(offset - 2) == '.')) return false;
+            bool afterDot = offset > 0 && area.Document.GetCharAt(offset - 1) == '.';
+            if (afterDot && offset > 1 && area.Document.GetCharAt(offset - 2) == '.') return false;
 
             Invalidate(); CloseWindow();
-            StartCompletionRequest(document, generation, '.', offset);
+            StartCompletionRequest(document, generation, afterDot ? '.' : (char?)null, offset);
             return true;
         }
 
-        private void StartCompletionRequest(ICodeFileDocument document, long ticket, char trigger, int? memberStart = null)
+        private void StartCompletionRequest(ICodeFileDocument document, long ticket, char? trigger, int? memberStart = null)
         {
             pending = new Net10CompletionContext(document, memberStart);
             cancellation = new CancellationTokenSource();
@@ -303,13 +303,15 @@ namespace VisualPascalABCPlugins
             });
         }
 
-        private async Task RequestAsync(Net10CompletionContext context, long ticket, CancellationToken token, char trigger)
+        private async Task RequestAsync(Net10CompletionContext context, long ticket, CancellationToken token, char? trigger)
         {
             var area = context.Document.TextEditor.ActiveTextAreaControl.TextArea;
             object response = null;
             try
             {
-                var position = area.Document.OffsetToPosition(context.Offset);
+                // Manual completion uses the full typed prefix for LSP filtering.
+                // Keep its start in the context so insertion replaces the prefix.
+                var position = area.Document.OffsetToPosition(trigger.HasValue ? context.Offset : area.Caret.Offset);
                 response = await documents.CompleteAsync(context.Document, position.Y, position.X, token, trigger).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }

@@ -17,7 +17,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
     private readonly ILanguage _language;
     private readonly string _standardLibraryDirectory;
     private readonly CodeCompletionController _controller = new();
-    private readonly Dictionary<string, DomConverter> _libraryImplementationModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DomConverter? Module, (DateTime, long) Stamp, DomConverter Headers)>
+        _libraryImplementationModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DocumentState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> _pendingAnalyses = new(StringComparer.Ordinal);
     private readonly object _pendingAnalysesSync = new();
@@ -260,13 +261,45 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 currentDocument.Text[caretOffset - 1] == '.')
                 return CompleteAfterDot(currentDocument, caretOffset);
 
-            var state = GetCompiledState(documentId);
+            // A newly typed word does not move declarations before it. Query the
+            // previous scope at the insertion point while background analysis catches up.
+            int scopeOffset = caretOffset;
+            DocumentState? state = null;
+            if (!afterNew && currentDocument != null && caretOffset > 0 && caretOffset <= currentDocument.Text.Length &&
+                _states.TryGetValue(documentId, out var previous) && previous.IsDirty)
+            {
+                var textNow = currentDocument.Text;
+                int start = caretOffset;
+                while (start > 0 && (char.IsLetterOrDigit(textNow[start - 1]) || textNow[start - 1] == '_')) start--;
+                if (start < caretOffset && (start == 0 || char.IsWhiteSpace(textNow[start - 1])) &&
+                    previous.AnalyzedText.Length == textNow.Length - (caretOffset - start) &&
+                    previous.AnalyzedText.AsSpan(0, start).SequenceEqual(textNow.AsSpan(0, start)) &&
+                    previous.AnalyzedText.AsSpan(start).SequenceEqual(textNow.AsSpan(caretOffset)))
+                {
+                    state = GetCurrentCompletionModel(documentId);
+                    if (state != null) scopeOffset = start;
+                }
+            }
+            state ??= GetCompiledState(documentId);
             if ((state is null || state.IsStale) &&
                 currentDocument != null && afterNew && !_controller.PackageRestoreRequired)
             {
                 var analysis = currentDocument.Text.Insert(caretOffset, "object");
                 var recovered = _controller.Compile(currentDocument.FileName, analysis);
                 if (recovered.is_compiled)
+                    state = new DocumentState(currentDocument, recovered,
+                        GetDirectDependencies(recovered), 0, true, false, null);
+            }
+            else if (state is null && currentDocument != null && !_controller.PackageRestoreRequired &&
+                caretOffset >= 0 && caretOffset <= currentDocument.Text.Length)
+            {
+                // Supply a scope for an empty document or its first identifier.
+                // Filtering still uses the original text and caret.
+                var prefix = currentDocument.Text[..caretOffset];
+                var analysis = prefix.Trim().All(c => char.IsLetterOrDigit(c) || c == '_')
+                    ? "begin end." : prefix;
+                var recovered = _controller.CompileCompletionPrefix(currentDocument.FileName, analysis, analysis.Length);
+                if (recovered?.is_compiled == true)
                     state = new DocumentState(currentDocument, recovered,
                         GetDirectDependencies(recovered), 0, true, false, null);
             }
@@ -319,23 +352,21 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 KeywordKind.None);
             var symbols = GetCompletionSymbols(
                 state,
-                position,
+                scopeOffset == caretOffset ? position : TextCoordinates.GetPosition(state.AnalyzedText, scopeOffset),
                 textBeforeCaret,
                 caretOffset,
                 context,
                 expressionInfo,
                 items);
 
-            var completionItems = CreateCompletionItems(items, symbols);
             if (string.IsNullOrEmpty(expressionInfo.Pattern))
-                return completionItems;
+                return CreateCompletionItems(items, symbols);
 
             var comparison = _language.CaseSensitive
                 ? StringComparison.Ordinal
                 : StringComparison.OrdinalIgnoreCase;
-            return completionItems
-                .Where(item => item.Label.StartsWith(expressionInfo.Pattern, comparison))
-                .ToArray();
+            items.RemoveAll(item => !item.Label.StartsWith(expressionInfo.Pattern, comparison));
+            return CreateCompletionItems(items, symbols, prefix: expressionInfo.Pattern, comparison: comparison);
         }, cancellationToken);
     }
 
@@ -492,13 +523,14 @@ public sealed class PascalLanguageService : IPascalLanguageService
     private IReadOnlyList<CompletionItem> CreateCompletionItems(
         List<CompletionItem> items,
         SymInfo[]? symbols,
-        SymInfo? selectedSymbol = null)
+        SymInfo? selectedSymbol = null, string? prefix = null, StringComparison comparison = StringComparison.Ordinal)
     {
         if (symbols is not null)
         {
             _language.LanguageIntellisenseSupport.RenameOrExcludeSpecialNames(symbols);
             items.AddRange(symbols
                 .Where(symbol => symbol is not null && !symbol.not_include)
+                .Where(symbol => prefix == null || CompletionLabel(symbol).StartsWith(prefix, comparison))
                 .Select(symbol => CreateCompletionItem(symbol) with { Preselect = ReferenceEquals(symbol, selectedSymbol) }));
         }
 
@@ -600,10 +632,12 @@ public sealed class PascalLanguageService : IPascalLanguageService
         return symbols.ToArray();
     }
 
+    private static string CompletionLabel(SymInfo symbol) => symbol.aliasName ?? symbol.addit_name ?? symbol.name;
+
     private static CompletionItem CreateCompletionItem(SymInfo symbol)
     {
         var (detail, documentation) = SymbolDescriptionParser.Split(symbol.description ?? string.Empty);
-        var label = symbol.aliasName ?? symbol.addit_name ?? symbol.name;
+        var label = CompletionLabel(symbol);
         // Match the historical IDE's symbol classification at this boundary.
         // LSP/UI consumers receive a flag and do not parse localized descriptions.
         bool extension = symbol.kind == SymbolKind.Method && symbol.description is not null &&
@@ -694,17 +728,17 @@ public sealed class PascalLanguageService : IPascalLanguageService
                             !Path.GetFullPath(definition.file_name).StartsWith(
                                 _standardLibraryDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                             !File.Exists(definition.file_name)) continue;
-                        var libraryDom = CodeCompletionController.comp_modules[definition.file_name] as DomConverter;
-                        if (libraryDom is null ||
-                            !_libraryImplementationModels.TryGetValue(definition.file_name, out var implementationModel) ||
-                            !ReferenceEquals(libraryDom, implementationModel))
+                        // Navigation needs declaration/implementation pairs, not semantic analysis of every body.
+                        var module = CodeCompletionController.comp_modules[definition.file_name] as DomConverter;
+                        var stamp = ReadSourceStamp(definition.file_name);
+                        if (!_libraryImplementationModels.TryGetValue(definition.file_name, out var cached) ||
+                            !ReferenceEquals(module, cached.Module) || stamp != cached.Stamp)
                         {
-                            libraryDom = _controller.CompileAllIfNeed(definition.file_name, false);
-                            if (libraryDom.is_compiled)
-                                _libraryImplementationModels[definition.file_name] = libraryDom;
+                            var headers = _controller.CompileNavigationHeaders(definition.file_name);
+                            if (!headers.is_compiled) continue;
+                            _libraryImplementationModels[definition.file_name] = cached = (module, stamp, headers);
                         }
-                        if (libraryDom is null || !libraryDom.is_compiled) continue;
-                        positions.AddRange(libraryDom.GetRealization(expression,
+                        positions.AddRange(cached.Headers.GetRealization(expression,
                             definition.line - 1, definition.column - 1,
                             KeywordKind.Function));
                     }

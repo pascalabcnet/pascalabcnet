@@ -37,6 +37,7 @@ namespace CodeCompletion
 		public bool add_doc_from_text=true;
 		private bool search_all = false;//flag, iskat vse peregruzki ili tolko odnu. sdelal dlja effektivnosti. true zadaetsja tolko v visit(method_call)
         internal bool parse_only_interface = false;
+        internal bool IncludeImplementationHeaders;
         private template_type_reference converted_template_type = null;
         private List<var_def_statement> pending_is_pattern_vars = new List<var_def_statement>();
         public static bool use_semantic_for_intellisense;
@@ -6234,7 +6235,7 @@ namespace CodeCompletion
                 {
                     try
                     {
-                        if (parse_only_interface && !need_to_parse(decl))
+                        if (parse_only_interface && !IncludeImplementationHeaders && !need_to_parse(decl))
                             continue;
                         decl.visit(this);
                     }

@@ -347,6 +347,18 @@ Check(
     $"DateTime completion contains Now, Today and UtcNow; actual: {string.Join(", ", dateTimeCompletion.Select(item => item.Label))}");
 Console.WriteLine("PASS DateTime completion after interactive dot");
 
+const string manualId = "file:///ManualCompletion.pas";
+await languageService.OpenOrUpdateDocumentAsync(manualId, "ManualCompletion.pas", "Sle", 1);
+Check((await languageService.GetCompletionAsync(manualId, 3)).Any(item => item.Label == "Sleep"),
+    "Ctrl+Space offers Sleep for Sle at the start of a file");
+const string manualBody = "begin\n  var sleepCount := 1;\n  ";
+await languageService.OpenOrUpdateDocumentAsync(manualId, "ManualCompletion.pas", manualBody + "\nend.", 2);
+await languageService.QueueDocumentUpdateAsync(manualId, "ManualCompletion.pas", manualBody + "Sle\nend.", 3);
+var manualItems = await languageService.GetCompletionAsync(manualId, manualBody.Length + 3);
+Check(manualItems.Any(item => item.Label == "Sleep") && manualItems.Any(item => item.Label == "sleepCount") &&
+    manualItems.All(item => item.Label.StartsWith("Sle", StringComparison.OrdinalIgnoreCase)),
+    "Ctrl+Space after typing Sle preserves local and standard names and filters the list");
+
 const string arrayDocumentId = "file:///ArrayAsSpanCompletion.pas";
 const string arrayBeforeDot = """
 begin

@@ -83,10 +83,11 @@ namespace CodeCompletion
                 bool isPattern;
                 result.Pattern = intellisenseSupport.FindPattern(offset, text, out isPattern);
 
-                if (!isPattern && text[offset - 1] == '.')
+                if (!isPattern && offset > 0 && text[offset - 1] == '.')
                     result.CtrlOrShiftSpaceAfterDot = true;
 
-                if (isPattern && text[offset - result.Pattern.Length - 1] == '.' || result.CtrlOrShiftSpaceAfterDot)
+                if (result.CtrlOrShiftSpaceAfterDot ||
+                    (isPattern && offset > result.Pattern.Length && text[offset - result.Pattern.Length - 1] == '.'))
                 {
                     result.InsidePatternWithDots = true;
                     result.ExpressionText = intellisenseSupport.FindExpression(
