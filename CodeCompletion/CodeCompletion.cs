@@ -163,6 +163,27 @@ namespace CodeCompletion
 
         // Shared by document analysis and consumers of the mutable DOM.
         public static object ModelSyncRoot => compilationLock;
+
+        // Optional editor requests must not queue behind a background compilation.
+        // Keep the entire query under the gate, including any use of mutable scopes.
+        public static T TryEditorQuery<T>(Func<T> query)
+        {
+            if (!System.Threading.Monitor.TryEnter(compilationLock))
+                return default(T);
+            try { return query(); }
+            finally { System.Threading.Monitor.Exit(compilationLock); }
+        }
+
+        public static bool TryExtendScopeOnEnter(string fileName, int line, int column)
+        {
+            return TryEditorQuery(() =>
+            {
+                var scope = (comp_modules[fileName] as DomConverter)?.FindScopeByLocation(line, column);
+                scope?.IncreaseEndLine();
+                return scope != null;
+            });
+        }
+
         private static bool standardEnvironmentReady;
 
         public static void InvalidateSemanticHover(string fileName = null)
@@ -211,6 +232,27 @@ namespace CodeCompletion
                 return CompileWithHoverSnapshot(FileName, Text, true, snapshot);
         }
 
+        public DomConverter CompileEditorDocument(string fileName, string text, bool publishModule, string[] openSources)
+        {
+            var snapshot = new SemanticHoverSnapshot(fileName, text);
+            bool scheduled = false;
+            try
+            {
+                lock (compilationLock)
+                {
+                    var dom = CompileCore(fileName, text, ParseMode.Normal, publishModule,
+                        deferSemanticCorrection: true, snapshot: snapshot);
+                    if (dom.is_compiled && dom.HoverSnapshot != null)
+                    {
+                        dom.SemanticReady = SemanticWorker.Schedule(snapshot, openSources ?? Array.Empty<string>());
+                        scheduled = true;
+                    }
+                    return dom;
+                }
+            }
+            finally { if (!scheduled) snapshot.AnalysisFinished(); }
+        }
+
         private DomConverter CompileWithHoverSnapshot(string fileName, string text, bool publishModule,
             SemanticHoverSnapshot snapshot)
         {
@@ -228,6 +270,7 @@ namespace CodeCompletion
             }
             finally
             {
+                snapshot.AnalysisFinished();
                 snapshot.Log(timer?.ElapsedMilliseconds ?? 0);
             }
         }
@@ -460,7 +503,7 @@ namespace CodeCompletion
                         return dconv;
 #endif
                     PascalABCCompiler.NetHelper.NetHelper.reset();
-                    dconv.ConvertToDom(cu);
+                    dconv.ConvertToDom(cu, deferSemanticCorrection);
                 }
             }
             if (docs != null) docs.Clear();

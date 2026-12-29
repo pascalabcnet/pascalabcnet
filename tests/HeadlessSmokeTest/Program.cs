@@ -246,7 +246,7 @@ Check((await languageService.GetHoverAsync(shiftedId, secondOffset))?.Contents.C
     "Before the edit this position belongs to the second procedure");
 await languageService.QueueDocumentUpdateAsync(shiftedId, shiftedFile, shiftedScopes, 2);
 var shiftedHover = await languageService.GetHoverAsync(shiftedId, shiftedOffset);
-Check(shiftedHover == null || shiftedHover.Contents.Contains("localValue: integer"),
+Check(shiftedHover?.Contents.Contains("localValue: integer") == true,
     "Hover never borrows the other procedure's local after a line shift: " + shiftedHover?.Contents);
 await languageService.CloseDocumentAsync(shiftedId);
 

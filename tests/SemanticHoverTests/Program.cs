@@ -165,6 +165,34 @@ end.");
             }
 #endif
 
+            const string sample = "begin var s := 'abc'; Println(s.Substring(0, 1)); end.";
+            var sampleFile = Path.Combine(dir, "FastDom.pas");
+            DomConverter fast;
+            using (var resume = new System.Threading.ManualResetEventSlim())
+            {
+                var blocker = SemanticWorker.Enqueue(() => resume.Wait(10000));
+                try
+                {
+                    fast = controller.CompileEditorDocument(sampleFile, sample, false, Array.Empty<string>());
+                    Check(fast.is_compiled && !fast.SemanticReady.IsCompleted && fast.HoverSnapshot.Index == null,
+                        "DOM is available before semantic publication");
+                    int dot = sample.IndexOf("Substring", StringComparison.Ordinal);
+                    var context = new CompletionTriggerContext { DotPressed = true };
+                    var expr = CompletionExpressionService.Parse(language.Parser, sampleFile, "s", context);
+                    var fastMembers = CompletionSymbolService.GetSymbols(fast, 0, dot, context, language.CaseSensitive,
+                        "s", false, false, "", expr.Expression, KeywordKind.None, true, 0);
+                    Check(fastMembers.Symbols.Any(s => s?.name == "Substring"), "dot works before semantics");
+                    int paren = dot + "Substring(".Length;
+                    var help = SignatureHelpService.GetSignatureHelpAtCaret(language, fast, sampleFile,
+                        sample.Substring(0, paren), paren, 0, paren, '(', 1, 1, recoverFromPrefix: false);
+                    Check(help?.Signatures.Any(s => s.Contains("Substring")) == true && !blocker.IsCompleted,
+                        "signature help works before semantics without recovery");
+                }
+                finally { resume.Set(); blocker.Wait(); }
+            }
+            Check(fast.SemanticReady.Wait(15000) && fast.HoverSnapshot.Index?.Count > 0,
+                "isolated background analysis publishes an index: " + fast.HoverSnapshot.DiagnosticStatus);
+
             var first = controller.CompileOpenDocument(file, text, false);
             Check(first.SemanticHoverDiagnosticStatus == "published" && first.HoverSnapshot.Index.Count > 0,
                 "successful analysis reports the published index");
@@ -222,8 +250,19 @@ end.");
                 try
                 {
                     Check(entered.Wait(5000), "background analysis owns the DOM gate");
+                    Check(!CodeCompletionController.TryEditorQuery(() => true) && analysis.IsAlive,
+                        "editor requests skip a busy DOM");
+                    Check(!CodeCompletionController.TryExtendScopeOnEnter(file, 1, 1) &&
+                        !CodeCompletionController.TryEditorQuery(() => true), "Enter skips a busy DOM");
                     Hover(first, text, "Pick(12", true, "Pick(x: integer)");
                     Hover(first, changed, "Pick(1234", false, hidden: true);
+                    HoverService.DocumentEdited(file, first);
+                    Hover(first, "\r\n" + text, "Pick(12", true, "Pick(x: integer)");
+                    Hover(first, text.Substring(text.IndexOf('\n') + 1), "Pick(12", true, "Pick(x: integer)");
+                    HoverService.DocumentEdited(file, first);
+                    Hover(first, changed, "M('omitted'", true, "C.M(s: string)");
+                    Hover(first, changed, "Pick(1234", false, hidden: true);
+                    Hover(first, text.Replace("Pick(12", "Pick(34"), "Pick(34", false, hidden: true);
                 }
                 finally
                 {
@@ -231,6 +270,10 @@ end.");
                     analysis.Join();
                 }
             }
+            Check(CodeCompletionController.TryEditorQuery(() =>
+                System.Threading.Monitor.IsEntered(CodeCompletionController.ModelSyncRoot)) &&
+                !System.Threading.Monitor.IsEntered(CodeCompletionController.ModelSyncRoot),
+                "editor requests resume after analysis and release the DOM gate");
             Hover(first, text, "M('omitted'", true, "C.M(s: string)");
             Hover(first, changed, "Pick(1234", false);
             var delayedIndex = first.HoverSnapshot.Index;
@@ -244,7 +287,10 @@ end.");
             Hover(first, text, "Pick(12", false, hidden: true);
             Hover(second, changed, "Pick(1234", true, "Pick(x: integer)");
             var unfinished = changed.Substring(0, changed.IndexOf("1234", StringComparison.Ordinal));
+            HoverService.DocumentEdited(file, second);
             var incomplete = controller.CompileOpenDocument(file, unfinished, false);
+            Check(HoverService.GetPendingDescription(file, changed, changed.IndexOf("Pick(1234")) == null,
+                "failed analysis discards the previous hover index");
             Check(incomplete.SemanticHoverDiagnosticStatus == "syntax-error", "incomplete source reports a syntax error");
             Hover(incomplete, unfinished, "b := Pick(", false, delta: 5);
             Hover(second, changed, "Pick(1234", false);

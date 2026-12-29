@@ -15,6 +15,22 @@ namespace CodeCompletion
         private readonly (int Start, int End, string Signature)[] entries;
         internal int Count => entries.Length;
 
+        internal object[] Export(SemanticHoverSnapshot snapshot)
+        {
+            var offsets = new int[entries.Length * 2];
+            var signatures = new string[entries.Length];
+            for (int i = 0; i < entries.Length; i++)
+                (offsets[2*i], offsets[2*i+1], signatures[i]) = entries[i];
+            return new object[] { offsets, signatures, snapshot.ExportDependencies() };
+        }
+
+        internal SemanticHoverIndex(int[] offsets, string[] signatures)
+        {
+            entries = new (int, int, string)[signatures.Length];
+            for (int i = 0; i < entries.Length; i++)
+                entries[i] = (offsets[2*i], offsets[2*i+1], signatures[i]);
+        }
+
         private SemanticHoverIndex(Dictionary<int, (int End, string Signature)> calls)
         {
             entries = calls.Where(c => c.Value.Signature != null).OrderBy(c => c.Key)

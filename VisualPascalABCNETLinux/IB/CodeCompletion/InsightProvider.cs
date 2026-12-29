@@ -56,15 +56,16 @@ namespace VisualPascalABC
                 int useOffset = (lookupOffset < 0) ? textArea.Caret.Offset : lookupOffset;
                 initialOffset = useOffset;
                 int i = initialOffset - 1;
-                int off = textArea.Caret.Offset;
-                string Text = textArea.Document.TextContent.Substring(0, textArea.Caret.Offset);
+                int off = useOffset;
+                string Text = textArea.Document.TextContent.Substring(0, off);
                 int line = textArea.Caret.Line;
-                int col = textArea.Caret.Column;
+                int col = textArea.Caret.Column - (lookupOffset < 0 ? 0 : 1);
 
                 var language = Languages.Facade.LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName);
                 CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
-                var result = CodeCompletion.SignatureHelpService.GetSignatureHelp(
-                    language, dconv, fileName, Text, off, line, col, pressed_key, num_param, cur_param_num);
+                var result = CodeCompletion.CodeCompletionController.TryEditorQuery(() =>
+                    CodeCompletion.SignatureHelpService.GetSignatureHelp(
+                        language, dconv, fileName, Text, off, line, col, pressed_key, num_param, cur_param_num));
                 if (result == null)
                     return;
                 methods = result.Signatures;

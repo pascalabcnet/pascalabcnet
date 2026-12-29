@@ -9,7 +9,7 @@ begin
   var a := new System.Collections.Generic.List<string>();
   a.Add('abc');
   a.Add('def');
-  var b := a.SelectMany(x{@параметр x: string@} -> x).Select(x{@параметр x: string@} -> x);
+  var b := a.SelectMany(x{@параметр x: string@} -> x).Select(x{@параметр x: char@} -> x);
   foreach var c in b do
     writeln(c);
 end;

@@ -209,11 +209,11 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 return true;
             }
 
-            CodeCompletionController.InvalidateSemanticHover(fileName);
             var document = Documents.Set(documentId, fileName, text, version);
 
             if (_states.TryGetValue(documentId, out var state))
             {
+                HoverService.DocumentEdited(fileName, state.DomConverter);
                 _states[documentId] = state with
                 {
                     Document = document,
@@ -225,6 +225,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
             }
             else
             {
+                CodeCompletionController.InvalidateSemanticHover(fileName);
                 var domConverter = CompileAndStore(document);
                 RecompileOpenDependents(document);
             }
@@ -673,21 +674,33 @@ public sealed class PascalLanguageService : IPascalLanguageService
         int offset,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        // DocumentStorage is synchronized. Never touch _states or the DOM outside SemanticGate.
+        if (Documents.TryGet(documentId, out var current) && current != null &&
+            HoverService.GetPendingDescription(current.FileName, current.Text, offset) is string description)
+            return Task.FromResult<HoverInfo?>(new HoverInfo(description));
+
         return ExecuteSerializedAsync(() =>
         {
             // Hover reads the last completed analysis. Queued edits are handled by
             // AnalyzeAfterDebounceAsync; a request must never flush that queue.
             if (!_states.TryGetValue(documentId, out var state) ||
-                offset < 0 || offset >= state.Document.Text.Length ||
-                !CanUseHoverPosition(state.AnalyzedText, state.Document.Text, offset))
+                offset < 0 || offset >= state.Document.Text.Length)
                 return null;
 
-            var position = TextCoordinates.GetPosition(state.Document.Text, offset);
+            var source = state.Document.Text;
+            if (!CanUseHoverPosition(state.AnalyzedText, source, offset))
+            {
+                offset = HoverService.MapUnchangedLine(state.AnalyzedText, source, offset);
+                if (offset < 0) return null;
+                source = state.AnalyzedText;
+            }
+            var position = TextCoordinates.GetPosition(source, offset);
             var description = HoverService.GetDescription(
                 _language,
                 state.DomConverter,
                 state.Document.FileName,
-                state.Document.Text,
+                source,
                 offset,
                 position.Line,
                 position.Character);
@@ -957,7 +970,9 @@ public sealed class PascalLanguageService : IPascalLanguageService
             analysisText = new string(chars);
         }
         _controller.RestorePackagesAutomatically = !ManualPackageRestore || explicitPackageRestore;
-        var domConverter = _controller.CompileOpenDocument(document.FileName, analysisText);
+        var domConverter = _controller.CompileEditorDocument(document.FileName, analysisText, true,
+            Documents.GetOpenDocuments().Where(d => d.DocumentId != document.DocumentId)
+                .SelectMany(d => new[] { d.FileName, d.Text }).ToArray());
         SetPackageRestoreRequired(document.DocumentId, _controller.PackageRestoreRequired);
 
         if (domConverter.is_compiled)

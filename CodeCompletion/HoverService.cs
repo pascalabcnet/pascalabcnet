@@ -13,6 +13,15 @@ namespace CodeCompletion
     /// </summary>
     public static class HoverService
     {
+        public static int MapUnchangedLine(string analyzed, string current, int offset) =>
+            offset < 0 || offset >= current.Length ? -1 : SemanticHoverSnapshot.MapOffset(analyzed, current, offset);
+
+        public static void DocumentEdited(string fileName, DomConverter previous) =>
+            SemanticHoverSnapshot.Edited(fileName, previous?.HoverSnapshot);
+
+        public static string GetPendingDescription(string fileName, string text, int offset) =>
+            SemanticHoverSnapshot.FindPending(fileName, text, offset);
+
         public static string GetDescription(
             ILanguage language,
             DomConverter domConverter,
@@ -75,7 +84,8 @@ namespace CodeCompletion
 
             if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))
             {
-                var signature = domConverter?.HoverSnapshot?.Find(fileName, text, offset);
+                var signature = domConverter?.HoverSnapshot?.Find(fileName, text, offset)
+                    ?? GetPendingDescription(fileName, text, offset);
                 if (signature != null)
                 {
                     fromIndex = true;

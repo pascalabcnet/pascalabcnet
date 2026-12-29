@@ -104,7 +104,9 @@ namespace VisualPascalABC
 
         public void SetAsChanged(string FileName)
         {
-            CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
+            if (FileName == null) return;
+            CodeCompletion.HoverService.DocumentEdited(FileName,
+                CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter);
             if (FileName != null && filesToParse.ContainsKey(FileName))
                 filesToParse[FileName] = true;
         }
@@ -252,7 +254,10 @@ namespace VisualPascalABC
                 var tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
                 long cur_mem = Environment.WorkingSet;
                 var controller = new CodeCompletion.CodeCompletionController();
-                dc = controller.Compile(fileName, fileText);
+                var sources = filesToParse.Keys.ToArray().Where(path => path != fileName)
+                    .SelectMany(path => new[] { path, visualEnvironmentCompiler.SourceFilesProvider(path, SourceFileOperation.GetText) as string })
+                    .ToArray();
+                dc = controller.CompileEditorDocument(fileName, fileText, false, sources);
                 if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
                 mem_delta += Environment.WorkingSet - cur_mem;
 

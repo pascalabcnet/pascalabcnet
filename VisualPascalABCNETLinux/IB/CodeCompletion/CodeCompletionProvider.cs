@@ -103,7 +103,10 @@ namespace VisualPascalABC
 
         public KeywordKind keyword;
 
-        public List<Position> GetDefinition(string expr, string fileName, int line, int column, bool only_check)
+        public List<Position> GetDefinition(string expr, string fileName, int line, int column, bool only_check) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GetDefinitionCore(expr, fileName, line, column, only_check));
+
+        private List<Position> GetDefinitionCore(string expr, string fileName, int line, int column, bool only_check)
         {
             List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
             PascalABCCompiler.SyntaxTree.expression e = null;
@@ -186,7 +189,10 @@ namespace VisualPascalABC
             return sb.ToString();
         }
 
-        public List<Position> GetRealization(string expr, string fileName, int line, int column)
+        public List<Position> GetRealization(string expr, string fileName, int line, int column) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GetRealizationCore(expr, fileName, line, column));
+
+        private List<Position> GetRealizationCore(string expr, string fileName, int line, int column)
         {
             List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
             PascalABCCompiler.SyntaxTree.expression e = null;
@@ -761,7 +767,10 @@ namespace VisualPascalABC
 
         public ICompletionData[] ddata;
 
-        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
+        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, KeywordKind keyw) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataWithKeywordCore(fileName, textArea, charTyped, keyw));
+
+        private ICompletionData[] GenerateCompletionDataWithKeywordCore(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
         {
             CancelDocumentation();
             controller = new CodeCompletion.CodeCompletionController();
@@ -782,7 +791,10 @@ namespace VisualPascalABC
             return null;
         }
 
-        public ICompletionData[] GenerateCompletionDataForOverridableMethods(string fileName, TextArea textArea)
+        public ICompletionData[] GenerateCompletionDataForOverridableMethods(string fileName, TextArea textArea) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataForOverridableMethodsCore(fileName, textArea));
+
+        private ICompletionData[] GenerateCompletionDataForOverridableMethodsCore(string fileName, TextArea textArea)
         {
             controller = new CodeCompletion.CodeCompletionController();
             List<ICompletionData> lst = new List<ICompletionData>();
@@ -816,7 +828,10 @@ namespace VisualPascalABC
             return res_arr;
         }
 
-        public ICompletionData[] GenerateCompletionDataByFirstChar(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
+        public ICompletionData[] GenerateCompletionDataByFirstChar(string fileName, TextArea textArea, char charTyped, KeywordKind keyw) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataByFirstCharCore(fileName, textArea, charTyped, keyw));
+
+        private ICompletionData[] GenerateCompletionDataByFirstCharCore(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
         {
             CancelDocumentation();
             controller = new CodeCompletion.CodeCompletionController();

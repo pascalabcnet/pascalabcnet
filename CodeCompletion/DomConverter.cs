@@ -42,6 +42,7 @@ namespace CodeCompletion
         internal bool PublishModule { get; set; } = true;
         internal SemanticHoverSnapshot HoverSnapshot;
         internal string SemanticHoverDiagnosticStatus { get; set; }
+        internal System.Threading.Tasks.Task SemanticReady = System.Threading.Tasks.Task.CompletedTask;
         private volatile bool retired;
         internal bool IsRetired => retired;
 
@@ -179,7 +180,7 @@ namespace CodeCompletion
             visitor.Convert(cu, deferSemanticCorrection);
             is_compiled = visitor.ConversionSucceeded && visitor.entry_scope != null;
             cur_used_assemblies = visitor.cur_used_assemblies;
-            if (is_compiled && deferSemanticCorrection && visitor.CanApplySemanticCorrection)
+            if (is_compiled && deferSemanticCorrection && HoverSnapshot == null && visitor.CanApplySemanticCorrection)
                 pendingSemanticUnit = cu;
         }
 

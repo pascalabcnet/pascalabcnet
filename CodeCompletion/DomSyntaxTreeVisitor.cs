@@ -1091,6 +1091,8 @@ namespace CodeCompletion
                     else if (semanticCompiler.SemanticTree == null)
                         snapshot.Report("semantic-tree-missing");
                 }
+                entry_scope?.PrepareLocationBlocks();
+                impl_scope?.PrepareLocationBlocks();
                 foreach (var variable in semanticCompiler.CompiledVariables)
                     CorrectVariableType(variable);
                 if (snapshot != null && ConversionSucceeded && semanticCompiler.ErrorsList.Count == 0 &&
@@ -1115,6 +1117,8 @@ namespace CodeCompletion
             }
             finally
             {
+                entry_scope?.ClearLocationBlocks();
+                impl_scope?.ClearLocationBlocks();
                 semanticCompiler.ClearAll();
 #if PABCNET_MODERN
                 // Drop the temporary compiler's PCU graph before a later request unloads DLLs.

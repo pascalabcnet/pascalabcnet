@@ -101,6 +101,11 @@ namespace VisualPascalABC
                 else if (ccw != null && ccw.ProcessKeyEvent(key))
                     return true;
             }
+            if ((key == '.' || key == '(') && !CodeCompletion.CodeCompletionController.TryEditorQuery(() => true))
+            {
+                RetryAfterDom(key);
+                return false;
+            }
             if (key == '.')
             {
                 if (!string.IsNullOrEmpty(WorkbenchServiceFactory.DocumentService.CurrentCodeFileDocument.TextEditor.ActiveTextAreaControl.SelectionManager.SelectedText))
@@ -172,13 +177,8 @@ namespace VisualPascalABC
                 {
                     try
                     {
-                        CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[editor.FileName];
-                        if (dconv != null)
-                        {
-                            // TODO: check endl error | added null check    EVA
-                            CodeCompletion.SymScope ss = dconv.FindScopeByLocation(editor.ActiveTextAreaControl.TextArea.Caret.Line + 1, editor.ActiveTextAreaControl.TextArea.Caret.Column + 1);
-                            ss?.IncreaseEndLine();
-                        }
+                        var caret = editor.ActiveTextAreaControl.TextArea.Caret;
+                        CodeCompletion.CodeCompletionController.TryExtendScopeOnEnter(editor.FileName, caret.Line + 1, caret.Column + 1);
                     }
                     catch
                     {
@@ -248,6 +248,28 @@ namespace VisualPascalABC
             }*/
 
             return false;
+        }
+
+        // The key is inserted by the editor while the short DOM pass is running.
+        // Retry only while the original request is still relevant.
+        private async void RetryAfterDom(char key)
+        {
+            var area = editor.ActiveTextAreaControl.TextArea;
+            var document = editor.Document;
+            var file = editor.FileName;
+            int offset = area.Caret.Offset;
+            do
+            {
+                await System.Threading.Tasks.Task.Delay(25);
+                if (editor.IsDisposed || !area.Focused || editor.Document != document || editor.FileName != file ||
+                    area.Caret.Offset != offset + 1 || offset >= document.TextLength || document.GetCharAt(offset) != key ||
+                    !CodeCompletion.CodeCompletionController.IntellisenseAvailable()) return;
+            } while (!CodeCompletion.CodeCompletionController.TryEditorQuery(() => true));
+
+            if (key == '.' && WorkbenchServiceFactory.Workbench.UserOptions.CodeCompletionDot)
+                new CodeCompletionAllNamesAction().Execute(area);
+            else if (key == '(' && VisualPABCSingleton.MainForm.UserOptions.CodeCompletionParams)
+                ShowInsight(key, offset);
         }
 
         private async void ShowInsightAfterInitialAnalysis(System.Threading.Tasks.Task initialAnalysis)

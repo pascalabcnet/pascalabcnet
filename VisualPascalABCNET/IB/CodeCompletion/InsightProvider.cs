@@ -66,17 +66,18 @@ namespace VisualPascalABC
 
                 var language = Languages.Facade.LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName);
                 CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
-                var result = CodeCompletion.SignatureHelpService.GetSignatureHelp(
-                    language,
-                    dconv,
-                    fileName,
-                    Text,
-                    off,
-                    line,
-                    col,
-                    pressed_key,
-                    num_param,
-                    cur_param_num);
+                var result = CodeCompletion.CodeCompletionController.TryEditorQuery(() =>
+                    CodeCompletion.SignatureHelpService.GetSignatureHelp(
+                        language,
+                        dconv,
+                        fileName,
+                        Text,
+                        off,
+                        line,
+                        col,
+                        pressed_key,
+                        num_param,
+                        cur_param_num));
 
                 if (result == null)
                     return;

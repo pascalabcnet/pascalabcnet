@@ -17,6 +17,7 @@ namespace CodeCompletion
         private static readonly StringComparer Paths = Path.DirectorySeparatorChar == '\\'
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         private static readonly Dictionary<string, long> Versions = new Dictionary<string, long>(Paths);
+        private static readonly Dictionary<string, SemanticHoverSnapshot> Pending = new Dictionary<string, SemanticHoverSnapshot>(Paths);
         private static long clock, context;
 
         private readonly long version, generation;
@@ -109,10 +110,71 @@ namespace CodeCompletion
                 {
                     context++;
                     Versions.Clear();
+                    Pending.Clear();
                 }
                 else if (FullPath(file) is string path)
+                {
+                    Pending.Remove(path);
                     Versions[path] = ++clock;
+                }
             }
+        }
+
+        internal static void Edited(string file, SemanticHoverSnapshot previous)
+        {
+            var path = FullPath(file);
+            if (path == null) return;
+            lock (Gate)
+            {
+                if (previous?.Index != null && Paths.Equals(previous.FileName, path) && previous.Current())
+                    Pending[path] = previous;
+                Versions[path] = ++clock;
+            }
+        }
+
+        internal void AnalysisFinished()
+        {
+            lock (Gate)
+                if (FileName != null && Versions.TryGetValue(FileName, out var latest) && latest == version)
+                    Pending.Remove(FileName);
+        }
+
+        internal static string FindPending(string file, string source, int offset)
+        {
+            var path = FullPath(file);
+            if (path == null || source == null || offset < 0 || offset >= source.Length) return null;
+            SemanticHoverSnapshot previous;
+            lock (Gate)
+                if (!Pending.TryGetValue(path, out previous)) return null;
+
+            int mapped = MapOffset(previous.text, source, offset);
+            if (mapped < 0) return null;
+            var result = previous.Index.Find(mapped);
+            if (result == null || !previous.DependenciesCurrent()) return null;
+            lock (Gate)
+                return Pending.TryGetValue(path, out var active) && active == previous &&
+                    previous.ContextCurrent() ? result : null;
+        }
+
+        internal static int MapOffset(string old, string source, int offset)
+        {
+            // Only reuse complete lines in the unchanged prefix or suffix.
+            int end = offset;
+            while (end < source.Length && source[end] != '\n' && source[end] != '\r') end++;
+            int mapped = offset;
+            if (end > old.Length || string.CompareOrdinal(source, 0, old, 0, end) != 0 ||
+                (end < old.Length && old[end] != '\n' && old[end] != '\r'))
+            {
+                int start = offset;
+                while (start > 0 && source[start - 1] != '\n' && source[start - 1] != '\r') start--;
+                int delta = old.Length - source.Length;
+                int from = start + delta;
+                if (from < 0 || (from > 0 && old[from - 1] != '\n' && old[from - 1] != '\r') ||
+                    string.CompareOrdinal(source, start, old, from, source.Length - start) != 0)
+                    return -1;
+                mapped += delta;
+            }
+            return mapped;
         }
 
         internal void Track(string file)
@@ -122,6 +184,17 @@ namespace CodeCompletion
             if (!Paths.Equals(path, FileName) && !dependencies.ContainsKey(path))
                 dependencies.Add(path, File.GetLastWriteTimeUtc(path));
         }
+
+        internal Dictionary<string, DateTime> ExportDependencies() => dependencies;
+
+        internal void Import(object[] data)
+        {
+            foreach (var pair in (Dictionary<string, DateTime>)data[2])
+                dependencies[pair.Key] = pair.Value;
+            Publish(new SemanticHoverIndex((int[])data[0], (string[])data[1]));
+        }
+
+        internal bool IsCurrent() { lock (Gate) return Current(); }
 
         internal SourceFilesProviderDelegate Bind(SourceFilesProviderDelegate previous)
         {
@@ -149,6 +222,12 @@ namespace CodeCompletion
         {
             if (FileName == null || generation != context || !Versions.TryGetValue(FileName, out var current) || version != current)
                 return false;
+            return ContextCurrent();
+        }
+
+        private bool ContextCurrent()
+        {
+            if (generation != context) return false;
             foreach (var file in dependencies.Keys)
                 if (Versions.TryGetValue(file, out var changed) && changed > version)
                     return false;

@@ -124,7 +124,12 @@ namespace CodeCompletion
                         desc = "";
                     desc = desc.Split(new string[] { "\n"},StringSplitOptions.None)[0].Trim();
                     assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, testFileName+", should: "+should_desc+", is: "+desc);
-                    tmp = tmp.Remove(ind, tmp.IndexOf("@}") + 2 - ind);
+                    // The DOM still uses the original coordinates. Mask consumed markers
+                    // without shifting subsequent names on the same line.
+                    var masked = tmp.ToCharArray();
+                    for (int j = ind; j < afterMarker; j++)
+                        if (masked[j] != '\r' && masked[j] != '\n') masked[j] = ' ';
+                    tmp = new string(masked);
                     ind = tmp.IndexOf("{@");
                 }
 

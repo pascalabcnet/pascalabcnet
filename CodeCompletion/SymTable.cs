@@ -872,6 +872,55 @@ namespace CodeCompletion
             return findMinScope ? minScope?.WithRefreshedDescription() : foundScope?.WithRefreshedDescription();
         }
 
+        // Only used while the completed DOM is queried by semantic correction.
+        // Keep the original order and include descendants outside their parent's
+        // range (notably a method body following a class declaration).
+        private Dictionary<int, List<SymScope>> locationBlocks;
+        private const int LinesPerBlock = 16;
+        internal void PrepareLocationBlocks()
+        {
+            if (members == null || members.Count < 64) return;
+            var index = new Dictionary<int, List<SymScope>>();
+            var blocks = new HashSet<int>();
+            var visited = new HashSet<SymScope>();
+            bool AddRange(location range)
+            {
+                if (range == null) return true;
+                int first = range.begin_line_num / LinesPerBlock;
+                int last = range.end_line_num / LinesPerBlock;
+                if (last - first > 4096) return false;
+                for (int i = first; i <= last; i++) blocks.Add(i);
+                return true;
+            }
+            bool Collect(SymScope scope)
+            {
+                if (scope == null || !visited.Add(scope)) return true;
+                if (!AddRange(scope.loc)) return false;
+                if (scope is ProcRealization body) return Collect(body.def_proc);
+                if (scope is TypeScope type && !AddRange(type.predef_loc)) return false;
+                if (scope.members != null)
+                    foreach (var child in scope.members)
+                        if (child != scope.topScope && child.loc != null && !Collect(child)) return false;
+                return true;
+            }
+            foreach (var member in members)
+            {
+                if (member == this || member == topScope || member.loc == null) continue;
+                blocks.Clear();
+                visited.Clear();
+                if (!Collect(member)) return;
+                foreach (int block in blocks)
+                {
+                    if (!index.TryGetValue(block, out var list))
+                        index.Add(block, list = new List<SymScope>());
+                    list.Add(member);
+                }
+            }
+            locationBlocks = index;
+        }
+
+        internal void ClearLocationBlocks() => locationBlocks = null;
+
         //naiti scope po location
         //algoritm lokalizueztsja scope v glubinu poka ne naidetsja istinnyj scope, soderzhashij mesto gde nahodimsja
         public virtual SymScope FindScopeByLocation(int line, int column, ref SymScope minScope, bool findMinScope)
@@ -887,7 +936,10 @@ namespace CodeCompletion
             TypeScope ts = this as TypeScope;
             if (res == null && ts != null && ts.predef_loc != null && IsInScope(ts.predef_loc, line, column))
                 minScope = res = this;
-            foreach (SymScope ss in members)
+            var candidates = members;
+            if (locationBlocks != null && !locationBlocks.TryGetValue(line / LinesPerBlock, out candidates))
+                return res;
+            foreach (SymScope ss in candidates)
                 if (this != ss && this.topScope != ss && ss.loc != null && (loc == null || loc != null && loc.file_name != null && ss.loc.file_name == loc.file_name))
                 {
                     if (IsInScope(ss.loc, line, column))

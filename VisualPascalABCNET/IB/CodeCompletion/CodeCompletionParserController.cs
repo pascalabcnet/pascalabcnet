@@ -133,8 +133,9 @@ namespace VisualPascalABC
 
         public void SetAsChanged(string FileName)
         {
-            CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             if (FileName == null) return;
+            CodeCompletion.HoverService.DocumentEdited(FileName,
+                CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter);
             lock (parseQueueGate)
             {
                 if (!filesToParse.ContainsKey(FileName)) return;
@@ -344,6 +345,9 @@ namespace VisualPascalABC
         private bool CompileWatchedFile(string fileName, string fileText, bool clearOldScope)
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+            var sources = filesToParse.Keys.Where(path => !string.Equals(path, fileName, StringComparison.OrdinalIgnoreCase))
+                .SelectMany(path => new[] { path, visualEnvironmentCompiler.SourceFilesProvider(path, SourceFileOperation.GetText) as string })
+                .ToArray();
             CodeCompletion.DomConverter dc;
             lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
             {
@@ -351,7 +355,7 @@ namespace VisualPascalABC
                 var tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
                 long cur_mem = Environment.WorkingSet;
                 var controller = new CodeCompletion.CodeCompletionController();
-                dc = controller.CompileOpenDocument(fileName, fileText, publishModule: false);
+                dc = controller.CompileEditorDocument(fileName, fileText, false, sources);
                 if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended || !filesToParse.ContainsKey(fileName)) return false;
                 mem_delta += Environment.WorkingSet - cur_mem;
 
