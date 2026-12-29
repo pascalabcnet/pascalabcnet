@@ -1,4 +1,5 @@
-﻿using PascalABCCompiler.SyntaxTree;
+﻿using PascalABCCompiler;
+using PascalABCCompiler.SyntaxTree;
 using System.Collections.Generic;
 
 namespace Languages.SPython.Frontend.Converters
@@ -9,7 +10,7 @@ namespace Languages.SPython.Frontend.Converters
 
         private readonly bool forIntellisense;
 
-        public NameCorrectVisitor(string unitName, bool forIntellisense, Dictionary<string, Dictionary<string, bool>> namesFromUsedUnits, HashSet<string> definedFunctionsNames) : base(unitName, forIntellisense, namesFromUsedUnits) 
+        public NameCorrectVisitor(string unitName, bool forIntellisense, Dictionary<string, Dictionary<string, UsedUnitNameKind>> namesFromUsedUnits, HashSet<string> definedFunctionsNames) : base(unitName, forIntellisense, namesFromUsedUnits) 
         {
             this.forIntellisense = forIntellisense;
             foreach (string definedFunctionName in definedFunctionsNames)

@@ -16,7 +16,7 @@ namespace Languages.SPython.Frontend.Converters
 
         private readonly bool forIntellisense;
 
-        public SymbolTableFillingVisitor(string unitName, bool forIntellisense, Dictionary<string, Dictionary<string, bool>> par) {
+        public SymbolTableFillingVisitor(string unitName, bool forIntellisense, Dictionary<string, Dictionary<string, UsedUnitNameKind>> par) {
             symbolTable = new SymbolTable(unitName, par);
             this.forIntellisense = forIntellisense;
         }
@@ -251,7 +251,7 @@ namespace Languages.SPython.Frontend.Converters
                     currentScope.Add(keyword, NameKind.Keyword);
             }
 
-            public SymbolTable(string unitName, Dictionary<string, Dictionary<string, bool>> par)
+            public SymbolTable(string unitName, Dictionary<string, Dictionary<string, UsedUnitNameKind>> par)
             {
                 ModuleNameToSymbols = par;
                 entryScope = new LocalScope();
@@ -290,7 +290,7 @@ namespace Languages.SPython.Frontend.Converters
             private readonly LocalScope entryScope;
 
             // moduleRealName -> functions and global variables in this module real names
-            public Dictionary<string, Dictionary<string, bool>> ModuleNameToSymbols { get; set; }
+            public Dictionary<string, Dictionary<string, UsedUnitNameKind>> ModuleNameToSymbols { get; set; }
 
             private void AddAliasesFromStandartLibraries()
             {
@@ -361,8 +361,13 @@ namespace Languages.SPython.Frontend.Converters
                 currentScope.OuterScope.Add(name, nameType);
             }
 
-            public void AddAlias(string realName, bool isVariable, string alias, string moduleName)
+            public void AddAlias(string realName, UsedUnitNameKind kind, string alias, string moduleName)
             {
+                // Переменными считаем переменные, константы и события модуля
+                bool isVariable = kind == UsedUnitNameKind.Variable
+                    || kind == UsedUnitNameKind.Constant
+                    || kind == UsedUnitNameKind.Event;
+
                 // оставляем только обозначение шаблонности
                 if (alias.Contains("`"))
                 {

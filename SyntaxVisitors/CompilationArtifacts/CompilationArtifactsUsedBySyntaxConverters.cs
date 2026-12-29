@@ -6,11 +6,11 @@ namespace PascalABCCompiler
 {
     public struct CompilationArtifactsUsedBySyntaxConverters
     {
-        public CompilationArtifactsUsedBySyntaxConverters(Dictionary<string, Dictionary<string, bool>> namesFromUsedUnits) 
+        public CompilationArtifactsUsedBySyntaxConverters(Dictionary<string, Dictionary<string, UsedUnitNameKind>> namesFromUsedUnits) 
         {
             NamesFromUsedUnits = namesFromUsedUnits;
         }
 
-        public Dictionary<string, Dictionary<string, bool>> NamesFromUsedUnits { get; }
+        public Dictionary<string, Dictionary<string, UsedUnitNameKind>> NamesFromUsedUnits { get; }
     }
 }
