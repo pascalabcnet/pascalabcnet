@@ -575,6 +575,11 @@ namespace VisualPascalABC
             lastUsedMember = null;
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[FileName];
             var smartIntellisense = WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense;
+            if (PreparedModel != null)
+                dconv = PreparedModel;
+            else if (context.DotPressed || ctrlOrShiftSpaceAfterDot)
+                dconv = CodeCompletion.CodeCompletionController.GetEditorCompletionModel(dconv, FileName,
+                    documentText, context.DotPressed ? receiverEnd : receiverEnd - 1, '.', ref line, ref col);
             Func<CodeCompletion.DomConverter, CodeCompletion.CompletionSymbolResult> getSymbols = converter =>
                 CodeCompletion.CompletionSymbolService.GetSymbols(
                 converter,
@@ -592,14 +597,6 @@ namespace VisualPascalABC
                 VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
 
             var result = getSymbols(dconv);
-            if ((context.DotPressed || ctrlOrShiftSpaceAfterDot) && expr != null && documentText != null &&
-                (result.Symbols == null || result.Symbols.Length == 0))
-            {
-                int dotOffset = context.DotPressed ? receiverEnd : receiverEnd - 1;
-                var recovered = controller.CompileForDotCompletion(FileName, documentText, dotOffset, tryWholeFile: true);
-                if (recovered?.is_compiled == true)
-                    result = getSymbols(recovered);
-            }
 
             selectedSymInfo = result.SelectedSymbol;
             shouldReturnNull = result.ShouldAbortCompletion;
@@ -614,6 +611,8 @@ namespace VisualPascalABC
             return result.Symbols;
         }
 
+        internal CodeCompletion.DomConverter PreparedModel;
+        internal bool Provisional;
         private CodeCompletion.CodeCompletionController controller;
         private string FileName;
         private string Text;
@@ -625,8 +624,18 @@ namespace VisualPascalABC
 
         public ICompletionData[] ddata;
 
-        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, KeywordKind keyw) =>
-            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataWithKeywordCore(fileName, textArea, charTyped, keyw));
+        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
+        {
+            var items = CodeCompletion.CodeCompletionController.TryEditorQuery(() =>
+                GenerateCompletionDataWithKeywordCore(fileName, textArea, charTyped, keyw));
+            if (charTyped != '.' || PreparedModel != null || items?.Length > 0) return items;
+            var symbols = CodeCompletion.SemanticWorker.PreviousMembers(fileName, textArea.Document.TextContent, textArea.Caret.Offset);
+            if (symbols == null) return items;
+            var result = new List<ICompletionData>();
+            AddCompletionDatasForSymInfos(result, false, symbols, null, null);
+            Provisional = result.Count > 0;
+            return result.ToArray();
+        }
 
         private ICompletionData[] GenerateCompletionDataWithKeywordCore(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
         {

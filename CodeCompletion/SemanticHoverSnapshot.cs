@@ -80,7 +80,7 @@ namespace CodeCompletion
             SemanticHoverDiagnostics.Write(FileName, DiagnosticStatus, diagnosticDetail, elapsedMilliseconds);
         }
 
-        private static string FullPath(string file)
+        internal static string FullPath(string file)
         {
             if (string.IsNullOrEmpty(file)) return null;
             try { return Path.GetFullPath(file); }
@@ -90,8 +90,18 @@ namespace CodeCompletion
             }
         }
 
-        internal SemanticHoverSnapshot(string file, string source)
+        private readonly Func<bool> isCurrentInHost;
+
+        internal bool StopIfOutdated(string stage)
         {
+            if (isCurrentInHost == null || isCurrentInHost()) return false;
+            Report("snapshot-outdated", stage);
+            return true;
+        }
+
+        internal SemanticHoverSnapshot(string file, string source, Func<bool> isCurrentInHost = null)
+        {
+            this.isCurrentInHost = isCurrentInHost;
             FileName = FullPath(file);
             if (FileName == null) return;
             text = source;
@@ -106,6 +116,7 @@ namespace CodeCompletion
         {
             lock (Gate)
             {
+                SemanticWorker.Invalidate(FullPath(file));
                 if (file == null)
                 {
                     context++;
@@ -195,6 +206,12 @@ namespace CodeCompletion
         }
 
         internal bool IsCurrent() { lock (Gate) return Current(); }
+
+        internal void PublishIfCurrent(Action publish)
+        {
+            lock (Gate)
+                if (Current()) publish();
+        }
 
         internal SourceFilesProviderDelegate Bind(SourceFilesProviderDelegate previous)
         {

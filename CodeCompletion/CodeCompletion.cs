@@ -192,8 +192,11 @@ namespace CodeCompletion
         }
 
         public DomConverter CompileOpenDocument(string fileName, string text, bool publishModule = true)
+            => CompileOpenDocument(fileName, text, publishModule, null);
+
+        internal DomConverter CompileOpenDocument(string fileName, string text, bool publishModule, Func<bool> isCurrent)
         {
-            var snapshot = new SemanticHoverSnapshot(fileName, text);
+            var snapshot = new SemanticHoverSnapshot(fileName, text, isCurrent);
             lock (compilationLock)
             {
                 var document = CompileWithHoverSnapshot(fileName, text, publishModule, snapshot);
@@ -294,6 +297,27 @@ namespace CodeCompletion
         public DomConverter CompileCompletionPrefix(string fileName, string text, int expressionEnd)
         {
             return CompileCallPrefix(this, fileName, text, expressionEnd, deferSemanticCorrection: true);
+        }
+
+        public DomConverter CompileIncompleteEditorDocument(string fileName, string text, int trigger)
+        {
+            // Replace the unfinished statement with an empty one, preserving all
+            // coordinates, including declarations below the caret.
+            int start = trigger;
+            while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_' || text[start - 1] == '.'))
+                start--;
+            var repaired = text.Remove(start, trigger - start + 1).Insert(start, ";" + new string(' ', trigger - start));
+            lock (compilationLock)
+                return CompileCore(fileName, repaired, ParseMode.Normal, false, deferSemanticCorrection: true);
+        }
+
+        // A desktop query must not start a compilation while holding the UI's DOM gate.
+        public static DomConverter GetEditorCompletionModel(DomConverter model, string file, string text,
+            int offset, char trigger, ref int line, ref int column, bool recoverFromPrefix = false)
+        {
+            if (model == null || text == null) return model;
+            if (model.TryMapCompletionPosition(text, offset, trigger, ref line, ref column)) return model;
+            return recoverFromPrefix ? model.controller.CompileCompletionPrefix(file, text, offset) : null;
         }
 
         private static DomConverter CompileCallPrefix(CodeCompletionController controller, string fileName, string text,
@@ -405,8 +429,8 @@ namespace CodeCompletion
             DomConverter dconv = new DomConverter(this) { PublishModule = publishModule };
             if (standardEnvironmentOnly)
                 dconv.visitor.parse_only_interface = true;
-#if PABCNET_MODERN
             dconv.AnalysisSourceText = Text;
+#if PABCNET_MODERN
             preparedReferencePaths = null;
             preparedSourceFiles = null;
 #endif

@@ -188,6 +188,25 @@ internal static partial class Program
                     Application.DoEvents();
                     Check(ReferenceEquals(field.GetValue(session), window) && window.Visible && area.Focused,
                         "signature survives the native window's temporary focus transfer to the editor container");
+                    if (runtime == null)
+                    {
+                        fake.Completion = (value, token) => System.Threading.Tasks.Task.FromResult(SignatureResponse(1));
+                        var uri = new Uri(document.FileName).AbsoluteUri;
+                        int before = fake.Messages.Count;
+                        fake.Ready(uri, 1);
+                        Application.DoEvents();
+                        Check(fake.Messages.Count == before, "old model notification is ignored");
+                        fake.Ready(uri, 2);
+                        timeout.Restart();
+                        while (window.Visible && ((IExternalInsightDataProvider)window.GetInsightProvider()).CurrentParameter != 2 &&
+                            timeout.ElapsedMilliseconds < 3000)
+                        {
+                            Application.DoEvents(); Thread.Sleep(1);
+                        }
+                        Check(window.Visible && window.InsightProviderStackLength == 1 &&
+                            ((IExternalInsightDataProvider)window.GetInsightProvider()).CurrentParameter == 2,
+                            "the ready model refreshes the open signature in place");
+                    }
                     fake.Completion = (value, token) => System.Threading.Tasks.Task.FromResult(SignatureResponse(1));
                     area.SimulateKeyPress('1'); area.SimulateKeyPress(',');
                     timeout.Restart();

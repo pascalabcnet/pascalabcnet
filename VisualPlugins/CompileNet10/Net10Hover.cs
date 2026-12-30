@@ -98,6 +98,7 @@ namespace VisualPascalABCPlugins
         {
             this.ui = ui ?? throw new ArgumentNullException(nameof(ui));
             this.parent = parent; this.events = events; this.documents = documents; this.enabled = enabled;
+            documents.ModelReady += ModelReady;
             events.DocumentOpened += Opened; events.DocumentClosed += Closed; events.DocumentRenamed += Renamed;
             parent.Deactivate += Cancel;
         }
@@ -195,6 +196,16 @@ namespace VisualPascalABCPlugins
             return position;
         }
 
+        private void ModelReady(ICodeFileDocument document)
+        {
+            if (context?.Document != document || !context.IsCurrent || !active || !enabled()) return;
+            generation++;
+            cancellation?.Cancel();
+            cancellation?.Dispose();
+            cancellation = new CancellationTokenSource();
+            _ = RequestAsync(context, generation, cancellation.Token);
+        }
+
         private async Task RequestAsync(Net10HoverContext value, long ticket, CancellationToken token)
         {
             try
@@ -229,6 +240,7 @@ namespace VisualPascalABCPlugins
             if (disposed) return;
             SetActive(false); disposed = true;
             events.DocumentOpened -= Opened; events.DocumentClosed -= Closed; events.DocumentRenamed -= Renamed;
+            documents.ModelReady -= ModelReady;
             parent.Deactivate -= Cancel;
         }
     }

@@ -38,6 +38,11 @@ internal static class Program
             }).ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
         }
         PackageRestoreService.RestoreProgress += Progress;
+        service.EditorModelReady += (uri, version) =>
+        {
+            _ = rpc.NotifyWithParameterObjectAsync("pascalabc/editorModelReady", new { uri, version })
+                .ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+        };
         service.PackageRestoreRequiredChanged += (uri, required) => {
             _ = rpc.NotifyWithParameterObjectAsync("pascalabc/nugetRestoreRequired", new { uri, required })
                 .ContinueWith(task => { _ = task.Exception; }, TaskContinuationOptions.OnlyOnFaulted);

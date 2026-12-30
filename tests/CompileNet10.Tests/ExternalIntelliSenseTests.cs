@@ -94,10 +94,46 @@ internal static partial class Program
                     }
                     Check(reopened && editor.Document.TextContent == "s." && area.Focused,
                         "Ctrl+Space reopens the member list without editing the document");
+                    reopened = false;
+                    client.Ready(new Uri(document.FileName).AbsoluteUri, 2);
+                    timeout.Restart();
+                    while (!reopened && timeout.ElapsedMilliseconds < 3000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    Check(reopened && editor.Document.TextContent == "s." && area.Focused,
+                        "the ready model refreshes the open member list");
                     area.SimulateKeyPress('S');
                     area.SimulateKeyPress('u');
                     area.ExecuteDialogKey(Keys.Enter);
                     Check(editor.Document.TextContent == "s.Substring", "reopened member list inserts the selected name once");
+                    editor.Document.TextContent = "s.";
+                    area.Caret.Position = editor.Document.OffsetToPosition(2);
+                    client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(null);
+                    reopened = false;
+                    area.ExecuteDialogKey(Keys.Control | Keys.Space);
+                    var waiting = typeof(Net10Completion).GetField("waitingForModel", BindingFlags.NonPublic | BindingFlags.Instance);
+                    timeout.Restart();
+                    while (waiting.GetValue(completion) == null && timeout.ElapsedMilliseconds < 3000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    Check(!reopened && waiting.GetValue(completion) != null, "empty completion waits for the new model");
+                    client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(CompletionResponse());
+                    client.Ready(new Uri(document.FileName).AbsoluteUri, 2);
+                    Application.DoEvents();
+                    Check(!reopened, "a late notification cannot reopen the member list");
+                    client.Ready(new Uri(document.FileName).AbsoluteUri, 3);
+                    timeout.Restart();
+                    while (!reopened && timeout.ElapsedMilliseconds < 3000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    Check(reopened, "the current model supplies the missing member list");
+                    area.ExecuteDialogKey(Keys.Escape);
                     client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(
                         new Dictionary<string, object> { ["items"] = new object[] {
                             new Dictionary<string, object> { ["label"] = "Sleep", ["kind"] = 3 },

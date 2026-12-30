@@ -39,6 +39,8 @@
     <Reference Include="Errors"><HintPath>$(IdeReferenceDirectory)/Errors.dll</HintPath></Reference>
     <Reference Include="Localization"><HintPath>$(IdeReferenceDirectory)/Localization.dll</HintPath></Reference>
     <Reference Include="PascalABCNET"><HintPath>$(IdeReferenceDirectory)/PascalABCNET.exe</HintPath></Reference>
+    <Reference Include="CodeCompletion"><HintPath>$(IdeReferenceDirectory)/CodeCompletion.dll</HintPath></Reference>
+    <Reference Include="PascalABCLanguageInfo"><HintPath>$(IdeReferenceDirectory)/PascalABCLanguageInfo.dll</HintPath></Reference>
     <Reference Include="ICSharpCode.TextEditor"><HintPath>$(IdeReferenceDirectory)/ICSharpCode.TextEditor.dll</HintPath></Reference>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />

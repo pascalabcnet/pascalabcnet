@@ -167,6 +167,57 @@ end.");
 
             const string sample = "begin var s := 'abc'; Println(s.Substring(0, 1)); end.";
             var sampleFile = Path.Combine(dir, "FastDom.pas");
+            const string procedures = @"procedure First;
+begin
+  Println(1);
+end;
+procedure Second;
+begin
+  var s := 'abc';
+  s.Substring(0, 1);
+end;
+procedure Third; begin Println(2); end;
+begin end.";
+            var procedureModel = controller.CompileOpenDocument(sampleFile, procedures, false);
+            var changedReceiver = procedures.Replace("'abc'", "Arr(1,2)");
+            int receiverDot = changedReceiver.IndexOf("s.Substring", StringComparison.Ordinal) + 1;
+            int receiverLine = 7, receiverColumn = 3;
+            Check(CodeCompletionController.GetEditorCompletionModel(procedureModel, sampleFile,
+                changedReceiver, receiverDot, '.', ref receiverLine, ref receiverColumn) == null,
+                "editor dot defers a stale receiver without compiling");
+            Check(SignatureHelpService.GetEditorSignatureHelp(language, procedureModel, sampleFile,
+                changedReceiver, changedReceiver.IndexOf("Substring(", StringComparison.Ordinal) + "Substring".Length,
+                7, 13, '(', 1, 1) == null, "editor signature defers a stale receiver without compiling");
+            foreach (var token in new[] { "s.", "s.Substring(" })
+            {
+                int originalTrigger = procedures.IndexOf(token, StringComparison.Ordinal) + token.Length - 1;
+                string incompleteCall = procedures.Replace("s.Substring(0, 1);", token + ";");
+                foreach (var edited in new[] { incompleteCall.Replace("Println(1)", "Println(1);\n  Println(3)"),
+                                               incompleteCall.Replace("Println(2)", "Println(22)") })
+                {
+                    int trigger = edited.IndexOf(token, StringComparison.Ordinal) + token.Length - 1;
+                    Check(procedureModel.TryGetCompletionOffset(edited, trigger, token[token.Length - 1], out int mapped)
+                        && mapped == originalTrigger, "reuse across procedure edit " + token);
+                }
+                foreach (var changedProcedure in new[] { incompleteCall.Replace("'abc'", "Arr(1,2)"),
+                                                        incompleteCall.Replace("procedure First;", "procedure First(n: integer);"),
+                                                        incompleteCall.Replace("var s := 'abc';", "var s := 'abc';\n  Println(42);") })
+                {
+                    int trigger = changedProcedure.IndexOf(token, StringComparison.Ordinal) + token.Length - 1;
+                    Check(!procedureModel.TryGetCompletionOffset(changedProcedure, trigger, token[token.Length - 1], out _),
+                        "reject changed scope or signature " + token);
+                }
+            }
+            for (int stopAt = 1; stopAt <= 2; stopAt++)
+            {
+                int checks = 0;
+                long before = DomSyntaxTreeVisitor.SemanticCompilationCount;
+                var obsolete = controller.CompileOpenDocument(sampleFile, sample, false, () => ++checks < stopAt);
+                Check(obsolete.is_compiled && obsolete.HoverSnapshot.Index == null &&
+                    obsolete.SemanticHoverDiagnosticStatus == "snapshot-outdated" && checks == stopAt &&
+                    DomSyntaxTreeVisitor.SemanticCompilationCount == before + stopAt - 1,
+                    "obsolete analysis stops at checkpoint " + stopAt);
+            }
             DomConverter fast;
             using (var resume = new System.Threading.ManualResetEventSlim())
             {
@@ -192,6 +243,56 @@ end.");
             }
             Check(fast.SemanticReady.Wait(15000) && fast.HoverSnapshot.Index?.Count > 0,
                 "isolated background analysis publishes an index: " + fast.HoverSnapshot.DiagnosticStatus);
+
+            var editedSample = sample.Replace("Println(", "\n  Println(");
+            int editedDot = editedSample.IndexOf("s.Substring", StringComparison.Ordinal) + 1;
+            using (var entered = new System.Threading.ManualResetEventSlim())
+            using (var release = new System.Threading.ManualResetEventSlim())
+            {
+                var busy = System.Threading.Tasks.Task.Run(() =>
+                {
+                    lock (CodeCompletionController.ModelSyncRoot)
+                    {
+                        entered.Set();
+                        release.Wait(5000);
+                    }
+                });
+                try
+                {
+                    Check(entered.Wait(2000), "background DOM is busy");
+                    var shifted = "\r\n\r\n" + sample;
+                    int nameOffset = shifted.IndexOf("s.Substring", StringComparison.Ordinal);
+                    Check(HoverService.GetPendingDescription(sampleFile, shifted, nameOffset) == null,
+                        "no pending index for the shifted name");
+                    var hover = HoverService.GetDescription(language, null, sampleFile, shifted,
+                        nameOffset, 2, nameOffset - 4);
+                    Check(hover?.Contains("string") == true && !busy.IsCompleted,
+                        "hover maps the shifted name to the isolated DOM without waiting: " + hover);
+                    Check(SemanticWorker.PreviousHover(sampleFile, shifted.Replace("s.Substring", "q.Substring"),
+                        nameOffset) == null, "hover does not reuse a renamed identifier");
+                    var oldMembers = SemanticWorker.PreviousMembers(sampleFile, editedSample, editedDot);
+                    var oldHelp = SemanticWorker.PreviousSignature(sampleFile, editedSample, editedDot + "Substring(".Length);
+                    Check(oldMembers?.Any(s => s.name == "Substring") == true &&
+                          oldHelp?.Signatures.Any(s => s.Contains("Substring")) == true && !busy.IsCompleted,
+                          "dot and signature use the previous DOM during analysis");
+                    var newLine = sample.Replace("Println(", "\n  s.\n  Println(");
+                    var newMembers = SemanticWorker.PreviousMembers(sampleFile, newLine,
+                        newLine.IndexOf("s.\n", StringComparison.Ordinal) + 1);
+                    Check(newMembers?.Any(s => s.name == "Substring") == true && !busy.IsCompleted,
+                        "new expression uses the existing local scope during analysis");
+                }
+                finally { release.Set(); busy.Wait(); }
+            }
+            var arraySample = sample.Replace("'abc'", "Arr(1,2)").Replace("s.Substring(0, 1)", "s.Sum");
+            var updated = controller.CompileEditorDocument(sampleFile, arraySample, false, Array.Empty<string>());
+            Check(updated.SemanticReady.Wait(15000), "updated DOM is ready");
+            var updatedMembers = SemanticWorker.PreviousMembers(sampleFile, arraySample,
+                arraySample.IndexOf("s.Sum", StringComparison.Ordinal) + 1);
+            Check(updatedMembers?.Any(s => s.name == "Sum") == true && !updatedMembers.Any(s => s.name == "Substring"),
+                "new model replaces the previous receiver type");
+            CodeCompletionController.InvalidateSemanticHover(sampleFile);
+            Check(SemanticWorker.PreviousMembers(sampleFile, editedSample, editedDot) == null,
+                "closing a document invalidates the previous DOM");
 
             var first = controller.CompileOpenDocument(file, text, false);
             Check(first.SemanticHoverDiagnosticStatus == "published" && first.HoverSnapshot.Index.Count > 0,

@@ -1045,6 +1045,8 @@ namespace CodeCompletion
 
         private void CorrectTreeWithSemantic(compilation_unit cu)
         {
+            var snapshot = converter.HoverSnapshot;
+            if (snapshot?.StopIfOutdated("after-dom") == true) return;
             var co = new CompilerOptions();
             co.SavePCU = false;
             co.GenerateCode = false;
@@ -1053,7 +1055,6 @@ namespace CodeCompletion
             co.SourceFileName = cu.source_context.FileName;
             co.ForIntellisense = true;
             co.SaveDocumentation = false;
-            var snapshot = converter.HoverSnapshot;
             co.CollectIntellisenseStatements = snapshot != null && ConversionSucceeded;
             var sourceNodes = snapshot == null ? null : new SemanticHoverIndex.SourceNodes(cu);
             var provider = CodeCompletionController.comp?.SourceFilesProvider;
@@ -1077,6 +1078,7 @@ namespace CodeCompletion
             {
                 System.Threading.Interlocked.Increment(ref SemanticCompilationCount);
                 semanticCompiler.Compile();
+                if (snapshot?.StopIfOutdated("after-compile") == true) return;
                 if (snapshot != null)
                 {
                     if (!ConversionSucceeded)
@@ -3052,11 +3054,20 @@ namespace CodeCompletion
         }
 
         
+        // Only independent bodies with an explicit signature can change without
+        // invalidating the types visible in another procedure.
+        internal readonly List<location> CompletionBodies = new List<location>();
+
         public override void visit(procedure_definition _procedure_definition)
         {
             //throw new Exception("The method or operation is not implemented.");
             SymScope tmp = cur_scope;
             cur_loc = get_location(_procedure_definition);
+            if (converter.AnalysisSourceText != null && !parse_only_interface &&
+                (tmp is InterfaceUnitScope || tmp is ImplementationUnitScope) &&
+                (!(_procedure_definition.proc_header is function_header header) || header.return_type != null) &&
+                _procedure_definition.proc_body is block body && body.program_code?.source_context != null)
+                CompletionBodies.Add(get_location(body.program_code));
             if (!parse_only_method_body)
             {
                 is_proc_realization = true;

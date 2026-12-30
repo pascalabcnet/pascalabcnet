@@ -107,6 +107,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
     private bool explicitPackageRestore;
     private readonly HashSet<string> packageRestoreRequired = new(StringComparer.Ordinal);
     public event Action<string, bool>? PackageRestoreRequiredChanged;
+    public bool BackgroundEditorHints { get; set; }
+    public event Action<string, int>? EditorModelReady;
 
     public Task<PackagePreparationResult> RestoreDocumentPackagesAsync(string documentId, CancellationToken token) =>
         PrepareDocumentPackagesAsync(documentId, true, token);
@@ -199,17 +201,27 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         ValidateDocument(documentId, fileName, text);
 
-        return ExecuteSerializedAsync(() =>
-        {
-            if (Documents.TryGet(documentId, out var currentDocument) && currentDocument is not null &&
-                currentDocument?.Version is int currentVersion &&
-                version is int incomingVersion &&
-                incomingVersion <= currentVersion)
-            {
-                return true;
-            }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Documents.TryGet(documentId, out var currentDocument) && currentDocument is not null &&
+            currentDocument.Version is int currentVersion && version is int incomingVersion &&
+            incomingVersion <= currentVersion)
+            return Task.CompletedTask;
 
-            var document = Documents.Set(documentId, fileName, text, version);
+        // The text must be visible to positional requests even while the previous
+        // version is being analysed. The mutable state stays behind SemanticGate.
+        var document = Documents.Set(documentId, fileName, text, version);
+        if (BackgroundEditorHints && currentDocument != null)
+        {
+            // Replace the waiting version before taking the analysis gate. An
+            // in-flight DOM may finish, but its semantic work is already obsolete.
+            HoverService.DocumentEdited(fileName, null);
+            ScheduleAnalysis(document);
+            return Task.CompletedTask;
+        }
+        var update = ExecuteSerializedAsync(() =>
+        {
+            if (!Documents.TryGet(documentId, out var latest) || !ReferenceEquals(document, latest))
+                return true;
 
             if (_states.TryGetValue(documentId, out var state))
             {
@@ -231,8 +243,35 @@ public sealed class PascalLanguageService : IPascalLanguageService
             }
 
             return true;
-        }, cancellationToken);
+        }, CancellationToken.None);
+        return currentDocument != null && !update.IsCompleted ? Task.CompletedTask : update;
     }
+
+    public IReadOnlyList<CompletionItem>? TryPreviousMembers(string documentId, int caretOffset)
+    {
+        if (!Documents.TryGet(documentId, out var doc) || doc == null || caretOffset <= 1 ||
+            caretOffset > doc.Text.Length || doc.Text[caretOffset - 1] != '.') return null;
+        HintTrace.Mark("previous members");
+        var symbols = SemanticWorker.PreviousMembers(doc.FileName, doc.Text, caretOffset - 1);
+        HintTrace.Mark(symbols == null ? "previous miss" : "previous hit");
+        return symbols == null ? null : CreateCompletionItems(new List<CompletionItem>(), symbols);
+    }
+
+    public SignatureHelpInfo? TryPreviousSignature(string documentId, int caretOffset)
+    {
+        if (!Documents.TryGet(documentId, out var doc) || doc == null || caretOffset <= 1 ||
+            caretOffset > doc.Text.Length || doc.Text[caretOffset - 1] != '(') return null;
+        HintTrace.Mark("previous signature");
+        var help = SemanticWorker.PreviousSignature(doc.FileName, doc.Text, caretOffset - 1);
+        HintTrace.Mark(help == null ? "previous miss" : "previous hit");
+        return help == null ? null : FormatSignature(help);
+    }
+
+    private static SignatureHelpInfo FormatSignature(SignatureHelpResult result) =>
+        new(result.Signatures.Select(SymbolDescriptionParser.ParseSignature).ToArray(),
+            result.DefaultIndex, result.CurrentParameter, result.ParameterCount);
+
+    public bool AnalysisBusy => SemanticGate.CurrentCount == 0;
 
     public Task<IReadOnlyList<CompletionItem>> GetCompletionAfterDotAsync(
         string documentId,
@@ -248,6 +287,9 @@ public sealed class PascalLanguageService : IPascalLanguageService
         CancellationToken cancellationToken = default,
         bool triggeredBySpace = false)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!triggeredBySpace && AnalysisBusy && TryPreviousMembers(documentId, caretOffset) is { } previousItems)
+            return Task.FromResult(previousItems);
         return ExecuteSerializedAsync<IReadOnlyList<CompletionItem>>(() =>
         {
             Documents.TryGet(documentId, out var currentDocument);
@@ -281,8 +323,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
                     if (state != null) scopeOffset = start;
                 }
             }
-            state ??= GetCompiledState(documentId);
-            if ((state is null || state.IsStale) &&
+            state ??= BackgroundEditorHints ? ReadyModel(documentId) : GetCompiledState(documentId);
+            if (!BackgroundEditorHints && (state is null || state.IsStale) &&
                 currentDocument != null && afterNew && !_controller.PackageRestoreRequired)
             {
                 var analysis = currentDocument.Text.Insert(caretOffset, "object");
@@ -291,7 +333,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
                     state = new DocumentState(currentDocument, recovered,
                         GetDirectDependencies(recovered), 0, true, false, null);
             }
-            else if (state is null && currentDocument != null && !_controller.PackageRestoreRequired &&
+            else if (!BackgroundEditorHints && state is null && currentDocument != null && !_controller.PackageRestoreRequired &&
                 caretOffset >= 0 && caretOffset <= currentDocument.Text.Length)
             {
                 // Supply a scope for an empty document or its first identifier.
@@ -307,7 +349,12 @@ public sealed class PascalLanguageService : IPascalLanguageService
             if (state is null)
                 return Array.Empty<CompletionItem>();
 
-            var text = state.Document.Text;
+            var text = BackgroundEditorHints && currentDocument != null ? currentDocument.Text : state.Document.Text;
+            if (BackgroundEditorHints && state.AnalyzedText != text)
+            {
+                var mapped = HoverService.MapUnchangedLine(state.AnalyzedText, text, caretOffset);
+                scopeOffset = mapped >= 0 ? mapped : Math.Min(caretOffset, state.AnalyzedText.Length);
+            }
             if (caretOffset < 0 || caretOffset > text.Length)
                 throw new ArgumentOutOfRangeException(nameof(caretOffset));
 
@@ -395,16 +442,31 @@ public sealed class PascalLanguageService : IPascalLanguageService
             return result.ShouldAbortCompletion ? null : result.Symbols;
         }
 
-        var state = GetCompletionModel(document, dotOffset, '.');
+        var state = GetCompletionModel(document, dotOffset, '.', out var modelOffset);
+        HintTrace.Mark(state == null ? "DOM unavailable" : "DOM available");
+        if (state == null && _states.TryGetValue(document.DocumentId, out var pending) &&
+            (pending.IsDirty || BackgroundEditorHints && pending.AnalyzedText != text) &&
+            TryPreviousMembers(document.DocumentId, caretOffset) is { } previous)
+            return previous;
         SymInfo[]? symbols = state is null ? null :
             FindMembers(state.DomConverter, TextCoordinates.GetPosition(state.AnalyzedText,
-                state.AnalyzedText == text ? caretOffset : dotOffset));
+                state.AnalyzedText == text ? caretOffset : modelOffset));
+        if (BackgroundEditorHints)
+        {
+            if (symbols is not { Length: > 0 } && state?.AnalyzedText != text &&
+                TryPreviousMembers(document.DocumentId, caretOffset) is { } provisional)
+                return provisional;
+            return CreateCompletionItems(new List<CompletionItem>(), symbols);
+        }
         if (symbols is not { Length: > 0 } && !packageRestoreRequired.Contains(document.DocumentId))
         {
+            HintTrace.Mark("prefix start");
             var prefix = _controller.CompileCompletionPrefix(document.FileName, text, dotOffset);
+            HintTrace.Mark("prefix end");
             if (prefix?.is_compiled == true)
             {
                 symbols = FindMembers(prefix, position);
+                HintTrace.Mark("prefix semantics");
                 if (symbols is not { Length: > 0 } && CodeCompletionController.ApplyDeferredSemanticCorrection(prefix))
                     symbols = FindMembers(prefix, position);
             }
@@ -412,6 +474,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
         if (symbols is not { Length: > 0 } && (state is null || state.IsStale))
         {
+            HintTrace.Mark("full analysis request");
             var full = GetCompiledState(document.DocumentId);
             if (full is { IsStale: false })
                 symbols = FindMembers(full.DomConverter, position);
@@ -437,8 +500,18 @@ public sealed class PascalLanguageService : IPascalLanguageService
         return CreateCompletionItems(new List<CompletionItem>(), symbols);
     }
 
-    private DocumentState? GetCompletionModel(DocumentSnapshot document, int triggerOffset, char trigger)
+    private DocumentState? GetCompletionModel(DocumentSnapshot document, int triggerOffset, char trigger, out int modelOffset)
     {
+        modelOffset = triggerOffset;
+        if (BackgroundEditorHints)
+        {
+            var ready = ReadyModel(document.DocumentId);
+            if (ready == null || ready.AnalyzedText == document.Text) return ready;
+            // A newly inserted line has no exact match in the old text. Use
+            // its enclosing scope, just as the isolated background model does.
+            modelOffset = ready.DomConverter.PreviousCompletionOffset(document.Text, triggerOffset, trigger);
+            return ready;
+        }
         // Prefix recovery also reads cached units. Refresh pending imports first,
         // otherwise even a successful lookup may return members of an old base class.
         if (_states.TryGetValue(document.DocumentId, out var current) &&
@@ -464,13 +537,22 @@ public sealed class PascalLanguageService : IPascalLanguageService
             return null;
         if (state.AnalyzedText != document.Text &&
             !IsLocalCompletionEdit(state.AnalyzedText, document.Text, triggerOffset, trigger))
-            return null;
+        {
+            // A cross-procedure edit only permits this positional query. Do not
+            // mark the entire document as a local completion edit.
+            return state.DomConverter.TryGetCompletionOffset(document.Text, triggerOffset, trigger, out modelOffset)
+                ? state : null;
+        }
         if (state.IsDirty && !state.IsCompletionEdit)
         {
             _states[document.DocumentId] = state = state with { IsCompletionEdit = true };
         }
         return state;
     }
+
+    private DocumentState? ReadyModel(string documentId) =>
+        _states.TryGetValue(documentId, out var state) && state.DomConverter.is_compiled &&
+        !packageRestoreRequired.Contains(documentId) ? state : null;
 
     private DocumentState? GetCurrentCompletionModel(string documentId, bool requireCompletionEdit = false)
     {
@@ -669,6 +751,17 @@ public sealed class PascalLanguageService : IPascalLanguageService
             IsLocalCompletionEdit(analyzed, current, start - 1, '.');
     }
 
+    public HoverInfo? TryPreviousHover(string documentId, int offset, bool allowPreviousDom = false)
+    {
+        if (!Documents.TryGet(documentId, out var current) || current == null)
+            return null;
+        HintTrace.Mark("previous hover");
+        var description = HoverService.GetPendingDescription(current.FileName, current.Text, offset)
+            ?? (allowPreviousDom || AnalysisBusy ? SemanticWorker.PreviousHover(current.FileName, current.Text, offset) : null);
+        HintTrace.Mark(description == null ? "previous miss" : "previous hit");
+        return string.IsNullOrWhiteSpace(description) ? null : new HoverInfo(description);
+    }
+
     public Task<HoverInfo?> GetHoverAsync(
         string documentId,
         int offset,
@@ -676,19 +769,19 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         cancellationToken.ThrowIfCancellationRequested();
         // DocumentStorage is synchronized. Never touch _states or the DOM outside SemanticGate.
-        if (Documents.TryGet(documentId, out var current) && current != null &&
-            HoverService.GetPendingDescription(current.FileName, current.Text, offset) is string description)
-            return Task.FromResult<HoverInfo?>(new HoverInfo(description));
+        if (TryPreviousHover(documentId, offset) is { } previous)
+            return Task.FromResult<HoverInfo?>(previous);
 
         return ExecuteSerializedAsync(() =>
         {
             // Hover reads the last completed analysis. Queued edits are handled by
             // AnalyzeAfterDebounceAsync; a request must never flush that queue.
             if (!_states.TryGetValue(documentId, out var state) ||
-                offset < 0 || offset >= state.Document.Text.Length)
+                !Documents.TryGet(documentId, out var current) || current == null ||
+                offset < 0 || offset >= current.Text.Length)
                 return null;
 
-            var source = state.Document.Text;
+            var source = current.Text;
             if (!CanUseHoverPosition(state.AnalyzedText, source, offset))
             {
                 offset = HoverService.MapUnchangedLine(state.AnalyzedText, source, offset);
@@ -776,7 +869,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         return ExecuteSerializedAsync<IReadOnlyList<DocumentSymbolInfo>>(() =>
         {
-            var state = GetCurrentCompletionModel(documentId, requireCompletionEdit: true) ?? GetCompiledState(documentId);
+            var state = BackgroundEditorHints ? ReadyModel(documentId) :
+                GetCurrentCompletionModel(documentId, requireCompletionEdit: true) ?? GetCompiledState(documentId);
             if (state?.DomConverter.visitor.entry_scope is not IInterfaceUnitScope unit)
                 return Array.Empty<DocumentSymbolInfo>();
 
@@ -844,6 +938,9 @@ public sealed class PascalLanguageService : IPascalLanguageService
         int currentParameterForSelection = 1,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (triggerCharacter == '(' && AnalysisBusy && TryPreviousSignature(documentId, caretOffset) is { } previous)
+            return Task.FromResult<SignatureHelpInfo?>(previous);
         return ExecuteSerializedAsync(() =>
         {
             if (!Documents.TryGet(documentId, out var document) || document is null)
@@ -853,47 +950,62 @@ public sealed class PascalLanguageService : IPascalLanguageService
             var position = TextCoordinates.GetPosition(text, caretOffset);
             var textBeforeCaret = text[..caretOffset];
             var openingCall = triggerCharacter == '(' && caretOffset > 0 && text[caretOffset - 1] == '(';
-            SignatureHelpResult? FindSignatures(DomConverter converter) =>
+            SignatureHelpResult? FindSignatures(DomConverter converter, TextPosition lookup) =>
                 SignatureHelpService.GetSignatureHelpAtCaret(_language, converter, document.FileName,
-                    textBeforeCaret, caretOffset, position.Line, position.Character, triggerCharacter,
-                    currentParameter, currentParameterForSelection, recoverFromPrefix: !openingCall);
+                    textBeforeCaret, caretOffset, lookup.Line, lookup.Character, triggerCharacter,
+                    currentParameter, currentParameterForSelection, recoverFromPrefix: !openingCall && !BackgroundEditorHints);
 
-            var state = openingCall ? GetCompletionModel(document, caretOffset - 1, '(') :
-                GetCompiledState(documentId, requireSuccessful: false);
-            var result = state is null ? null : FindSignatures(state.DomConverter);
+            int modelOffset = caretOffset - 1;
+            var state = openingCall ? GetCompletionModel(document, modelOffset, '(', out modelOffset) :
+                BackgroundEditorHints ? ReadyModel(documentId) : GetCompiledState(documentId, requireSuccessful: false);
+            HintTrace.Mark(state == null ? "DOM unavailable" : "DOM available");
+            if (openingCall && state == null && _states.TryGetValue(documentId, out var pending) &&
+                (pending.IsDirty || BackgroundEditorHints && pending.AnalyzedText != text) &&
+                TryPreviousSignature(documentId, caretOffset) is { } prior)
+                return prior;
+            var lookup = state != null && modelOffset != caretOffset - 1
+                ? TextCoordinates.GetPosition(state.AnalyzedText, modelOffset + 1) : position;
+            var result = state is null ? null : FindSignatures(state.DomConverter, lookup);
+            if (BackgroundEditorHints)
+            {
+                if (result?.Signatures is { Length: > 0 }) return FormatSignature(result);
+                return openingCall && state?.AnalyzedText != text ? TryPreviousSignature(documentId, caretOffset) : null;
+            }
             if (openingCall && result?.Signatures is not { Length: > 0 } &&
                 !packageRestoreRequired.Contains(documentId))
             {
+                HintTrace.Mark("prefix start");
                 var prefix = _controller.CompileCompletionPrefix(document.FileName, text, caretOffset - 1);
+                HintTrace.Mark("prefix end");
                 if (prefix?.is_compiled == true)
                 {
-                    result = FindSignatures(prefix);
+                    result = FindSignatures(prefix, position);
+                    HintTrace.Mark("prefix semantics");
                     if (result?.Signatures is not { Length: > 0 } &&
                         CodeCompletionController.ApplyDeferredSemanticCorrection(prefix))
-                        result = FindSignatures(prefix);
+                        result = FindSignatures(prefix, position);
                 }
                 if (result?.Signatures is not { Length: > 0 } && (state is null || state.IsStale))
                 {
+                    HintTrace.Mark("full analysis request");
                     var full = GetCompiledState(documentId);
                     if (full is { IsStale: false })
-                        result = FindSignatures(full.DomConverter);
+                        result = FindSignatures(full.DomConverter, position);
                 }
             }
 
             if (result?.Signatures is null || result.Signatures.Length == 0)
                 return null;
 
-            return new SignatureHelpInfo(
-                result.Signatures.Select(SymbolDescriptionParser.ParseSignature).ToArray(),
-                result.DefaultIndex,
-                result.CurrentParameter,
-                result.ParameterCount);
+            return FormatSignature(result);
         }, cancellationToken);
     }
 
     private async Task<T> ExecuteSerializedAsync<T>(Func<T> action, CancellationToken cancellationToken)
     {
+        HintTrace.Mark("gate wait");
         await SemanticGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        HintTrace.Mark("gate acquired");
         try
         {
             CodeCompletionBootstrap.Initialize(_documentationLanguageIso);
@@ -974,6 +1086,38 @@ public sealed class PascalLanguageService : IPascalLanguageService
             Documents.GetOpenDocuments().Where(d => d.DocumentId != document.DocumentId)
                 .SelectMany(d => new[] { d.FileName, d.Text }).ToArray());
         SetPackageRestoreRequired(document.DocumentId, _controller.PackageRestoreRequired);
+
+        if (BackgroundEditorHints && !domConverter.is_compiled && !_controller.PackageRestoreRequired &&
+            _states.TryGetValue(document.DocumentId, out var previous) &&
+            Documents.TryGet(document.DocumentId, out var current) && ReferenceEquals(current, document))
+        {
+            // Recover only the edited call/member. Don't publish a partial unit
+            // as a dependency or build an index for the incomplete source.
+            int end = analysisText.Length, oldEnd = previous.AnalyzedText.Length;
+            while (end > 0 && oldEnd > 0 && analysisText[end - 1] == previous.AnalyzedText[oldEnd - 1])
+            {
+                end--;
+                oldEnd--;
+            }
+            while (end > 0 && (char.IsWhiteSpace(analysisText[end - 1]) || analysisText[end - 1] == ';')) end--;
+            if (end > 1 && analysisText[end - 1] is '.' or '(')
+            {
+                var prefix = _controller.CompileIncompleteEditorDocument(document.FileName, analysisText, end - 1);
+                if (prefix?.is_compiled == true)
+                {
+                    _states[document.DocumentId] = previous with
+                    {
+                        Document = document,
+                        DomConverter = prefix,
+                        AnalyzedText = document.Text,
+                        IsDirty = false,
+                        IsStale = true,
+                        IsCompletionEdit = true
+                    };
+                    return prefix;
+                }
+            }
+        }
 
         if (domConverter.is_compiled)
         {
@@ -1225,13 +1369,23 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 if (!Documents.TryGet(scheduledDocument.DocumentId, out var latestDocument) ||
                     latestDocument is null ||
                     latestDocument != scheduledDocument ||
-                    (_states.TryGetValue(scheduledDocument.DocumentId, out var state) && !state.IsDirty))
+                    (_states.TryGetValue(scheduledDocument.DocumentId, out var state) && !state.IsDirty &&
+                     (!BackgroundEditorHints || ReferenceEquals(state.Document, latestDocument))))
                 {
                     return true;
                 }
 
                 var domConverter = CompileAndStore(latestDocument);
-                RecompileOpenDependents(latestDocument);
+                if (BackgroundEditorHints && (!Documents.TryGet(latestDocument.DocumentId, out var current) ||
+                    !ReferenceEquals(current, latestDocument)))
+                {
+                    HoverService.DocumentEdited(latestDocument.FileName, null);
+                    return true;
+                }
+                if (!BackgroundEditorHints || !_states[latestDocument.DocumentId].IsCompletionEdit)
+                    RecompileOpenDependents(latestDocument);
+                if (BackgroundEditorHints && domConverter.is_compiled && latestDocument.Version is int version)
+                    EditorModelReady?.Invoke(latestDocument.DocumentId, version);
                 return true;
             }, cancellation.Token).ConfigureAwait(false);
         }
@@ -1299,7 +1453,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
         bool IsDirty,
         string? LastConversionError)
     {
-        public string AnalyzedText { get; } = Document.Text;
+        public string AnalyzedText { get; init; } = Document.Text;
         public bool IsCompletionEdit { get; init; }
 
         public IReadOnlyDictionary<string, (DateTime Time, long Length)> SourceStamps { get; } =

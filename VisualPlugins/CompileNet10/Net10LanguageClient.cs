@@ -17,11 +17,12 @@ namespace VisualPascalABCPlugins
         event Action<Exception> ConnectionLost;
         event Action<Net10RestoreProgress> RestoreProgressChanged;
         event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged;
+        event Action<string, int> EditorModelReady;
         bool IsRestoringPackages { get; }
         Task CancelPackageRestoreAsync();
         Task StartAsync(bool warmup = false);
         Task NotifyAsync(string method, object parameters);
-        Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken));
+        Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken), Action sent = null);
         Task StopAsync();
     }
 
@@ -45,6 +46,7 @@ namespace VisualPascalABCPlugins
         public event Action<Exception> ConnectionLost;
         public event Action<Net10RestoreProgress> RestoreProgressChanged;
         public event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged;
+        public event Action<string, int> EditorModelReady;
         private readonly PascalABCNet.Protocol.RestoreActivity restore = new PascalABCNet.Protocol.RestoreActivity();
         public bool IsRestoringPackages => restore.IsActive;
         public int ProcessId => process?.Id ?? 0;
@@ -91,22 +93,25 @@ namespace VisualPascalABCPlugins
             {
                 processId = Process.GetCurrentProcess().Id,
                 rootUri = new Uri(runtimeDirectory + Path.DirectorySeparatorChar).AbsoluteUri,
-                capabilities = new { }, initializationOptions = new { manualNuGetRestore, warmup }
+                capabilities = new { }, initializationOptions = new { manualNuGetRestore, warmup, backgroundEditorHints = true }
             }).ConfigureAwait(false);
             await NotifyAsync("initialized", new { }).ConfigureAwait(false);
         }
 
-        public async Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken))
+        public async Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken), Action sent = null)
         {
             cancellation.ThrowIfCancellationRequested();
             int id = Interlocked.Increment(ref nextId);
             var completion = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
             pending[id] = completion;
+            bool requestSent = false;
             try
             {
                 using (cancellation.Register(() => completion.TrySetCanceled()))
                 {
                     await SendAsync(new { jsonrpc = "2.0", id, method, @params = parameters }).ConfigureAwait(false);
+                    requestSent = true;
+                    sent?.Invoke();
                     var deadline = restore.BeginRequest(10000);
                     while (!completion.Task.IsCompleted)
                     {
@@ -118,7 +123,21 @@ namespace VisualPascalABCPlugins
                     return await completion.Task.ConfigureAwait(false);
                 }
             }
-            finally { pending.TryRemove(id, out _); }
+            finally
+            {
+                // A response removes its id in ReadResponsesAsync. If it is still
+                // pending here, the caller stopped waiting or the deadline expired.
+                if (pending.TryRemove(id, out _) && requestSent && IsConnected &&
+                    (method == "textDocument/completion" || method == "textDocument/signatureHelp" ||
+                     method == "textDocument/hover" || method == "pascalabc/documentOutline"))
+                    _ = CancelRequestAsync(id);
+            }
+        }
+
+        private async Task CancelRequestAsync(int id)
+        {
+            try { await NotifyAsync("$/cancelRequest", new { id }).ConfigureAwait(false); }
+            catch (Exception error) { Trace.TraceWarning("LSP cancellation: {0}", error.Message); }
         }
 
         public Task NotifyAsync(string method, object parameters) =>
@@ -205,6 +224,15 @@ namespace VisualPascalABCPlugins
                     // Serializer instances are not shared with the writer thread.
                     var response = new JavaScriptSerializer { MaxJsonLength = MaximumMessageBytes }
                         .Deserialize<Dictionary<string, object>>(message);
+                    if (response.TryGetValue("method", out var readyMethod) && (string)readyMethod == "pascalabc/editorModelReady" &&
+                        response.TryGetValue("params", out var readyPayload) && readyPayload is Dictionary<string, object> ready &&
+                        ready.TryGetValue("uri", out var uri) && uri is string documentId &&
+                        ready.TryGetValue("version", out var version) && version is int number)
+                    {
+                        try { EditorModelReady?.Invoke(documentId, number); }
+                        catch (Exception error) { Trace.TraceWarning("LSP model subscriber: {0}", error.Message); }
+                        continue;
+                    }
                     if (response.TryGetValue("method", out var requiredMethod) &&
                         (string)requiredMethod == "pascalabc/nugetRestoreRequired" && response.TryGetValue("params", out var requiredPayload))
                     {

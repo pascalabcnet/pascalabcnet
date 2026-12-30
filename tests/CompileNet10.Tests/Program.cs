@@ -134,6 +134,14 @@ internal static partial class Program
                 "a changed dependency can reanalyze an unchanged legacy document");
 
             parser.SetAsChanged(renamed);
+            var request = controllerType.GetMethod("RequestCompletion", privateInstance);
+            var waiting = (Task)request.Invoke(parser, new object[] { renamed, "begin x. end.", 7, false });
+            Check(!waiting.IsCompleted && !deadlines.ContainsKey(renamed) &&
+                !Take(renamed, long.MaxValue, dependency: true),
+                "completion has priority over the debounce and dependent analysis");
+            parser.SetAsChanged(renamed);
+            Check(waiting.IsCompleted && deadlines.ContainsKey(renamed),
+                "editing cancels the queued completion and restores debounce");
             parser.CloseFile(renamed);
             Check(!deadlines.ContainsKey(renamed) && !Take(renamed, long.MaxValue),
                 "closing a document cancels its pending analysis");
@@ -380,6 +388,18 @@ internal static partial class Program
     {
         try
         {
+            if (args.Length > 0 && args[0] == "--concurrent-hints")
+            {
+                CheckConcurrentHints();
+                CheckSignatureTypedTrigger();
+                CheckExternalCompletionKeys();
+                return 0;
+            }
+            if (args.Length > 0 && args[0] == "--legacy-completion")
+            {
+                CheckLegacyCompletion();
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--intellisense-contract")
             {
                 CheckExternalIntelliSenseOwnership();

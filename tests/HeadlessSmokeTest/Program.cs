@@ -347,6 +347,77 @@ Check(
     $"DateTime completion contains Now, Today and UtcNow; actual: {string.Join(", ", dateTimeCompletion.Select(item => item.Label))}");
 Console.WriteLine("PASS DateTime completion after interactive dot");
 
+const string procedureEditId = "file:///ProcedureEdit.pas";
+const string procedureSource = """
+procedure First;
+begin
+  Println(1);
+end;
+function Second: string;
+begin
+  var s := 'abc';
+  Result := s.Substring(0, 1);
+end;
+begin end.
+""";
+int procedureVersion = 0;
+await languageService.OpenOrUpdateDocumentAsync(procedureEditId, "ProcedureEdit.pas", procedureSource, ++procedureVersion);
+var previousDocument = (DomConverter)CodeCompletionController.comp_modules["ProcedureEdit.pas"];
+await previousDocument.SemanticReady.WaitAsync(TimeSpan.FromSeconds(15));
+var gate = (SemaphoreSlim)typeof(PascalLanguageService).GetField("SemanticGate",
+    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+await gate.WaitAsync();
+try
+{
+    var pendingText = procedureSource.Replace("var s := 'abc';", "var s := 'abc';\n  Println(2);");
+    var edit = languageService.QueueDocumentUpdateAsync(procedureEditId, "ProcedureEdit.pas", pendingText, ++procedureVersion);
+    Check(edit.IsCompletedSuccessfully, "new text is visible while the analysis gate is held");
+    int pendingDot = pendingText.IndexOf("s.Substring", StringComparison.Ordinal) + 2;
+    int resultOffset = pendingText.IndexOf("Result :=", StringComparison.Ordinal);
+    Check(HoverService.GetPendingDescription("ProcedureEdit.pas", pendingText, resultOffset) == null,
+        "Result has no pending index entry");
+    var pendingHover = languageService.GetHoverAsync(procedureEditId, resultOffset);
+    Check(pendingHover.IsCompletedSuccessfully && pendingHover.Result?.Contents.Contains("string") == true,
+        "hover uses the previous DOM before the analysis gate is released");
+    var pendingMembers = languageService.GetCompletionAfterDotAsync(procedureEditId, pendingDot);
+    var pendingSignature = languageService.GetSignatureHelpAsync(procedureEditId, pendingDot + "Substring(".Length, '(');
+    Check(pendingMembers.IsCompletedSuccessfully && pendingMembers.Result.Any(item => item.Label == "Substring"),
+        "dot returns before the analysis gate is released");
+    Check(pendingSignature.IsCompletedSuccessfully && pendingSignature.Result?.Signatures
+        .Any(item => item.Label.Contains("Substring")) == true, "signature returns before the analysis gate is released");
+}
+finally { gate.Release(); }
+foreach (string triggerText in new[] { "s.", "s.Substring(" })
+{
+    await languageService.OpenOrUpdateDocumentAsync(procedureEditId, "ProcedureEdit.pas", procedureSource, ++procedureVersion);
+    var changedBody = procedureSource.Replace("Println(1);", "Println(1);\n  Println(2);")
+        .Replace("s.Substring(0, 1);", triggerText + ";");
+    await languageService.QueueDocumentUpdateAsync(procedureEditId, "ProcedureEdit.pas", changedBody, ++procedureVersion);
+    int caret = changedBody.IndexOf(triggerText, StringComparison.Ordinal) + triggerText.Length;
+    if (triggerText == "s.")
+        Check((await languageService.GetCompletionAfterDotAsync(procedureEditId, caret)).Any(item => item.Label == "Substring"),
+            "dot after an edit in another procedure");
+    else
+        Check((await languageService.GetSignatureHelpAsync(procedureEditId, caret, '('))?.Signatures
+            .Any(item => item.Label.Contains("Substring")) == true, "signature after an edit in another procedure");
+    var changedType = changedBody.Replace("'abc'", "Arr(1,2)");
+    await languageService.QueueDocumentUpdateAsync(procedureEditId, "ProcedureEdit.pas", changedType, ++procedureVersion);
+    caret = changedType.IndexOf(triggerText, StringComparison.Ordinal) + triggerText.Length;
+    // The provisional answer may still describe the previous type. Force the
+    // current document analysis before checking the final answer.
+    await languageService.GetDocumentSymbolsAsync(procedureEditId);
+    if (triggerText == "s.")
+    {
+        var arrayMembers = await languageService.GetCompletionAfterDotAsync(procedureEditId, caret);
+        Check(arrayMembers.Any(item => item.Label == "Sum") && !arrayMembers.Any(item => item.Label == "Substring"),
+            "dot uses the new receiver type");
+    }
+    else
+        Check((await languageService.GetSignatureHelpAsync(procedureEditId, caret, '('))?.Signatures
+            .Any(item => item.Label.Contains("Substring")) != true, "signature rejects the previous receiver type");
+}
+await languageService.CloseDocumentAsync(procedureEditId);
+
 const string manualId = "file:///ManualCompletion.pas";
 await languageService.OpenOrUpdateDocumentAsync(manualId, "ManualCompletion.pas", "Sle", 1);
 Check((await languageService.GetCompletionAsync(manualId, 3)).Any(item => item.Label == "Sleep"),

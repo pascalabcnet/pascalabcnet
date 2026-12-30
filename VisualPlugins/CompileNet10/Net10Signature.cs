@@ -28,6 +28,7 @@ namespace VisualPascalABCPlugins
         private readonly IExternalIntelliSenseSession ui;
         private ICodeFileDocument windowDocument;
         private Net10SignatureContext pending;
+        private Net10SignatureContext waitingForModel;
         private CancellationTokenSource cancellation;
         private long generation;
         private bool active, disposed;
@@ -36,6 +37,7 @@ namespace VisualPascalABCPlugins
         {
             this.ui = ui ?? throw new ArgumentNullException(nameof(ui));
             ui.Closed += HintClosed;
+            documents.ModelReady += ModelReady;
             this.parent = parent; this.events = events; this.documents = documents; this.enabled = enabled;
             events.DocumentOpened += Opened; events.DocumentClosed += Closed; events.DocumentRenamed += Renamed;
         }
@@ -115,6 +117,16 @@ namespace VisualPascalABCPlugins
                 _ = RequestAsync(context, ticket, token);
             }));
         }
+        private void ModelReady(ICodeFileDocument document)
+        {
+            var context = pending ?? waitingForModel ?? (ui.ParameterProvider as Net10SignatureProvider)?.Context;
+            if (context?.Document != document || !CanShow(document) || !context.IsCurrent) return;
+            Invalidate();
+            pending = context;
+            cancellation = new CancellationTokenSource();
+            _ = RequestAsync(context, generation, cancellation.Token);
+        }
+
         private bool CanShow(ICodeFileDocument document) => !disposed && active && enabled() && subscriptions.ContainsKey(document) &&
             !document.TextEditor.IsDisposed && document.TextEditor.ActiveTextAreaControl.TextArea.Focused;
         private async Task RequestAsync(Net10SignatureContext context, long ticket, CancellationToken token)
@@ -125,7 +137,11 @@ namespace VisualPascalABCPlugins
                 object response = await documents.SignatureAsync(context.Document, position.Y, position.X, token);
                 if (ticket != generation || token.IsCancellationRequested || !CanShow(context.Document) || !context.IsCurrent) return;
                 var provider = new Net10SignatureProvider(response, context);
-                if (provider.InsightDataCount == 0) return;
+                if (provider.InsightDataCount == 0)
+                {
+                    waitingForModel = context;
+                    return;
+                }
                 pending = null;
                 windowDocument = context.Document;
                 ui.ShowParameters(context.Document, context.OpenOffset, provider);
@@ -136,7 +152,7 @@ namespace VisualPascalABCPlugins
         }
         private void Invalidate()
         {
-            generation++; pending = null;
+            generation++; pending = null; waitingForModel = null;
             cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null;
         }
         internal void CloseHints()
@@ -152,6 +168,7 @@ namespace VisualPascalABCPlugins
             if (disposed) return;
             SetActive(false); disposed = true;
             ui.Closed -= HintClosed;
+            documents.ModelReady -= ModelReady;
             events.DocumentOpened -= Opened; events.DocumentClosed -= Closed; events.DocumentRenamed -= Renamed;
         }
     }

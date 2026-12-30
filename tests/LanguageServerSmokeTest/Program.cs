@@ -4,6 +4,123 @@ using System.Text.Json;
 using PascalABCNet.LanguageServer;
 
 const string blockedOpen = "--blocked-open";
+if (args is ["--hints-during-analysis"])
+{
+    await CheckHintsDuringAnalysisAsync();
+    return;
+}
+
+static async Task CheckHintsDuringAnalysisAsync()
+{
+    var service = new PascalABCNet.LanguageServices.PascalLanguageService("ru") { BackgroundEditorHints = true };
+    var dispatcher = new SerialRequestDispatcher();
+    var target = new PascalLanguageServerTarget(service, dispatcher, new(), new PluginHost());
+    var uri = new Uri(Path.Combine(Path.GetTempPath(), "HintsDuringAnalysis.pas"));
+    var id = DocumentConversions.GetDocumentId(uri);
+    var file = DocumentConversions.GetFileName(uri);
+    const string initial = "function F: string;\nbegin\n  Result := 'abc';\nend;\nbegin end.";
+    await service.OpenOrUpdateDocumentAsync(id, file, initial, 1);
+    var model = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[file];
+    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic;
+    var ready = (Task)typeof(CodeCompletion.DomConverter).GetField("SemanticReady",
+        flags | System.Reflection.BindingFlags.Instance)!.GetValue(model)!;
+    await ready.WaitAsync(TimeSpan.FromSeconds(15));
+    var gate = (SemaphoreSlim)typeof(PascalABCNet.LanguageServices.PascalLanguageService)
+        .GetField("SemanticGate", flags | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+    int version = 1;
+    async Task CheckWhileBlocked(Task blocker, Action release)
+    {
+        try
+        {
+            foreach (var trigger in new[] { "Format(", "Result." })
+            {
+                var change = target.DidChangeAsync(new()
+                {
+                    TextDocument = new() { Uri = uri, Version = ++version },
+                    ContentChanges = new[] { new Microsoft.VisualStudio.LanguageServer.Protocol.TextDocumentContentChangeEvent
+                    {
+                        Text = initial.Replace("begin\n  Result", "begin\n  " + trigger + "\n  Result")
+                    } }
+                }, CancellationToken.None);
+                var position = new Microsoft.VisualStudio.LanguageServer.Protocol.Position(2, trigger.Length + 2);
+                if (trigger.EndsWith('('))
+                {
+                    var response = target.SignatureHelpAsync(new() { TextDocument = new() { Uri = uri }, Position = position }, CancellationToken.None);
+                    Check(response.IsCompletedSuccessfully && response.Result?.Signatures.Length > 0, "Format( before outline completes");
+                }
+                else
+                {
+                    var response = target.CompletionAsync(new() { TextDocument = new() { Uri = uri }, Position = position }, CancellationToken.None);
+                    Check(response.IsCompletedSuccessfully && response.Result.Items.Any(item => item.Label == "Substring"), "Result. before outline completes");
+                }
+                Check(change.IsCompletedSuccessfully && !blocker.IsCompleted, "updated text is available during analysis");
+                var hover = target.HoverAsync(new() { TextDocument = new() { Uri = uri }, Position = new(3, 3) }, CancellationToken.None);
+                Check(hover.IsCompletedSuccessfully && hover.Result is not null, "hover after a shifted line before outline completes");
+            }
+        }
+        finally { release(); }
+        await blocker.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+    await gate.WaitAsync();
+    await CheckWhileBlocked(target.DocumentOutlineAsync(new() { Uri = uri }, CancellationToken.None),
+        () => gate.Release());
+    var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    await CheckWhileBlocked(dispatcher.RunAsync(() => pending.Task, CancellationToken.None),
+        () => pending.SetResult());
+
+    var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var first = dispatcher.RunAsync(() => running.Task, CancellationToken.None);
+    int executed = 0;
+    try
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            using var cancel = new CancellationTokenSource();
+            var oldRequest = dispatcher.RunAsync(() => { executed++; return Task.CompletedTask; }, cancel.Token);
+            cancel.Cancel();
+            Check(oldRequest.IsCanceled, "a cancelled request completes without waiting for the predecessor");
+        }
+        var current = dispatcher.RunAsync(() => { executed++; return Task.CompletedTask; }, CancellationToken.None);
+        Check(!current.IsCompleted && executed == 0, "the running request still protects the analysis state");
+        running.SetResult();
+        await Task.WhenAll(first, current).WaitAsync(TimeSpan.FromSeconds(5));
+        Check(executed == 1, "only the current request ran after the blocker");
+        Console.WriteLine("PASS cancelled requests skip all queued work");
+    }
+    finally { running.TrySetResult(); }
+
+    // Keep a running analysis busy while five versions arrive. Only the last
+    // one should build a new model, even if the outline is requested as well.
+    var published = new System.Collections.Concurrent.ConcurrentQueue<int>();
+    var latest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    int lastVersion = version + 5;
+    service.EditorModelReady += (documentId, value) =>
+    {
+        if (documentId != id) return;
+        published.Enqueue(value);
+        if (value == lastVersion) latest.TrySetResult();
+    };
+    var lastText = initial.Replace("function F: string;", "function F: array of integer;")
+        .Replace("Result := 'abc';", "Result := Arr(1,2);\n  Result.");
+    await gate.WaitAsync();
+    Task outline;
+    try
+    {
+        for (int i = 1; i <= 5; i++)
+            await service.QueueDocumentUpdateAsync(id, file, i == 5 ? lastText : initial + new string(' ', i), ++version);
+        outline = target.DocumentOutlineAsync(new() { Uri = uri }, CancellationToken.None);
+        Check(published.IsEmpty, "no model published during the blocked analysis");
+    }
+    finally { gate.Release(); }
+    await outline.WaitAsync(TimeSpan.FromSeconds(15));
+    await latest.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    Check(published.SequenceEqual(new[] { lastVersion }), "only the latest version is published");
+    int offset = lastText.IndexOf("Result.", StringComparison.Ordinal) + "Result.".Length;
+    var members = await service.GetCompletionAfterDotAsync(id, offset);
+    Check(members.Any(m => m.Label == "Sum") && !members.Any(m => m.Label == "Substring"),
+        "the refreshed dot uses the new type");
+    Console.WriteLine("PASS editor hints, coalescing and refreshed receiver type");
+}
 if (args is ["--shutdown-during-open"])
 {
     await CheckShutdownDuringOpenAsync();

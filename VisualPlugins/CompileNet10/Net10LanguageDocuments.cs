@@ -16,6 +16,8 @@ namespace VisualPascalABCPlugins
         {
             public string Uri, Text;
             public int Version;
+            public ICodeFileDocument Document;
+            public Control Editor;
         }
 
         private sealed class Batch
@@ -41,6 +43,10 @@ namespace VisualPascalABCPlugins
         private Batch desired;
         private long nextSequence, appliedSequence;
         private readonly SemaphoreSlim operations = new SemaphoreSlim(1, 1);
+        private static readonly string timingFile = Environment.GetEnvironmentVariable("PABC_LSP_TIMING");
+        private static readonly object timingLock = new object();
+        private readonly System.Windows.Forms.Timer uiProbe;
+        private int lastTick;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private Task work = Task.CompletedTask;
         private bool working;
@@ -61,6 +67,7 @@ namespace VisualPascalABCPlugins
         internal Task<object> RefreshPackagesAsync(ICodeFileDocument document) =>
             RequestPositionAsync(document, 0, 0, "pascalabc/refreshNuGetPackages", CancellationToken.None);
         internal event Action<Net10RestoreProgress> RestoreProgressChanged;
+        internal event Action<ICodeFileDocument> ModelReady;
         internal bool IsRestoringPackages => client?.IsRestoringPackages == true;
         internal Task CancelPackageRestoreAsync() => client?.CancelPackageRestoreAsync() ?? Task.CompletedTask;
 
@@ -75,12 +82,38 @@ namespace VisualPascalABCPlugins
             events.DocumentClosed += Closed;
             events.DocumentRenamed += Renamed;
             debounce.Tick += (sender, e) => Flush();
+            if (!string.IsNullOrEmpty(timingFile))
+            {
+                uiProbe = new System.Windows.Forms.Timer { Interval = 200 };
+                uiProbe.Tick += (sender, e) =>
+                {
+                    int now = Environment.TickCount;
+                    int gap = unchecked(now - lastTick);
+                    lastTick = now;
+                    if (gap >= 500) WriteTiming($"{DateTime.UtcNow:o} ui-gap={gap}ms");
+                };
+            }
+        }
+
+        private static void WriteTiming(string message)
+        {
+            try
+            {
+                lock (timingLock) File.AppendAllText(timingFile, message + Environment.NewLine);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         public void SetActive(bool value)
         {
             if (disposed || active == value) return;
             active = value;
+            if (uiProbe != null)
+            {
+                lastTick = Environment.TickCount;
+                uiProbe.Enabled = value;
+            }
             debounce.Stop();
             if (active)
             {
@@ -138,6 +171,8 @@ namespace VisualPascalABCPlugins
 
         private Snapshot[] Capture() => editors.Select(pair => new Snapshot
             {
+            Document = pair.Key,
+            Editor = pair.Key.TextEditor,
                 Uri = new Uri(Path.GetFullPath(pair.Key.FileName)).AbsoluteUri,
                 Text = pair.Value.TextContent
             }).ToArray();
@@ -223,11 +258,18 @@ namespace VisualPascalABCPlugins
             if (metadata) snapshots = snapshots.Concat(new[] { new Snapshot { Uri = uri, Text = document.TextEditor.Document.TextContent } }).ToArray();
             var batch = new Batch { Items = snapshots };
             lock (queueLock) batch.Sequence = ++nextSequence;
+            bool hint = method == "textDocument/completion" || method == "textDocument/signatureHelp" ||
+                method == "textDocument/hover";
+            var timer = hint && !string.IsNullOrEmpty(timingFile) ? System.Diagnostics.Stopwatch.StartNew() : null;
             return Task.Run(async () =>
             {
                 using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, lifetime.Token))
                 {
                     await operations.WaitAsync(linked.Token).ConfigureAwait(false);
+                    long queued = timer?.ElapsedMilliseconds ?? 0;
+                    long sentAt = -1;
+                    string outcome = "skipped";
+                    bool held = true;
                     bool synchronized = false;
                     try
                     {
@@ -246,7 +288,19 @@ namespace VisualPascalABCPlugins
                             parameters["context"] = completionTrigger.HasValue
                                 ? (object)new { triggerKind = 2, triggerCharacter = completionTrigger.ToString() }
                                 : new { triggerKind = 1 };
-                        var response = await client.RequestAsync(method, parameters, linked.Token).ConfigureAwait(false);
+                        // Keep didChange and the request in order, but let later hints
+                        // reach the server while this request is waiting for its reply.
+                        Action releaseAfterSend = null;
+                        if (hint)
+                            releaseAfterSend = () =>
+                            {
+                                sentAt = timer?.ElapsedMilliseconds ?? 0;
+                                held = false;
+                                operations.Release();
+                            };
+                        var response = await client.RequestAsync(method, parameters, linked.Token, releaseAfterSend).ConfigureAwait(false);
+                        outcome = response == null || response is System.Collections.ICollection items && items.Count == 0
+                            ? "empty" : "reply";
                         if (method == "textDocument/implementation" &&
                             (response == null || response is System.Collections.ICollection empty && empty.Count == 0))
                             response = await client.RequestAsync("textDocument/definition", parameters, linked.Token).ConfigureAwait(false);
@@ -260,16 +314,25 @@ namespace VisualPascalABCPlugins
                         connectionFailures.Clear();
                         return response;
                     }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) { outcome = "cancelled"; throw; }
                     catch (Exception error)
                     {
+                        outcome = error.GetType().Name;
                         // A failed analysis request is not a lost connection. Keep the
                         // live process and snapshots; the next user trigger may succeed.
-                        if (synchronized && client?.IsConnected == true) Report("LSP: ошибка запроса — " + error.Message);
+                        if (!held || synchronized && client?.IsConnected == true) Report("LSP: ошибка запроса — " + error.Message);
                         else ConnectionFailed(error);
                         return null;
                     }
-                    finally { operations.Release(); }
+                    finally
+                    {
+                        if (held) operations.Release();
+                        if (timer != null)
+                        {
+                            var total = timer.ElapsedMilliseconds;
+                            WriteTiming($"{DateTime.UtcNow:o} {batch.Sequence} {method} {line + 1}:{character + 1} queue={queued} sent={sentAt} total={total} {outcome}");
+                        }
+                    }
                 }
             });
         }
@@ -307,6 +370,7 @@ namespace VisualPascalABCPlugins
                 client = createClient();
                 if (disposed) { client.Dispose(); return; }
                 var connection = client;
+                connection.EditorModelReady += (uri, version) => _ = PublishReadyAsync(connection, uri, version);
                 packageRequests.Clear();
                 connection.PackageRestoreRequiredChanged += value =>
                 {
@@ -366,6 +430,33 @@ namespace VisualPascalABCPlugins
             appliedSequence = batch.Sequence;
         }
 
+        private async Task PublishReadyAsync(INet10LanguageClient connection, string uri, int version)
+        {
+            Snapshot snapshot;
+            await operations.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (!active || disposed || !ReferenceEquals(client, connection) ||
+                    !sent.TryGetValue(uri, out snapshot) || snapshot.Version != version || snapshot.Editor == null)
+                    return;
+            }
+            finally { operations.Release(); }
+
+            try
+            {
+                if (!snapshot.Editor.IsHandleCreated || snapshot.Editor.IsDisposed) return;
+                snapshot.Editor.BeginInvoke(new Action(() =>
+                {
+                    if (active && !disposed && ReferenceEquals(client, connection) &&
+                        editors.TryGetValue(snapshot.Document, out var document) &&
+                        document.TextContent == snapshot.Text &&
+                        new Uri(Path.GetFullPath(snapshot.Document.FileName)).AbsoluteUri == uri)
+                        ModelReady?.Invoke(snapshot.Document);
+                }));
+            }
+            catch (InvalidOperationException) { } // The editor closed before dispatch.
+        }
+
         private void Report(string text)
         {
             if (disposed) return;
@@ -381,6 +472,7 @@ namespace VisualPascalABCPlugins
             lifetime.Cancel();
             debounce.Stop();
             debounce.Dispose();
+            uiProbe?.Dispose();
             events.DocumentOpened -= Opened;
             events.DocumentClosed -= Closed;
             events.DocumentRenamed -= Renamed;

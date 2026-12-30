@@ -14,6 +14,8 @@ internal static partial class Program
     private sealed class FakeLanguageClient : INet10LanguageClient
     {
         public event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged;
+        public event Action<string, int> EditorModelReady;
+        internal void Ready(string uri, int version) => EditorModelReady?.Invoke(uri, version);
         internal void RequirePackages(string uri, bool required) =>
             PackageRestoreRequiredChanged?.Invoke(new Net10PackageRestoreRequired { uri = uri, required = required });
         public event Action<Net10RestoreProgress> RestoreProgressChanged { add { } remove { } }
@@ -38,14 +40,63 @@ internal static partial class Program
             return Task.CompletedTask;
         }
         public Task StopAsync() { Stops++; return Task.CompletedTask; }
-        public Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken))
+        public Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken), Action sent = null)
         {
             cancellation.ThrowIfCancellationRequested();
             NotifyAsync(method, parameters);
+            sent?.Invoke();
             if (Request != null) return Request(method, parameters, cancellation);
             return Completion != null ? Completion(parameters, cancellation) : Task.FromResult<object>(null);
         }
         public void Dispose() { Disposed = true; IsConnected = false; }
+    }
+
+    private static void CheckConcurrentHints()
+    {
+        using (var document = new EditorDocument { FileName = Path.Combine(Path.GetTempPath(), "Hints.pas") })
+        {
+            document.TextEditor.Document.TextContent = "begin s. end.";
+            var events = new WorkbenchDocumentEventSource(() => new List<ICodeFileDocument> { document });
+            var sent = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var reply = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fake = new FakeLanguageClient
+            {
+                Request = (method, value, token) =>
+                {
+                    if (method != "textDocument/completion") return Task.FromResult<object>("ok");
+                    sent.SetResult(true);
+                    return reply.Task;
+                }
+            };
+            using (var sync = new Net10LanguageDocuments(events, () => fake, _ => { }))
+            {
+                try
+                {
+                    sync.SetActive(true);
+                    sync.WhenIdleAsync().GetAwaiter().GetResult();
+                    var dot = sync.CompleteAsync(document, 0, 8, CancellationToken.None);
+                    Check(sent.Task.Wait(3000), "completion was sent");
+                    document.TextEditor.Document.TextContent = "begin Format( end.";
+                    var hover = sync.HoverAsync(document, 0, 7, CancellationToken.None);
+                    var signature = sync.SignatureAsync(document, 0, 13, CancellationToken.None);
+                    Check(Task.WaitAll(new Task[] { hover, signature }, 3000) && !dot.IsCompleted,
+                        "hover and signature finish while completion is pending");
+                    var methods = fake.Messages.Select(message => message.Item1).ToList();
+                    int change = methods.IndexOf("textDocument/didChange");
+                    Check(change > methods.IndexOf("textDocument/completion") &&
+                          change < methods.IndexOf("textDocument/hover") &&
+                          change < methods.IndexOf("textDocument/signatureHelp"),
+                        "the new text is sent before either positional request");
+                    reply.SetResult("done");
+                    Check((string)dot.GetAwaiter().GetResult() == "done", "completion gets its own reply");
+                }
+                finally
+                {
+                    reply.TrySetResult(null);
+                    sync.ShutdownAsync().GetAwaiter().GetResult();
+                }
+            }
+        }
     }
 
     private static void CheckManualPackageRequests()
@@ -152,6 +203,7 @@ internal static partial class Program
     private sealed class StartingLanguageClient : INet10LanguageClient
     {
         public event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged { add { } remove { } }
+        public event Action<string, int> EditorModelReady { add { } remove { } }
         public event Action<Net10RestoreProgress> RestoreProgressChanged { add { } remove { } }
         public bool IsRestoringPackages => false;
         public Task CancelPackageRestoreAsync() => Task.CompletedTask;
@@ -163,7 +215,11 @@ internal static partial class Program
         public Task StartAsync(bool warmup = false) { Starting.TrySetResult(true); return release.Task; }
         public Task NotifyAsync(string method, object parameters) { Notifications++; return Task.CompletedTask; }
         public Task StopAsync() => Task.CompletedTask;
-        public Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken)) => Task.FromResult<object>(null);
+        public Task<object> RequestAsync(string method, object parameters, CancellationToken cancellation = default(CancellationToken), Action sent = null)
+        {
+            sent?.Invoke();
+            return Task.FromResult<object>(null);
+        }
         public void Dispose() { IsConnected = false; release.TrySetResult(true); }
     }
 

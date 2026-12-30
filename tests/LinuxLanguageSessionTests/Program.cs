@@ -33,13 +33,15 @@ partial class Program
         public event Action<Exception> ConnectionLost;
         public event Action<Net10RestoreProgress> RestoreProgressChanged{add{}remove{}}
         public event Action<Net10PackageRestoreRequired> PackageRestoreRequiredChanged{add{}remove{}}
+        public event Action<string,int> EditorModelReady{add{}remove{}}
         internal readonly List<Message> Sent=new List<Message>(); internal int Starts;
         public Task StartAsync(bool warmup = false){Starts++;return Task.CompletedTask;}
         public Task NotifyAsync(string method,object args){Sent.Add(new Message{Method=method,Args=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(new JavaScriptSerializer().Serialize(args))});return Task.CompletedTask;}
         internal Func<Task<object>> Completion, Signature, Hover, Navigation;
         internal Func<string, Task<object>> PackageDiscovery;
-        public Task<object> RequestAsync(string method,object args,CancellationToken cancellation=default(CancellationToken))
+        public Task<object> RequestAsync(string method,object args,CancellationToken cancellation=default(CancellationToken),Action sent=null)
         {
+            sent?.Invoke();
             if (method == "pascalabc/searchNuGetPackages" || method == "pascalabc/nugetPackageVersions")
                 return PackageDiscovery?.Invoke(method) ?? Task.FromResult<object>(null);
             return (method=="textDocument/signatureHelp" ? Signature : method=="textDocument/hover" ? Hover : method=="textDocument/implementation" || method=="textDocument/definition" ? Navigation : Completion)?.Invoke() ?? Task.FromResult<object>(null);

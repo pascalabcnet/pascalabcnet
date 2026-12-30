@@ -58,10 +58,145 @@ namespace CodeCompletion
         }
         public bool is_compiled = false;
         private Exception preparationError;
+        internal string AnalysisSourceText;
+
+        // Approximate the caret only for a provisional answer. The current text
+        // supplies the expression, while scopes still use the old coordinates.
+        public int PreviousCompletionOffset(string current, int offset, char trigger)
+        {
+            string old = AnalysisSourceText;
+            if (TryGetCompletionOffset(current, offset, trigger, out int mapped)) return mapped;
+            int prefix = 0;
+            while (prefix < offset && prefix < old.Length && old[prefix] == current[prefix]) prefix++;
+            if (prefix == offset) return offset;
+            int before = old.Length, after = current.Length;
+            while (before > prefix && after > prefix && old[before - 1] == current[after - 1])
+            {
+                before--;
+                after--;
+            }
+            if (offset >= after) return before + offset - after;
+            // A new expression on a new line belongs to the insertion scope.
+            int lineStart = current.LastIndexOf('\n', offset - 1) + 1;
+            int oldStart = before == 0 ? 0 : old.LastIndexOf('\n', before - 1) + 1;
+            if (lineStart >= prefix && oldStart >= prefix && oldStart + offset - lineStart <= before &&
+                string.CompareOrdinal(current, lineStart, old, oldStart, offset - lineStart) == 0)
+                return oldStart + offset - lineStart;
+            return prefix;
+        }
+
+        // A request may add the trigger itself as well as change a different body.
+        // Compare both sides separately, keeping the receiver and its scope intact.
+        public bool TryGetCompletionOffset(string current, int triggerOffset, char trigger, out int modelOffset)
+        {
+            modelOffset = triggerOffset;
+            string old = AnalysisSourceText;
+            if (old == null || current == null || triggerOffset < 0 || triggerOffset > current.Length ||
+                retired || !is_compiled) return false;
+            if (old == current) return true;
+
+            int prefix = 0;
+            while (prefix < triggerOffset && prefix < old.Length && old[prefix] == current[prefix]) prefix++;
+            int oldEnd = old.Length, newEnd = current.Length;
+            while (newEnd > triggerOffset && oldEnd > prefix && old[oldEnd - 1] == current[newEnd - 1])
+            {
+                oldEnd--;
+                newEnd--;
+            }
+
+            if (prefix < triggerOffset)
+            {
+                // The edit precedes the receiver. Anchor the old position at the
+                // matching suffix, allowing an unfinished selector on this line.
+                int lineStart = current.LastIndexOf('\n', triggerOffset - 1) + 1;
+                int oldLine = oldEnd == 0 ? 0 : old.LastIndexOf('\n', oldEnd - 1) + 1;
+                modelOffset = oldLine + triggerOffset - lineStart;
+                if (modelOffset > oldEnd || modelOffset < prefix ||
+                    !IsTriggerEdit(old, modelOffset, oldEnd, trigger) ||
+                    !IsTriggerEdit(current, triggerOffset, newEnd, trigger)) return false;
+                int start = triggerOffset;
+                int previous = modelOffset;
+                while (start > prefix && previous > prefix && current[start - 1] == old[previous - 1])
+                {
+                    start--;
+                    previous--;
+                }
+                return start <= lineStart && IsOtherBody(prefix, previous, modelOffset);
+            }
+
+            if (IsTriggerEdit(old, triggerOffset, oldEnd, trigger) &&
+                IsTriggerEdit(current, triggerOffset, newEnd, trigger)) return true;
+
+            // A later edit can follow a newly inserted trigger. Align the rest
+            // of the statement before checking the changed body.
+            int oldTail = TriggerEnd(old, triggerOffset, trigger);
+            int newTail = TriggerEnd(current, triggerOffset, trigger);
+            while (oldTail < oldEnd && newTail < newEnd && old[oldTail] == current[newTail])
+            {
+                oldTail++;
+                newTail++;
+            }
+            return IsOtherBody(oldTail, oldEnd, triggerOffset);
+        }
+
+        private static int TriggerEnd(string source, int start, char trigger)
+        {
+            if (start >= source.Length || source[start] != trigger) return start;
+            int end = start + 1;
+            while (end < source.Length && source[end] != ';' && source[end] != '\n' && source[end] != '\r') end++;
+            return end;
+        }
+
+        private static bool IsTriggerEdit(string source, int start, int end, char trigger)
+        {
+            if (start == end) return true;
+            if (start > end || source[start] != trigger) return false;
+            for (int i = start + 1; i < end; i++)
+                if (source[i] == '\n' || source[i] == '\r' || source[i] == ';') return false;
+            return true;
+        }
+
+        private bool IsOtherBody(int start, int end, int receiver)
+        {
+            if (end < start || visitor.CompletionBodies.Count < 2) return false;
+            var edited = BodyAt(start);
+            if (edited == null || edited != BodyAt(end)) return false;
+            var target = BodyAt(receiver);
+            return target != null && target != edited;
+        }
+
+        private location BodyAt(int offset)
+        {
+            int line = LineAt(offset);
+            int column = offset - (offset == 0 ? -1 : AnalysisSourceText.LastIndexOf('\n', offset - 1));
+            foreach (var body in visitor.CompletionBodies)
+                if ((line > body.begin_line_num || line == body.begin_line_num && column > body.begin_column_num) &&
+                    (line < body.end_line_num || line == body.end_line_num && column < body.end_column_num))
+                    return body;
+            return null;
+        }
+
+        private int LineAt(int offset)
+        {
+            int line = 1;
+            for (int i = 0; i < offset; i++)
+                if (AnalysisSourceText[i] == '\n') line++;
+            return line;
+        }
+
+        public bool TryMapCompletionPosition(string current, int offset, char trigger, ref int line, ref int column)
+        {
+            if (!TryGetCompletionOffset(current, offset, trigger, out int mapped)) return false;
+            if (mapped != offset || AnalysisSourceText != current)
+            {
+                line = LineAt(mapped) - 1;
+                column = mapped - (mapped == 0 ? 0 : AnalysisSourceText.LastIndexOf('\n', mapped - 1) + 1);
+            }
+            return true;
+        }
 #if PABCNET_MODERN
         /// <summary>Source/PCU files consulted while preparing this document's references.</summary>
         public IReadOnlyCollection<string> ReferencedSourceFiles { get; internal set; } = Array.Empty<string>();
-        internal string AnalysisSourceText;
         internal WpfReferenceIndex WpfReferences;
         internal IReadOnlyList<string> AnalysisReferencePaths = Array.Empty<string>();
 #endif

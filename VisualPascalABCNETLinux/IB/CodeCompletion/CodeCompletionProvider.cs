@@ -626,6 +626,8 @@ namespace VisualPascalABC
 
             if (context.dotPressed || ctrlOrShiftSpaceAfterDot)
             {
+                dconv = CodeCompletion.CodeCompletionController.GetEditorCompletionModel(dconv, FileName,
+                    documentText, context.dotPressed ? receiverEnd : receiverEnd - 1, '.', ref line, ref col, recoverFromPrefix: true);
                 CodeCompletion.SymScope dotScope = null;
                 if (dconv != null)
                     symInfos = dconv.GetName(expr, expressionText, line, col, keyword, ref dotScope);

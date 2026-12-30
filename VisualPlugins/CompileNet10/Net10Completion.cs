@@ -72,6 +72,9 @@ namespace VisualPascalABCPlugins
         private readonly Dictionary<ICodeFileDocument, Subscription> subscriptions = new Dictionary<ICodeFileDocument, Subscription>();
         private readonly IExternalIntelliSenseSession ui;
         private Net10CompletionContext pending;
+        private Net10CompletionContext displayed;
+        private Net10CompletionContext waitingForModel;
+        private bool pendingDot;
         private CancellationTokenSource cancellation;
         private ICodeFileDocument scheduled;
         private long generation;
@@ -82,6 +85,8 @@ namespace VisualPascalABCPlugins
         {
             this.ui = ui ?? throw new ArgumentNullException(nameof(ui));
             this.parent = parent; this.events = events; this.documents = documents; this.enabled = enabled;
+            documents.ModelReady += ModelReady;
+            ui.Closed += HintClosed;
 #if !PABC_LINUX_PLUGIN
             packageDirectiveAtCaret = IsPackageDirectiveAtCaret;
             packageCompletion = RequestPackageCompletion;
@@ -221,9 +226,23 @@ namespace VisualPascalABCPlugins
 
         private void StartCompletionRequest(ICodeFileDocument document, long ticket, char? trigger, int? memberStart = null)
         {
+            pendingDot = trigger == '.';
             pending = new Net10CompletionContext(document, memberStart);
             cancellation = new CancellationTokenSource();
             _ = RequestAsync(pending, ticket, cancellation.Token, trigger);
+        }
+
+        private void HintClosed(IntelliSenseHint hint)
+        {
+            if (hint == IntelliSenseHint.Completion) displayed = null;
+        }
+
+        private void ModelReady(ICodeFileDocument document)
+        {
+            var context = pending != null ? (pendingDot ? pending : null) : displayed ?? waitingForModel;
+            if (context?.Document != document || !CanShow(document) || !context.IsCurrent(out _)) return;
+            Invalidate();
+            StartCompletionRequest(document, generation, '.', context.Offset);
         }
 
         internal static bool FollowsNew(IDocument document, int offset)
@@ -318,12 +337,18 @@ namespace VisualPascalABCPlugins
             catch (Exception error) { Trace.TraceWarning("LSP completion: {0}", error); }
             PostCompletion(area, ticket, () =>
             {
-                if (response == null || token.IsCancellationRequested || !CanShow(context.Document) || !context.IsCurrent(out var prefix)) return;
+                if (token.IsCancellationRequested || !CanShow(context.Document) || !context.IsCurrent(out var prefix)) return;
                 var provider = new Net10CompletionProvider(response, ui, prefix);
                 pending = null;
-                if (provider.Items.Length == 0) return;
+                if (provider.Items.Length == 0)
+                {
+                    if (trigger == '.') waitingForModel = context;
+                    if (displayed != null && trigger == '.') CloseWindow();
+                    return;
+                }
                 Opening?.Invoke(); // Avoid two dialog-key consumers for completion and parameter help.
                 ui.ShowCompletion(context.Document, provider, preserveOrder: provider.DefaultIndex >= 0);
+                displayed = trigger == '.' ? context : null;
             });
         }
 
@@ -350,7 +375,7 @@ namespace VisualPascalABCPlugins
         private void Invalidate()
         {
             generation++;
-            pending = null; scheduled = null;
+            pending = null; pendingDot = false; scheduled = null; waitingForModel = null;
             cancellation?.Cancel(); cancellation?.Dispose(); cancellation = null;
         }
         private void CloseWindow() => ui.Hide(IntelliSenseHint.Completion);
@@ -358,6 +383,8 @@ namespace VisualPascalABCPlugins
         {
             if (disposed) return;
             SetActive(false); disposed = true;
+            documents.ModelReady -= ModelReady;
+            ui.Closed -= HintClosed;
             events.DocumentOpened -= Opened; events.DocumentClosed -= Closed; events.DocumentRenamed -= Renamed;
 
         }

@@ -46,6 +46,7 @@ namespace VisualPascalABCPlugins
             this.events = events;
             this.documentService = documentService;
             this.documents = documents;
+            documents.ModelReady += ModelReady;
             events.DocumentOpened += Opened;
             events.DocumentClosed += Closed;
             events.DocumentRenamed += Renamed;
@@ -123,6 +124,11 @@ namespace VisualPascalABCPlugins
         {
             dirty = true;
             Cancel();
+        }
+
+        private void ModelReady(ICodeFileDocument document)
+        {
+            if (modern && ReferenceEquals(current, document)) dirty = true;
         }
 
         private void Tick(object sender, EventArgs e)
@@ -237,6 +243,7 @@ namespace VisualPascalABCPlugins
         {
             if (disposed) return;
             disposed = true;
+            documents.ModelReady -= ModelReady;
             timer.Stop(); timer.Dispose(); Cancel();
             foreach (var document in new List<ICodeFileDocument>(attached.Keys)) Detach(document);
             events.DocumentOpened -= Opened;

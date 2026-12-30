@@ -93,14 +93,23 @@ namespace CodeCompletion
                 }
             }
 
-            // The immutable index is safe even during analysis. The old DOM is
-            // mutable, so a mouse request skips it while a compiler owns the gate.
+            // Only the isolated model can be queried while the editor DOM is busy.
             if (!System.Threading.Monitor.TryEnter(CodeCompletionController.ModelSyncRoot))
-                return null;
+                return SemanticWorker.PreviousHover(fileName, text, offset);
             try
             {
-                return domConverter?.IsRetired == true ? null :
-                    GetFallbackDescription(language, domConverter, fileName, text, offset, line, column);
+                if (domConverter?.IsRetired == true)
+                    return SemanticWorker.PreviousHover(fileName, text, offset);
+                var old = domConverter?.AnalysisSourceText;
+                if (old != null && old != text && MapUnchangedLine(old, text, offset) is int mapped && mapped >= 0 && mapped != offset)
+                {
+                    line = 0;
+                    for (int i = 0; i < mapped; i++)
+                        if (old[i] == '\n') line++;
+                    column = mapped - (mapped == 0 ? 0 : old.LastIndexOf('\n', mapped - 1) + 1);
+                    return GetFallbackDescription(language, domConverter, fileName, old, mapped, line, column);
+                }
+                return GetFallbackDescription(language, domConverter, fileName, text, offset, line, column);
             }
             finally
             {
@@ -108,7 +117,7 @@ namespace CodeCompletion
             }
         }
 
-        private static string GetFallbackDescription(ILanguage language, DomConverter domConverter,
+        internal static string GetFallbackDescription(ILanguage language, DomConverter domConverter,
             string fileName, string text, int offset, int line, int column)
         {
             if (ReferenceEquals(language, LanguageProvider.Instance.MainLanguage))

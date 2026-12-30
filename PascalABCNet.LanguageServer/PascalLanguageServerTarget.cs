@@ -56,6 +56,9 @@ internal sealed class PascalLanguageServerTarget
 
     private readonly IPascalLanguageService _languageService;
     private readonly SerialRequestDispatcher _dispatcher;
+    private Task _lastDocumentNotification = Task.CompletedTask;
+    private bool CanUsePreviousModel(PascalLanguageService service) =>
+        _lastDocumentNotification.IsCompleted && (service.AnalysisBusy || _dispatcher.IsBusy);
     private readonly TaskCompletionSource<bool> _exitSignal;
     private readonly PluginHost _plugins;
     private readonly Dictionary<Uri, MetadataDocument> _metadata = new();
@@ -82,6 +85,7 @@ internal sealed class PascalLanguageServerTarget
                 if (_languageService is PascalLanguageService service && request.InitializationOptions is Newtonsoft.Json.Linq.JObject options)
                 {
                     service.ManualPackageRestore = options.Value<bool?>("manualNuGetRestore") == true;
+                    service.BackgroundEditorHints = options.Value<bool?>("backgroundEditorHints") == true;
                     if (options.Value<bool?>("warmup") == true)
                         service.StartBackgroundWarmup();
                 }
@@ -134,7 +138,7 @@ internal sealed class PascalLanguageServerTarget
     public Task DidOpenAsync(
         DidOpenTextDocumentParams notification,
         CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(
+        _lastDocumentNotification = _dispatcher.RunAsync(
             () => _languageService.OpenOrUpdateDocumentAsync(
                 DocumentConversions.GetDocumentId(notification.TextDocument.Uri),
                 DocumentConversions.GetFileName(notification.TextDocument.Uri),
@@ -146,11 +150,23 @@ internal sealed class PascalLanguageServerTarget
     [JsonRpcMethod("textDocument/didChange", UseSingleObjectParameterDeserialization = true)]
     public Task DidChangeAsync(
         DidChangeTextDocumentParams notification,
-        CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(async () =>
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // An open document can accept text immediately. QueueDocumentUpdateAsync
+        // publishes the snapshot before waiting for the mutable analysis state.
+        // Keep changes behind any unfinished open, close or earlier change.
+        var id = DocumentConversions.GetDocumentId(notification.TextDocument.Uri);
+        if (_lastDocumentNotification.IsCompleted &&
+            _languageService is PascalLanguageService &&
+            _languageService.Documents.TryGet(id, out _))
+            return _lastDocumentNotification = ApplyChangeAsync();
+
+        return _lastDocumentNotification = _dispatcher.RunAsync(ApplyChangeAsync, cancellationToken);
+
+        async Task ApplyChangeAsync()
         {
-            var documentId = DocumentConversions.GetDocumentId(notification.TextDocument.Uri);
-            if (!_languageService.Documents.TryGet(documentId, out var document) ||
+            if (!_languageService.Documents.TryGet(id, out var document) ||
                 document is null ||
                 !DocumentConversions.TryApplyContentChanges(
                     document.Text,
@@ -161,18 +177,19 @@ internal sealed class PascalLanguageServerTarget
             }
 
             await _languageService.QueueDocumentUpdateAsync(
-                documentId,
+                id,
                 DocumentConversions.GetFileName(notification.TextDocument.Uri),
                 updatedText,
                 notification.TextDocument.Version,
                 cancellationToken).ConfigureAwait(false);
-        }, cancellationToken);
+        }
+    }
 
     [JsonRpcMethod("textDocument/didClose", UseSingleObjectParameterDeserialization = true)]
     public Task DidCloseAsync(
         DidCloseTextDocumentParams notification,
         CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(
+        _lastDocumentNotification = _dispatcher.RunAsync(
             () => _languageService.CloseDocumentAsync(
                 DocumentConversions.GetDocumentId(notification.TextDocument.Uri),
                 cancellationToken),
@@ -185,11 +202,21 @@ internal sealed class PascalLanguageServerTarget
         _dispatcher.RunAsync(() => Task.CompletedTask, cancellationToken);
 
     [JsonRpcMethod("textDocument/completion", UseSingleObjectParameterDeserialization = true)]
-    public Task<CompletionList> CompletionAsync(
+    public async Task<CompletionList> CompletionAsync(
         CompletionParams request,
-        CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(async () =>
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var trace = HintTrace.Start("completion", request.Position.Line, request.Position.Character,
+            _languageService is PascalLanguageService { AnalysisBusy: true });
+        if (_languageService is PascalLanguageService service && CanUsePreviousModel(service) &&
+            TryGetTriggerOffset(request.TextDocument.Uri, request.Position, '.', out var offset) &&
+            service.TryPreviousMembers(DocumentConversions.GetDocumentId(request.TextDocument.Uri), offset) is { } previous)
+            return CompletionListFor(previous);
+        HintTrace.Mark("queued");
+        return await _dispatcher.RunAsync(async () =>
         {
+            HintTrace.Mark("dequeued");
             if (!DocumentConversions.TryGetOffset(
                     _languageService,
                     request.TextDocument.Uri,
@@ -203,7 +230,12 @@ internal sealed class PascalLanguageServerTarget
                 cancellationToken,
                 triggeredBySpace: request.Context?.TriggerCharacter == " ").ConfigureAwait(false);
 
-            return new CompletionList
+            return CompletionListFor(items);
+        }, cancellationToken);
+    }
+
+    private static CompletionList CompletionListFor(IReadOnlyList<PascalABCNet.LanguageServices.CompletionItem> items) =>
+        new CompletionList
             {
                 IsIncomplete = false,
                 Items = items.Select(item => new LspCompletionItem
@@ -219,14 +251,27 @@ internal sealed class PascalLanguageServerTarget
                         : item.Label
                 }).ToArray()
             };
-        }, cancellationToken);
 
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
-    public Task<Hover?> HoverAsync(
+    public async Task<Hover?> HoverAsync(
         TextDocumentPositionParams request,
-        CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(async () =>
+        CancellationToken cancellationToken)
+    {
+        using var trace = HintTrace.Start("hover", request.Position.Line, request.Position.Character,
+            _languageService is PascalLanguageService { AnalysisBusy: true });
+        if (_languageService is PascalLanguageService service && CanUsePreviousModel(service) &&
+            DocumentConversions.TryGetOffset(service, request.TextDocument.Uri, request.Position, out var offset))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            var answer = service.TryPreviousHover(DocumentConversions.GetDocumentId(request.TextDocument.Uri), offset,
+                allowPreviousDom: true);
+            if (answer != null)
+                return FormatHover(answer);
+        }
+        HintTrace.Mark("queued");
+        return await _dispatcher.RunAsync(async () =>
+        {
+            HintTrace.Mark("dequeued");
             if (!DocumentConversions.TryGetOffset(
                     _languageService,
                     request.TextDocument.Uri,
@@ -241,9 +286,12 @@ internal sealed class PascalLanguageServerTarget
                 offset,
                 cancellationToken).ConfigureAwait(false);
 
-            return hover is null
-                ? null
-                : new Hover
+            return hover is null ? null : FormatHover(hover);
+        }, cancellationToken);
+    }
+
+    private static Hover FormatHover(HoverInfo hover) =>
+        new Hover
                 {
                     Contents = new MarkupContent
                     {
@@ -251,7 +299,6 @@ internal sealed class PascalLanguageServerTarget
                         Value = hover.Contents
                     }
                 };
-        }, cancellationToken);
 
     [JsonRpcMethod("textDocument/documentSymbol", UseSingleObjectParameterDeserialization = true)]
     public Task<DocumentSymbol[]> DocumentSymbolsAsync(
@@ -449,11 +496,21 @@ internal sealed class PascalLanguageServerTarget
     }
 
     [JsonRpcMethod("textDocument/signatureHelp", UseSingleObjectParameterDeserialization = true)]
-    public Task<SignatureHelp?> SignatureHelpAsync(
+    public async Task<SignatureHelp?> SignatureHelpAsync(
         SignatureHelpParams request,
-        CancellationToken cancellationToken) =>
-        _dispatcher.RunAsync(async () =>
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var trace = HintTrace.Start("signature", request.Position.Line, request.Position.Character,
+            _languageService is PascalLanguageService { AnalysisBusy: true });
+        if (_languageService is PascalLanguageService service && CanUsePreviousModel(service) &&
+            TryGetTriggerOffset(request.TextDocument.Uri, request.Position, '(', out var offset) &&
+            service.TryPreviousSignature(DocumentConversions.GetDocumentId(request.TextDocument.Uri), offset) is { } previous)
+            return SignatureFor(previous);
+        HintTrace.Mark("queued");
+        return await _dispatcher.RunAsync(async () =>
         {
+            HintTrace.Mark("dequeued");
             if (!DocumentConversions.TryGetOffset(
                     _languageService,
                     request.TextDocument.Uri,
@@ -478,15 +535,17 @@ internal sealed class PascalLanguageServerTarget
                 trigger,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            return result is null
-                ? null
-                : new SignatureHelp
+            return result is null ? null : SignatureFor(result);
+        }, cancellationToken);
+    }
+
+    private static SignatureHelp SignatureFor(SignatureHelpInfo result) =>
+        new SignatureHelp
                 {
                     ActiveSignature = result.ActiveSignature,
                     ActiveParameter = Math.Max(0, result.ActiveParameter - 1),
                     Signatures = result.Signatures.Select(CreateSignatureInformation).ToArray()
                 };
-        }, cancellationToken);
 
     private bool TryGetTriggerOffset(Uri uri, Position position, char trigger, out int caretOffset)
     {

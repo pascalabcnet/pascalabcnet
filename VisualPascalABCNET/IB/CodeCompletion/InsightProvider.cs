@@ -18,6 +18,8 @@ namespace VisualPascalABC
         private int initialOffset;
         private char pressed_key;
         private readonly bool triggerAlreadyInserted;
+        internal CodeCompletion.DomConverter PreparedModel;
+        internal bool Provisional;
         public int defaultIndex = 0;
         public int num_param = 1;
         public int cur_param_num = 1;
@@ -60,25 +62,29 @@ namespace VisualPascalABC
                 initialOffset = useOffset;
                 int i = initialOffset - 1;
                 int off = triggerAlreadyInserted ? lookupOffset : textArea.Caret.Offset;
-                string Text = textArea.Document.GetText(0, off);
                 int line = textArea.Caret.Line;
                 int col = textArea.Caret.Column - (triggerAlreadyInserted ? 1 : 0);
 
                 var language = Languages.Facade.LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName);
-                CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
+                var dconv = PreparedModel ?? (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
                 var result = CodeCompletion.CodeCompletionController.TryEditorQuery(() =>
-                    CodeCompletion.SignatureHelpService.GetSignatureHelp(
+                    CodeCompletion.SignatureHelpService.GetEditorSignatureHelp(
                         language,
                         dconv,
                         fileName,
-                        Text,
+                        textArea.Document.TextContent,
                         off,
                         line,
                         col,
                         pressed_key,
                         num_param,
-                        cur_param_num));
+                        cur_param_num, prepared: PreparedModel != null));
 
+                if (pressed_key == '(' && PreparedModel == null && !(result?.Signatures?.Length > 0))
+                {
+                    result = CodeCompletion.SemanticWorker.PreviousSignature(fileName, textArea.Document.TextContent, off);
+                    Provisional = result != null;
+                }
                 if (result == null)
                     return;
 

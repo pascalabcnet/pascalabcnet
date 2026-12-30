@@ -75,6 +75,19 @@ namespace CodeCompletion
                 triggerCharacter, currentParameter, currentParameterForSelection, recoverFromPrefix: true);
         }
 
+        public static SignatureHelpResult GetEditorSignatureHelp(
+            ILanguage language, DomConverter model, string fileName, string documentText,
+            int offset, int line, int column, char trigger, int currentParameter, int currentParameterForSelection,
+            bool prepared = false, bool recoverFromPrefix = false)
+        {
+            if (trigger == '(' && !prepared)
+                model = CodeCompletionController.GetEditorCompletionModel(model, fileName, documentText,
+                    offset, trigger, ref line, ref column, recoverFromPrefix);
+            if (model == null && !recoverFromPrefix) return null;
+            return GetSignatureHelp(language, model, fileName, documentText.Substring(0, offset), offset,
+                line, column, trigger, currentParameter, currentParameterForSelection, recoverFromPrefix);
+        }
+
         private static SignatureHelpResult GetSignatureHelp(
             ILanguage language,
             DomConverter domConverter,

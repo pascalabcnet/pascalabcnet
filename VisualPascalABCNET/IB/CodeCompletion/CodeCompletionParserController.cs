@@ -25,6 +25,43 @@ namespace VisualPascalABC
         private const int AnalysisDebounceMilliseconds = 200;
         private static readonly object parseQueueGate = new object();
         private static readonly Dictionary<string, long> editDeadlines = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private sealed class CompletionRequest
+        {
+            internal string Text;
+            internal int Offset;
+            internal bool PrefixOnly;
+            internal readonly TaskCompletionSource<CodeCompletion.DomConverter> Ready =
+                new TaskCompletionSource<CodeCompletion.DomConverter>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        private readonly Dictionary<string, CompletionRequest> completionRequests =
+            new Dictionary<string, CompletionRequest>(StringComparer.OrdinalIgnoreCase);
+
+        // The editor has already inserted the trigger. Wake the regular parser
+        // immediately, preserving the usual debounce for ordinary edits.
+        internal Task<CodeCompletion.DomConverter> RequestCompletion(string file, string text, int offset, bool prefixOnly)
+        {
+            lock (parseQueueGate)
+            {
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended ||
+                    string.IsNullOrEmpty(file) || !filesToParse.ContainsKey(file) || offset <= 0 || offset >= text.Length)
+                    return Task.FromResult<CodeCompletion.DomConverter>(null);
+                CancelCompletion(file);
+                var request = new CompletionRequest { Text = text, Offset = offset, PrefixOnly = prefixOnly };
+                completionRequests[file] = request;
+                editDeadlines.Remove(file);
+                filesToParse[file] = true;
+                parseRequested.Set();
+                return request.Ready.Task;
+            }
+        }
+
+        private void CancelCompletion(string file)
+        {
+            if (!completionRequests.TryGetValue(file, out var request)) return;
+            completionRequests.Remove(file);
+            request.Ready.TrySetResult(null);
+        }
         private readonly TaskCompletionSource<bool> initialPascalAnalysis =
             new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         public event ParseInformationUpdatedDelegate ParseInformationUpdated;
@@ -94,6 +131,8 @@ namespace VisualPascalABC
                     // Save As must still succeed and leave the new name ready for analysis.
                     lock (parseQueueGate)
                     {
+                        CancelCompletion(OldFileName);
+                        CancelCompletion(NewFileName);
                         if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
                         filesToParse[NewFileName] = pending;
                         filesToParse.TryRemove(OldFileName, out _);
@@ -123,6 +162,7 @@ namespace VisualPascalABC
             CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             lock (parseQueueGate)
             {
+                CancelCompletion(FileName);
                 filesToParse.TryRemove(FileName, out _);
                 editDeadlines.Remove(FileName);
             }
@@ -139,6 +179,7 @@ namespace VisualPascalABC
             lock (parseQueueGate)
             {
                 if (!filesToParse.ContainsKey(FileName)) return;
+                CancelCompletion(FileName);
                 editDeadlines[FileName] = Stopwatch.GetTimestamp() +
                     Stopwatch.Frequency * AnalysisDebounceMilliseconds / 1000;
                 filesToParse[FileName] = true;
@@ -235,6 +276,8 @@ namespace VisualPascalABC
         {
             lock (parseQueueGate)
             {
+                if (dependency && completionRequests.ContainsKey(fileName))
+                    return false;
                 if (!filesToParse.TryGetValue(fileName, out bool pending) || (!pending && !dependency))
                     return false;
                 if (editDeadlines.TryGetValue(fileName, out long deadline) && deadline > now)
@@ -255,33 +298,21 @@ namespace VisualPascalABC
             {
                 HashSet<string> recomp_files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool is_comp = false;
-                foreach (string FileName in filesToParse.Keys.ToArray()) // копирование ключей обязательно, иначе будет InvalidOperationException EVA
+                string[] files;
+                lock (parseQueueGate)
+                    files = filesToParse.Keys.OrderByDescending(file => completionRequests.ContainsKey(file)).ToArray();
+                foreach (string FileName in files)
                 {
-
-                    if (TryTakeFile(FileName, Stopwatch.GetTimestamp()))
+                    CompletionRequest request;
+                    lock (parseQueueGate)
                     {
-                        is_comp = true;
-                        string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, SourceFileOperation.GetText) as string;
-                        if (string.IsNullOrEmpty(text))
-                            text = "begin end.";
-
-                        bool compiled;
-                        try
-                        {
-                            compiled = CompileWatchedFile(FileName, text, true);
-                        }
-                        finally
-                        {
-                            if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
-                                string.Equals(Path.GetExtension(FileName), ".pas", StringComparison.OrdinalIgnoreCase))
-                                initialPascalAnalysis.TrySetResult(true);
-                        }
-                        if (compiled)
-                        {
-                            // успешная компиляция
-                            recomp_files.Add(FileName);
-                        }
+                        if (!TryTakeFile(FileName, Stopwatch.GetTimestamp())) continue;
+                        completionRequests.TryGetValue(FileName, out request);
+                        completionRequests.Remove(FileName);
                     }
+                    is_comp = true;
+                    if (AnalyzeFile(FileName, request))
+                        recomp_files.Add(FileName);
                 }
                 if (recomp_files.Count > 0)
                 {
@@ -338,10 +369,34 @@ namespace VisualPascalABC
 
         }
 
-        /// <summary>
-        /// Вызов компиляции (интеллисенсом) файла с именем fileName и содержимым fileText.
-        /// Возвращает true, если компиляция была успешна, false в противном случае.
-        /// </summary>
+        private bool AnalyzeFile(string file, CompletionRequest request)
+        {
+            try
+            {
+                string text = visualEnvironmentCompiler.SourceFilesProvider(file, SourceFileOperation.GetText) as string;
+                if (string.IsNullOrEmpty(text)) text = "begin end.";
+                bool matches = request != null && request.Text == text;
+                bool compiled = (!matches || !request.PrefixOnly) && CompileWatchedFile(file, text, true);
+                if (matches && !CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
+                    filesToParse.TryGetValue(file, out bool pending) && !pending)
+                {
+                    var model = compiled
+                        ? CodeCompletion.CodeCompletionController.comp_modules[file] as CodeCompletion.DomConverter
+                        : new CodeCompletion.CodeCompletionController().CompileCompletionPrefix(file, text, request.Offset);
+                    request.Ready.TrySetResult(model);
+                }
+                return compiled;
+            }
+            finally
+            {
+                request?.Ready.TrySetResult(null);
+                if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
+                    string.Equals(Path.GetExtension(file), ".pas", StringComparison.OrdinalIgnoreCase))
+                    initialPascalAnalysis.TrySetResult(true);
+            }
+        }
+
+        // Only a successful full document analysis is published to the editor and its dependents.
         private bool CompileWatchedFile(string fileName, string fileText, bool clearOldScope)
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;

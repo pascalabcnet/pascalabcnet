@@ -5,6 +5,11 @@ internal sealed class SerialRequestDispatcher
     private readonly object _syncRoot = new();
     private Task _tail = Task.CompletedTask;
 
+    public bool IsBusy
+    {
+        get { lock (_syncRoot) return !_tail.IsCompleted; }
+    }
+
     public Task RunAsync(Func<Task> action, CancellationToken cancellationToken) =>
         RunAsync(async () =>
         {
@@ -26,7 +31,9 @@ internal sealed class SerialRequestDispatcher
                 TaskScheduler.Default);
         }
 
-        return scheduled;
+        // The RPC can finish immediately on cancellation. Keep the actual task
+        // in the chain so later work still waits for the running predecessor.
+        return cancellationToken.CanBeCanceled ? scheduled.WaitAsync(cancellationToken) : scheduled;
     }
 
     private static async Task<T> RunAfterAsync<T>(
