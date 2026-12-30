@@ -140,6 +140,55 @@ end.
             $output = if ($Runtime.Modern) { & dotnet $exe } else { & $exe }
             Check ($LASTEXITCODE -eq 0 -and ($output -join "`n").Contains($secondSource)) 'debug location points to the relocated source'
         }
+
+        # The last iteration left NavigationSourcesOnly=true, as in the installer.
+        Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LibSource\PABCSystem.pas') -Destination $case
+        # A source fallback must fail this check, even if it leaves shared PCUs untouched.
+        Set-Content -LiteralPath (Join-Path $second '__RedirectIOMode.pas') -Encoding ASCII -Value 'invalid source'
+        $redirect = Join-Path $Runtime.Path 'Lib\__RedirectIOMode.pcu'
+        $redirectTime = (Get-Item -LiteralPath $redirect).LastWriteTimeUtc
+        Set-Content -LiteralPath (Join-Path $case 'LocalSystem.pas') -Encoding ASCII -Value @'
+uses __RedirectIOMode;
+begin
+  var a := 2027 ** 2;
+end.
+'@
+        $localPcu = Join-Path $case 'PABCSystem.pcu'
+        foreach ($run in 1, 2) {
+            $result = Invoke-Frontend $Runtime 'pabcnetcclear' @('LocalSystem.pas', $case)
+            Check-Compilation $result "$($Runtime.Name): installed redirect PCU with a private PABCSystem, run $run"
+            if ($run -eq 1) {
+                Check (Test-Path -LiteralPath $localPcu) 'private PABCSystem compiled locally'
+                $localTime = (Get-Item -LiteralPath $localPcu).LastWriteTimeUtc
+            } else {
+                Check ((Get-Item -LiteralPath $localPcu).LastWriteTimeUtc -eq $localTime) 'private PABCSystem PCU reused'
+            }
+        }
+        Check ((Get-Item -LiteralPath $redirect).LastWriteTimeUtc -eq $redirectTime) 'shared redirect PCU was not rewritten'
+
+        # Rename an imported variable in both sources. Only the new redirect source
+        # exposes the marker, so a stale PCU cannot silently satisfy this program.
+        $localSource = Join-Path $case 'PABCSystem.pas'
+        $text = [IO.File]::ReadAllText($localSource).Replace('RedirectIOInDebugMode', 'RedirectIOInProbeMode')
+        [IO.File]::WriteAllText($localSource, $text, [Text.Encoding]::UTF8)
+        [IO.File]::SetLastWriteTimeUtc($localPcu, $localTime.AddMinutes(-1))
+        Set-Content -LiteralPath (Join-Path $second '__RedirectIOMode.pas') -Encoding ASCII -Value @'
+unit __RedirectIOMode;
+interface
+function LocalRedirectProbe: boolean;
+implementation
+function LocalRedirectProbe: boolean := RedirectIOInProbeMode;
+end.
+'@
+        Set-Content -LiteralPath (Join-Path $case 'LocalSystem.pas') -Encoding ASCII -Value @'
+uses __RedirectIOMode;
+begin
+  var a := LocalRedirectProbe;
+end.
+'@
+        $result = Invoke-Frontend $Runtime 'pabcnetcclear' @('LocalSystem.pas', $case)
+        Check-Compilation $result 'changed import triggers source fallback'
+        Check ((Get-Item -LiteralPath $redirect).LastWriteTimeUtc -eq $redirectTime) 'fallback leaves installed PCU intact'
     }
     finally {
         Pop-Location

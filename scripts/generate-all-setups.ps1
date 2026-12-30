@@ -3,6 +3,7 @@ param(
     [ValidateSet('All', 'Prepare', 'Test', 'Package')][string]$Stage = 'All',
     [ValidateSet('All', 'NetFramework')][string]$Target = 'All',
     [switch]$NoVersionIncrement,
+    [switch]$Quick,
     [switch]$Plan
 )
 
@@ -12,6 +13,11 @@ $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $generators = Join-Path $repositoryRoot 'ReleaseGenerators'
 $legacy = Join-Path $repositoryRoot 'bin'
 $includeNet10 = $Target -eq 'All'
+if ($Quick) {
+    if ($Stage -ne 'All') { throw 'Use -Quick without -Stage.' }
+    # PCU headers include the compiler revision.
+    $NoVersionIncrement = $true
+}
 $releaseBuildTimer = if ($Plan) { $null } else { [Diagnostics.Stopwatch]::StartNew() }
 $releaseSucceeded = $false
 
@@ -92,6 +98,15 @@ try {
             Invoke-Checked 'dotnet' @('build', '-c', 'Release', '--no-incremental', 'PascalABCNET.sln',
                 '-p:PABCNET_LEGACY_ONLY=true', '--disable-build-servers', '-m:1')
         }
+        if ($Quick) {
+            Invoke-ReleaseStep 'Reuse existing legacy PCUs and PABCRtl' {
+                foreach ($file in 'Lib\PABCSystem.pcu','Lib\PABCExtensions.pcu','Lib\PABCRtl.dll') {
+                    if (!(Test-Path -LiteralPath (Join-Path $legacy $file) -PathType Leaf)) {
+                        throw "Missing $file. Run a full preparation first."
+                    }
+                }
+            }
+        } else {
         # Keep both historical passes: PABCRtl consumes the first PCUs; final
         # standard modules are compiled after the new runtime has been signed.
         Invoke-ReleaseStep 'Bootstrap legacy modules before PABCRtl' {
@@ -126,19 +141,22 @@ try {
             }
             finally { Pop-Location }
         }
+        }
         if ($includeNet10) {
             Invoke-ReleaseStep 'Build shared .NET 10 runtime once' {
-                & (Join-Path $PSScriptRoot 'build-net10-runtime.ps1') -Configuration Release
+                & (Join-Path $PSScriptRoot 'build-net10-runtime.ps1') -Configuration Release -KeepCompiledUnits:$Quick
             }
             Invoke-ReleaseStep 'Build IDE plugin without rebuilding runtime' {
                 & (Join-Path $PSScriptRoot 'build-compile-net10-plugin.ps1') -Configuration Release -SkipRuntimeBuild
             }
-            Invoke-ReleaseStep 'Rebuild modern standard modules without rebuilding runtime' {
-                & (Join-Path $PSScriptRoot 'rebuild-net10-standard-units.ps1') -Configuration Release -SkipBuild
+            if (!$Quick) {
+                Invoke-ReleaseStep 'Rebuild modern standard modules without rebuilding runtime' {
+                    & (Join-Path $PSScriptRoot 'rebuild-net10-standard-units.ps1') -Configuration Release -SkipBuild
+                }
             }
         }
     }
-    if ($Stage -in @('All', 'Test')) {
+    if (!$Quick -and $Stage -in @('All', 'Test')) {
         Invoke-ReleaseStep 'Editor regression: Enter, file loading and caret in both platform modes' {
             Invoke-Checked 'dotnet' @('build', 'tests\CompileNet10.Tests\CompileNet10.Tests.csproj',
                 '-c', 'Release', '-p:BuildProjectReferences=false', '--disable-build-servers', '--nologo')

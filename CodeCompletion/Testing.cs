@@ -60,8 +60,27 @@ namespace CodeCompletion
             Directory.CreateDirectory(workDir);
             try
             {
+#if PABCNET_MODERN
+                var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var testDirectory = new DirectoryInfo(dir);
+                var exclusions = Path.Combine(testDirectory.Parent.FullName, "modern-excluded.txt");
+                if (File.Exists(exclusions))
+                {
+                    foreach (var line in File.ReadLines(exclusions))
+                    {
+                        var entry = line.Trim().Replace('\\', '/');
+                        if (entry.StartsWith(testDirectory.Name + "/", StringComparison.OrdinalIgnoreCase))
+                            excluded.Add(entry.Substring(testDirectory.Name.Length + 1));
+                    }
+                }
+#endif
                 foreach (string file in Directory.GetFiles(dir, "*.pas"))
+                {
+#if PABCNET_MODERN
+                    if (excluded.Contains(Path.GetFileName(file))) continue;
+#endif
                     File.Copy(file, Path.Combine(workDir, Path.GetFileName(file)));
+                }
                 RunIntellisenseTests(workDir, Path.GetFullPath(dir));
             }
             finally

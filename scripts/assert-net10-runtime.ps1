@@ -24,13 +24,13 @@ if (-not $RuntimeDirectory) { $RuntimeDirectory = Join-Path $repositoryRoot 'bin
 $RuntimeDirectory = [IO.Path]::GetFullPath($RuntimeDirectory)
 $manifest = Get-Content -LiteralPath (Join-Path $RuntimeDirectory 'net10-runtime.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $sharedSources = $null -ne $manifest.PSObject.Properties['sharedLibrarySources'] -and $manifest.sharedLibrarySources
-if ($sharedSources -and -not $DeveloperLayout) {
+$sourcesInLibSource = $null -ne $manifest.PSObject.Properties['sourcesInLibSource'] -and $manifest.sourcesInLibSource
+if ($sharedSources -and -not $DeveloperLayout -and -not $sourcesInLibSource) {
     throw 'Build the .NET 10 runtime without -DeveloperLayout before exporting it.'
 }
 if ($Configuration -and $manifest.configuration -ne $Configuration) {
     throw "Expected $Configuration runtime, found $($manifest.configuration). Prepare it first."
 }
-$sourcesInLibSource = $null -ne $manifest.PSObject.Properties['sourcesInLibSource'] -and $manifest.sourcesInLibSource
 $libraryRoot = Join-Path $repositoryRoot 'LibSource'
 $listed = @{}
 foreach ($file in $manifest.files) {

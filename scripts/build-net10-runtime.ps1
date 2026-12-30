@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [switch]$DeveloperLayout
+    [switch]$DeveloperLayout,
+    [switch]$KeepCompiledUnits
 )
 
 Set-StrictMode -Version Latest
@@ -134,7 +135,7 @@ foreach ($file in $librarySources) {
             Write-Warning "Preserved differing file: $target"
         }
     }
-    if (-not $DeveloperLayout -and [IO.Path]::GetExtension($target) -eq '.pas') {
+    if (-not $DeveloperLayout -and -not $KeepCompiledUnits -and [IO.Path]::GetExtension($target) -eq '.pas') {
         # Standard PCUs are compiler caches, not user sources. A unified rebuild
         # must not reuse units produced by an earlier compiler/source snapshot.
         $pcu = [IO.Path]::ChangeExtension($target, '.pcu')
@@ -152,6 +153,14 @@ $manifest = [ordered]@{ configuration = $Configuration; files = $files }
 if ($DeveloperLayout) { $manifest.sharedLibrarySources = $true }
 else {
     $manifest.sourcesInLibSource = $true
+    # Keep the IDE's shared-source layout while also listing sources for packaging.
+    $previous = Join-Path $destination 'net10-runtime.manifest.json'
+    if ($KeepCompiledUnits -and (Test-Path -LiteralPath $previous)) {
+        $old = Get-Content -LiteralPath $previous -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($old.PSObject.Properties['sharedLibrarySources'] -and $old.sharedLibrarySources) {
+            $manifest.sharedLibrarySources = $true
+        }
+    }
     $manifest.files = $files + $librarySources
 }
 $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $destination 'net10-runtime.manifest.json') -Encoding UTF8

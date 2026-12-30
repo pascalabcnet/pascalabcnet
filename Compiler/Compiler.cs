@@ -295,6 +295,18 @@ namespace PascalABCCompiler
         public bool Rebuild = false;
         public bool Optimise = false;
         public bool DisableStandardUnits = false; // true устанавливается соответствующей директивой
+        internal CompilerOptions ForLocalSystemUnit(string path)
+        {
+            var options = (CompilerOptions)MemberwiseClone();
+            options.SourceFileName = path;
+            options.OutputFileType = OutputType.PascalCompiledUnit;
+            options.UnitSyntaxTree = null;
+            options.SavePCUInThreadPull = false;
+            options.RunWithEnvironment = false;
+            options.SaveDocumentation = false;
+            return options;
+        }
+
         public bool SavePCUInThreadPull = false;
         public bool RunWithEnvironment = false;
         public string CompiledUnitExtension = StringConstants.pascalCompiledUnitExtension;
@@ -1908,6 +1920,8 @@ namespace PascalABCCompiler
                     CompilerOptions.Rebuild);
 #endif
 
+                PrepareLocalSystemPcu();
+
                 // если проект скомпилирован, то заполнение информации о проекте в опциях компилятора
                 if (CompilerOptions.ProjectCompiled)
                 {
@@ -2526,7 +2540,10 @@ namespace PascalABCCompiler
             }
 
             var layout = CompilerOptions.LibraryLayout;
-            if (!includeNavigationSources && layout?.NavigationSourcesOnly == true && layout.ContainsSource(fileNameWithPriority?.Item1))
+            // A private system unit invalidates dependent library PCUs. SavePCU keeps
+            // their replacements in memory even when installed sources are used.
+            if (!includeNavigationSources && layout?.NavigationSourcesOnly == true &&
+                layout.ContainsSource(fileNameWithPriority?.Item1) && (localSystemPcu != null || !HasLocalSystemUnits(currentUnitLanguage)))
                 fileNameWithPriority = null;
 
             folderPriority = fileNameWithPriority?.Item2 ?? 0;
@@ -2626,6 +2643,55 @@ namespace PascalABCCompiler
                     includeNavigationSources: true));
         }
 
+        private string localSystemPcu;
+
+        // A PCU reader needs the local declaration table before it opens any consumer.
+        private void PrepareLocalSystemPcu()
+        {
+            localSystemPcu = null;
+            var options = CompilerOptions;
+            var layout = options.LibraryLayout;
+            if (layout?.NavigationSourcesOnly != true || options.ForIntellisense || options.ProjectCompiled ||
+                options.Rebuild || !options.SavePCU || options.UseDllForSystemUnits ||
+                !string.Equals(Path.GetExtension(options.SourceFileName), ".pas", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            string source = Path.GetFullPath(Path.Combine(options.SourceFileDirectory, StringConstants.pascalSystemUnitName + ".pas"));
+            string pcu = Path.ChangeExtension(source, options.CompiledUnitExtension);
+            if (layout.ContainsSource(source) || layout.ContainsCompiledUnit(pcu) ||
+                StandardLibraryLayout.SamePath(source, options.SourceFileName) ||
+                (!File.Exists(pcu) && !SourceFileExists(source)))
+                return;
+
+            if (SourceFileExists(source) && (!File.Exists(pcu) || SourceFileGetLastWriteTime(source) > File.GetLastWriteTime(pcu)))
+            {
+                try
+                {
+                    CompilerOptions = options.ForLocalSystemUnit(source);
+                    CompileUnit(new unit_node_list(), new Dictionary<unit_node, CompilationUnit>(),
+                        new SyntaxTree.uses_unit_in(null, new SyntaxTree.string_const(source)), null);
+                    CompileUnitsFromDelayedList();
+                    CheckErrorsAndThrowTheFirstOne();
+                    ClosePCUReadersAndWriters();
+                    CheckErrorsAndThrowTheFirstOne();
+                }
+                finally
+                {
+                    CompilerOptions = options;
+                    ClearAll();
+                }
+                Reset();
+            }
+            if (File.Exists(pcu) && (!SourceFileExists(source) || File.GetLastWriteTime(pcu) >= SourceFileGetLastWriteTime(source)))
+                localSystemPcu = pcu;
+        }
+
+        internal bool IsLocalSystemPcu(string path) =>
+            localSystemPcu != null && path != null && StandardLibraryLayout.SamePath(localSystemPcu, path);
+
+        internal bool IsLocalSystemDependency(string consumer, string dependency) =>
+            IsLocalSystemPcu(dependency) && CompilerOptions.LibraryLayout.ContainsCompiledUnit(consumer);
+
         private bool HasLocalSystemUnit(string unitName, ILanguage language)
         {
             string directory = CompilerOptions.SourceFileDirectory;
@@ -2697,7 +2763,7 @@ namespace PascalABCCompiler
                 string path = Path.GetFullPath(Path.Combine(dirs[i], fileName));
                 if (layout.IsOtherTargetSource(path)) continue;
                 string logicalPath = layout.GetCompiledPath(path);
-                if (isPcu && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits(currentUnitLanguage) &&
+                if (isPcu && localSystemPcu == null && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits(currentUnitLanguage) &&
                     FindSourceFileName(Path.ChangeExtension(logicalPath, null), null, out _, currentUnitLanguage) != null)
                     continue;
 
@@ -4705,7 +4771,8 @@ namespace PascalABCCompiler
                             throw new CompilerInternalError("PCUReader", e);
 #endif
                     }
-                    string SourceFileName = FindSourceFileName(Path.ChangeExtension(UnitFileName, null), null, out _, previousUnitLanguage);
+                    string SourceFileName = FindSourceFileName(Path.ChangeExtension(UnitFileName, null), null, out _, previousUnitLanguage,
+                        includeNavigationSources: localSystemPcu != null);
                     if (SourceFileName == null)
                         throw new ReadPCUError(UnitFileName);
                     else
@@ -5274,7 +5341,8 @@ namespace PascalABCCompiler
                 string pcu_name2 = FindPCUFileName(included[i], dir, out _, currentUnitLanguage);
                 //TODO: Спросить у Сащи насчет < и <=.
 
-                if ((File.Exists(pcu_name2) && File.GetLastWriteTime(pcu_name) < File.GetLastWriteTime(pcu_name2) && !pr.AlreadyCompiled(pcu_name2)))
+                if (!IsLocalSystemDependency(pcu_name, pcu_name2) && File.Exists(pcu_name2) &&
+                    File.GetLastWriteTime(pcu_name) < File.GetLastWriteTime(pcu_name2) && !pr.AlreadyCompiled(pcu_name2))
                 {
                     pr.AddAlreadyCompiledUnit(pcu_name2);
                     return true;

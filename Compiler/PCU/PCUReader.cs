@@ -163,6 +163,8 @@ namespace PascalABCCompiler.PCU
             return State;
         }
 
+        private PCUReader() { } // Header inspection only, outside the semantic restoration queue.
+
         public PCUReader(Compiler comp, ChangeStateDelegate changeState)
 		{
 			this.comp = comp;
@@ -223,6 +225,8 @@ namespace PascalABCCompiler.PCU
             }
 #endif
             //SystemLibrary.SystemLibInitializer.RestoreStandardFunctions();
+            installedSystem?.CloseUnit();
+            installedSystem = null;
             AllReaders.Remove(this);
             if (br != null)
                 br.Close();
@@ -406,6 +410,100 @@ namespace PascalABCCompiler.PCU
             return parent == null ? adjacent : Path.Combine(parent, "LibSource", recorded);
         }
 
+        // Validate before lazy restoration: at this point the caller can still
+        // discard this PCU and compile its source without publishing its symbols.
+        private bool ImportsMatch(int unitId, PCUReader dependency)
+        {
+            long saved = br.BaseStream.Position;
+            try
+            {
+                br.BaseStream.Position = ext_pos;
+                var owners = new Dictionary<int, int>();
+                for (int i = 0; i < pcu_file.imp_entitles.Length; i++)
+                {
+                    var kind = (ImportKind)br.ReadByte();
+                    int owner = br.ReadInt32();
+                    int token = br.ReadInt32();
+                    if (kind == ImportKind.DotNet) continue;
+                    if (kind == ImportKind.Common)
+                    {
+                        // Legacy members refer to a preceding type import by its table position.
+                        if (owner == unitId && dependency.MatchesInstalledDeclaration(token))
+                            owners[i * ImportedEntity.GetClassSize()] = token;
+                        else if (owners.TryGetValue(owner, out int typeOffset))
+                        {
+                            if (!dependency.MatchesInstalledMemberTable(typeOffset, token)) return false;
+                        }
+                        else if (owner == unitId) return false;
+                        continue;
+                    }
+                    if (owner != unitId) continue;
+                    if ((uint)token >= (uint)importedDeclarationHashes.Length) return false;
+                    ulong hash = importedDeclarationHashes[token];
+                    if (kind != ImportKind.ClassMemberHash)
+                        FindNamespaceDeclaration(dependency, kind, hash);
+                    else
+                    {
+                        if (token + 1 >= importedDeclarationHashes.Length) return false;
+                        int type = FindNamespaceDeclaration(dependency, ImportKind.NamespaceTypeHash, hash);
+                        if (!dependency.HasMemberHash(type, importedDeclarationHashes[token + 1])) return false;
+                    }
+                }
+                return true;
+            }
+            catch (InvalidPCUFile) { return false; }
+            finally { br.BaseStream.Position = saved; }
+        }
+
+        private bool HasMemberHash(int type, ulong hash)
+        {
+            GetTypeReference(type);
+            foreach (var kind in new[] { semantic_node_type.common_method_node, semantic_node_type.class_field,
+                semantic_node_type.common_property_node, semantic_node_type.common_event })
+                if (classMembersByHash.TryGetValue((type, kind, hash), out int offset) && offset >= 0)
+                    return true;
+            return false;
+        }
+
+        private PCUReader installedSystem;
+        private Dictionary<int, (int Start, int End)> localMemberTables;
+
+        private bool MatchesInstalledDeclaration(int offset)
+        {
+            if (installedSystem == null)
+            {
+                string path = Path.Combine(comp.CompilerOptions.SystemDirectory, "Lib", Path.GetFileName(FileName));
+                if (!File.Exists(path)) return false;
+                var original = new PCUReader { comp = comp, FileName = path, unit_name = unit_name };
+                original.ms = new MemoryStream(File.ReadAllBytes(path));
+                original.br = new BinaryReader(original.ms);
+                original.ReadPCUHeader(metadataOnly: true);
+                original.EnsureNamespaceDeclarationIndex();
+                EnsureNamespaceDeclarationIndex();
+                installedSystem = original;
+            }
+            return namespaceDeclarationHashesByOffset.TryGetValue(offset, out var local) &&
+                installedSystem.namespaceDeclarationHashesByOffset.TryGetValue(offset, out var shared) && local == shared;
+        }
+
+        private bool MatchesInstalledMemberTable(int typeOffset, int memberOffset)
+        {
+            GetTypeReference(typeOffset);
+            if (installedSystem == null || localMemberTables == null ||
+                !localMemberTables.TryGetValue(typeOffset, out var table)) return false;
+            // Tables contain member names, kinds and offsets. Debug locations are outside them.
+            long saved = ms.Position;
+            try
+            {
+                ms.Position = start_pos + table.Start;
+                installedSystem.ms.Position = installedSystem.start_pos + table.Start;
+                for (int i = table.Start; i < table.End; i++)
+                    if (ms.ReadByte() != installedSystem.ms.ReadByte()) return false;
+                return memberOffset >= 0 && memberOffset < ms.Length - start_pos;
+            }
+            finally { ms.Position = saved; }
+        }
+
         public bool NeedRecompiled()
         {
             /*if (pcu_file.UseRtlDll != comp.CompilerOptions.UseDllForSystemUnits)
@@ -448,6 +546,9 @@ namespace PascalABCCompiler.PCU
                     {
                         var sub_u = pr.GetCompilationUnit(used_unit_fname, this.readDebugInfo, currentUnitLanguage);
                         if (sub_u == null) return true;
+                        if (comp.IsLocalSystemDependency(FileName, used_unit_fname) &&
+                            !ImportsMatch(i, units[used_unit_fname]))
+                            return true;
                         if (i < scopeUnitCount)
                         {
                             this.unit.InterfaceUsedDirectUnits.Add(sub_u.SemanticTree, sub_u);
@@ -693,7 +794,7 @@ namespace PascalABCCompiler.PCU
         }
 
         //чтение заголовка PCU
-		private void ReadPCUHeader()
+		private void ReadPCUHeader(bool metadataOnly = false)
 		{
             if (!ReadPCUHead(pcu_file, br) || PCUFile.SupportedVersion != pcu_file.Version || PCUFile.SupportedRevision != pcu_file.Revision)
                 InvalidUnitDetected();
@@ -779,14 +880,17 @@ namespace PascalABCCompiler.PCU
             {
                 pcu_file.compiler_directives.Add(new compiler_directive(br.ReadString(),br.ReadString(),ReadDebugInfo(), this.FileName));
             }
+            if (!metadataOnly)
+            {
 #if PABCNET_MODERN
-            comp.RestoreModulePackages(FileName, pcu_file.compiler_directives);
-            // Check resolvable explicit references before recursive PCU reads.
-            // Package paths supplied by dependencies will be checked again below.
-            PrepareModernReferences();
+                comp.RestoreModulePackages(FileName, pcu_file.compiler_directives);
+                // Check resolvable explicit references before recursive PCU reads.
+                // Package paths supplied by dependencies will be checked again below.
+                PrepareModernReferences();
 #else
-            ReadAllAssemblies();
+                ReadAllAssemblies();
 #endif
+            }
 			int num_imp_entity = br.ReadInt32();
 			ext_pos = (int)br.BaseStream.Position;
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
@@ -2546,7 +2650,13 @@ namespace PascalABCCompiler.PCU
                 SystemLibrary.SystemLibrary.type_constructor.AddOperatorsToDelegate(ctn, loc);
             }
 
+            int tableStart = (int)br.BaseStream.Position - start_pos;
             class_names[ctn] = AddClassMemberNames(scope);
+            if (comp.IsLocalSystemPcu(FileName))
+            {
+                if (localMemberTables == null) localMemberTables = new Dictionary<int, (int, int)>();
+                localMemberTables[offset] = (tableStart, (int)br.BaseStream.Position - start_pos);
+            }
             ReadClassMemberHashes(offset, class_names[ctn].Length);
             if (flag == 1) ctn.default_property = GetPropertyNode(def_prop_off);
             //ivan

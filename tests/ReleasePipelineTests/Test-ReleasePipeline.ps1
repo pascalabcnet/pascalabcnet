@@ -194,6 +194,10 @@ $iniText = [IO.File]::ReadAllText((Join-Path $payloadPath 'CompileNet10Plugin.in
 Check ($iniText.Contains('RuntimeDirectory=Net10') -and -not $iniText.Contains('..\bin-net10')) 'installed plugin uses the private INSTDIR kit, not the repository layout'
 
 # The same dry-run graph is available through the public release entrypoint.
+$quickPlan = & (Join-Path $scripts 'generate-all-setups.ps1') -Quick -Plan 6>&1 | Out-String
+Check ($quickPlan -match 'Build legacy IDE and compiler' -and $quickPlan -match 'Build shared .NET 10 runtime' -and
+    $quickPlan -match 'Package dual-target IDE installer') 'Quick builds both compilers and packages the IDE'
+Check ($quickPlan -notmatch 'tests|regression|Bootstrap legacy|sign and register|Prepare final legacy|Rebuild modern') 'Quick skips tests and standard unit builds'
 $allPlan = & (Join-Path $scripts 'generate-all-setups.ps1') -Plan -NoVersionIncrement 6>&1 | Out-String
 Check ([regex]::Matches($allPlan, 'RELEASE STEP: Build shared .NET 10 runtime once').Count -eq 1) 'full graph builds modern compiler once'
 Check ([regex]::Matches($allPlan, 'RELEASE STEP: Editor regression: Enter, file loading and caret in both platform modes').Count -eq 1) 'full graph checks editor Enter, loading and caret before packaging'
