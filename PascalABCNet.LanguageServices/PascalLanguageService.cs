@@ -20,8 +20,15 @@ public sealed class PascalLanguageService : IPascalLanguageService
     private readonly Dictionary<string, (DomConverter? Module, (DateTime, long) Stamp, DomConverter Headers)>
         _libraryImplementationModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DocumentState> _states = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, CancellationTokenSource> _pendingAnalyses = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PendingAnalysis> _pendingAnalyses = new(StringComparer.Ordinal);
     private readonly object _pendingAnalysesSync = new();
+
+    private sealed class PendingAnalysis(DocumentSnapshot document)
+    {
+        public DocumentSnapshot Document { get; } = document;
+        public CancellationTokenSource Cancellation { get; } = new();
+        public int TriggerOffset { get; set; } = -1;
+    }
 
     public PascalLanguageService(string documentationLanguageIso = "en")
         : this(documentationLanguageIso, FindStandardLibraryDirectory())
@@ -247,8 +254,21 @@ public sealed class PascalLanguageService : IPascalLanguageService
         return currentDocument != null && !update.IsCompleted ? Task.CompletedTask : update;
     }
 
+    private void RememberTrigger(string id, int caret, char trigger)
+    {
+        if (!BackgroundEditorHints) return;
+        lock (_pendingAnalysesSync)
+        {
+            if (!_pendingAnalyses.TryGetValue(id, out var pending)) return;
+            var text = pending.Document.Text;
+            if (caret > 1 && caret <= text.Length && text[caret - 1] == trigger)
+                pending.TriggerOffset = caret - 1;
+        }
+    }
+
     public IReadOnlyList<CompletionItem>? TryPreviousMembers(string documentId, int caretOffset)
     {
+        RememberTrigger(documentId, caretOffset, '.');
         if (!Documents.TryGet(documentId, out var doc) || doc == null || caretOffset <= 1 ||
             caretOffset > doc.Text.Length || doc.Text[caretOffset - 1] != '.') return null;
         HintTrace.Mark("previous members");
@@ -259,6 +279,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
     public SignatureHelpInfo? TryPreviousSignature(string documentId, int caretOffset)
     {
+        RememberTrigger(documentId, caretOffset, '(');
         if (!Documents.TryGet(documentId, out var doc) || doc == null || caretOffset <= 1 ||
             caretOffset > doc.Text.Length || doc.Text[caretOffset - 1] != '(') return null;
         HintTrace.Mark("previous signature");
@@ -288,6 +309,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
         bool triggeredBySpace = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!triggeredBySpace) RememberTrigger(documentId, caretOffset, '.');
         if (!triggeredBySpace && AnalysisBusy && TryPreviousMembers(documentId, caretOffset) is { } previousItems)
             return Task.FromResult(previousItems);
         return ExecuteSerializedAsync<IReadOnlyList<CompletionItem>>(() =>
@@ -939,6 +961,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (triggerCharacter == '(') RememberTrigger(documentId, caretOffset, '(');
         if (triggerCharacter == '(' && AnalysisBusy && TryPreviousSignature(documentId, caretOffset) is { } previous)
             return Task.FromResult<SignatureHelpInfo?>(previous);
         return ExecuteSerializedAsync(() =>
@@ -1061,7 +1084,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
             : null;
     }
 
-    private DomConverter CompileAndStore(DocumentSnapshot document)
+    private DomConverter CompileAndStore(DocumentSnapshot document, int triggerOffset = -1)
     {
         string analysisText = document.Text;
         if (document.DocumentId.StartsWith("pascalabc-metadata-view:", StringComparison.Ordinal))
@@ -1082,13 +1105,20 @@ public sealed class PascalLanguageService : IPascalLanguageService
             analysisText = new string(chars);
         }
         _controller.RestorePackagesAutomatically = !ManualPackageRestore || explicitPackageRestore;
+        _states.TryGetValue(document.DocumentId, out var previous);
+        // A confirmed, standalone unfinished statement can be repaired before
+        // the first parse. Other edits keep the normal parser and its recovery.
+        bool prepared = previous != null && !packageRestoreRequired.Contains(document.DocumentId) &&
+            IsStandaloneTrigger(previous.AnalyzedText, analysisText, triggerOffset);
+        if (prepared && previous != null && RecoverStatement(document, previous, triggerOffset) is { } ready)
+            return ready;
         var domConverter = _controller.CompileEditorDocument(document.FileName, analysisText, true,
             Documents.GetOpenDocuments().Where(d => d.DocumentId != document.DocumentId)
                 .SelectMany(d => new[] { d.FileName, d.Text }).ToArray());
         SetPackageRestoreRequired(document.DocumentId, _controller.PackageRestoreRequired);
 
-        if (BackgroundEditorHints && !domConverter.is_compiled && !_controller.PackageRestoreRequired &&
-            _states.TryGetValue(document.DocumentId, out var previous) &&
+        if (BackgroundEditorHints && !prepared && !domConverter.is_compiled && !_controller.PackageRestoreRequired &&
+            previous != null &&
             Documents.TryGet(document.DocumentId, out var current) && ReferenceEquals(current, document))
         {
             // Recover only the edited call/member. Don't publish a partial unit
@@ -1100,23 +1130,9 @@ public sealed class PascalLanguageService : IPascalLanguageService
                 oldEnd--;
             }
             while (end > 0 && (char.IsWhiteSpace(analysisText[end - 1]) || analysisText[end - 1] == ';')) end--;
-            if (end > 1 && analysisText[end - 1] is '.' or '(')
-            {
-                var prefix = _controller.CompileIncompleteEditorDocument(document.FileName, analysisText, end - 1);
-                if (prefix?.is_compiled == true)
-                {
-                    _states[document.DocumentId] = previous with
-                    {
-                        Document = document,
-                        DomConverter = prefix,
-                        AnalyzedText = document.Text,
-                        IsDirty = false,
-                        IsStale = true,
-                        IsCompletionEdit = true
-                    };
-                    return prefix;
-                }
-            }
+            if (end > 1 && analysisText[end - 1] is '.' or '(' &&
+                RecoverStatement(document, previous, end - 1) is { } recovered)
+                return recovered;
         }
 
         if (domConverter.is_compiled)
@@ -1158,6 +1174,42 @@ public sealed class PascalLanguageService : IPascalLanguageService
         }
 
         return domConverter;
+    }
+
+    private static bool IsStandaloneTrigger(string previous, string text, int offset)
+    {
+        if (offset < 1 || offset >= text.Length || text[offset] is not ('.' or '(')) return false;
+        // A request can revisit an existing call while another line is being
+        // edited. Only prepare the trigger if it belongs to the changed span.
+        if (previous.AsSpan().StartsWith(text.AsSpan(0, offset + 1)) ||
+            previous.AsSpan().EndsWith(text.AsSpan(offset))) return false;
+        int start = offset;
+        while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_' || text[start - 1] == '.'))
+            start--;
+        var name = text.AsSpan(start, offset - start);
+        if (name.IsEmpty || !(char.IsLetter(name[0]) || name[0] == '_') ||
+            name.Equals("end", StringComparison.OrdinalIgnoreCase)) return false;
+        for (int i = start - 1; i >= 0 && text[i] is not ('\r' or '\n'); i--)
+            if (!char.IsWhiteSpace(text[i])) return false;
+        for (int i = offset + 1; i < text.Length && text[i] is not ('\r' or '\n'); i++)
+            if (!char.IsWhiteSpace(text[i])) return false;
+        return true;
+    }
+
+    private DomConverter? RecoverStatement(DocumentSnapshot document, DocumentState previous, int offset)
+    {
+        var model = _controller.CompileIncompleteEditorDocument(document.FileName, document.Text, offset);
+        if (!model.is_compiled) return null;
+        _states[document.DocumentId] = previous with
+        {
+            Document = document,
+            DomConverter = model,
+            AnalyzedText = document.Text,
+            IsDirty = false,
+            IsStale = true,
+            IsCompletionEdit = true
+        };
+        return model;
     }
 
     private static void InvalidateCachedAnalysis()
@@ -1345,22 +1397,22 @@ public sealed class PascalLanguageService : IPascalLanguageService
 
     private void ScheduleAnalysis(DocumentSnapshot document)
     {
-        var cancellation = new CancellationTokenSource();
+        var pending = new PendingAnalysis(document);
 
         lock (_pendingAnalysesSync)
         {
             if (_pendingAnalyses.TryGetValue(document.DocumentId, out var previous))
-                previous.Cancel();
-            _pendingAnalyses[document.DocumentId] = cancellation;
+                previous.Cancellation.Cancel();
+            _pendingAnalyses[document.DocumentId] = pending;
         }
 
-        _ = AnalyzeAfterDebounceAsync(document, cancellation);
+        _ = AnalyzeAfterDebounceAsync(pending);
     }
 
-    private async Task AnalyzeAfterDebounceAsync(
-        DocumentSnapshot scheduledDocument,
-        CancellationTokenSource cancellation)
+    private async Task AnalyzeAfterDebounceAsync(PendingAnalysis pending)
     {
+        var scheduledDocument = pending.Document;
+        var cancellation = pending.Cancellation;
         try
         {
             await Task.Delay(AnalysisDebounce, cancellation.Token).ConfigureAwait(false);
@@ -1375,7 +1427,9 @@ public sealed class PascalLanguageService : IPascalLanguageService
                     return true;
                 }
 
-                var domConverter = CompileAndStore(latestDocument);
+                int trigger;
+                lock (_pendingAnalysesSync) trigger = pending.TriggerOffset;
+                var domConverter = CompileAndStore(latestDocument, trigger);
                 if (BackgroundEditorHints && (!Documents.TryGet(latestDocument.DocumentId, out var current) ||
                     !ReferenceEquals(current, latestDocument)))
                 {
@@ -1415,7 +1469,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
             lock (_pendingAnalysesSync)
             {
                 if (_pendingAnalyses.TryGetValue(scheduledDocument.DocumentId, out var current) &&
-                    ReferenceEquals(current, cancellation))
+                    ReferenceEquals(current, pending))
                 {
                     _pendingAnalyses.Remove(scheduledDocument.DocumentId);
                 }
@@ -1429,8 +1483,8 @@ public sealed class PascalLanguageService : IPascalLanguageService
     {
         lock (_pendingAnalysesSync)
         {
-            if (_pendingAnalyses.Remove(documentId, out var cancellation))
-                cancellation.Cancel();
+            if (_pendingAnalyses.Remove(documentId, out var pending))
+                pending.Cancellation.Cancel();
         }
     }
 

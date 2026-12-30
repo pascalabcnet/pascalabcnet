@@ -120,6 +120,55 @@ static async Task CheckHintsDuringAnalysisAsync()
     Check(members.Any(m => m.Label == "Sum") && !members.Any(m => m.Label == "Substring"),
         "the refreshed dot uses the new type");
     Console.WriteLine("PASS editor hints, coalescing and refreshed receiver type");
+
+    // Count actual parser calls, including recovery attempts, without counting
+    // expression lookups or work in the isolated background compiler.
+    var language = CodeCompletion.CodeCompletionController.CurrentLanguage;
+    var parserProperty = typeof(Languages.Facade.BaseLanguage).GetProperty("Parser")!;
+    var original = language.Parser;
+    var proxy = System.Reflection.DispatchProxy.Create<PascalABCCompiler.Contracts.Parsers.IParser, CountingParser>();
+    var counter = (CountingParser)(object)proxy;
+    counter.Inner = original;
+    counter.FileName = file;
+    parserProperty.SetValue(language, proxy);
+    try
+    {
+        foreach (var trigger in new[] { "Result.", "Format(" })
+        {
+            var text = initial.Replace("begin\n  Result", "begin\n  " + trigger + "\n  Result");
+            int caret = text.IndexOf(trigger, StringComparison.Ordinal) + trigger.Length;
+            latest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lastVersion = ++version;
+            counter.Calls = 0;
+            await service.QueueDocumentUpdateAsync(id, file, text, version);
+            if (trigger.EndsWith('.'))
+                await service.GetCompletionAfterDotAsync(id, caret);
+            else
+                await service.GetSignatureHelpAsync(id, caret, '(');
+            await latest.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Check(counter.Calls == 1, $"{trigger} parsed the document {counter.Calls} times");
+            Check(service.Documents.TryGet(id, out var current) && current?.Text == text,
+                "recovery preserves the original editor text");
+            if (trigger.EndsWith('.'))
+                Check((await service.GetCompletionAfterDotAsync(id, caret)).Any(item => item.Label == "Substring"),
+                    "the rebuilt DOM resolves the new receiver");
+            else
+                Check((await service.GetSignatureHelpAsync(id, caret, '('))?.Signatures.Count > 0,
+                    "the rebuilt DOM resolves the new call");
+            Console.WriteLine($"PASS {trigger} one document parse");
+        }
+        latest = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lastVersion = ++version;
+        counter.Calls = 0;
+        var finished = initial.Replace("begin end.", "begin\nend.");
+        await service.QueueDocumentUpdateAsync(id, file, finished, version);
+        await service.GetCompletionAfterDotAsync(id, finished.Length);
+        await latest.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Check(counter.Calls == 1 && counter.LastSource == finished,
+            "the program terminator reaches the ordinary parser unchanged");
+        Console.WriteLine("PASS ordinary program terminator");
+    }
+    finally { parserProperty.SetValue(language, original); }
 }
 if (args is ["--shutdown-during-open"])
 {
@@ -1648,4 +1697,22 @@ static void Check(bool condition, string message)
 {
     if (!condition)
         throw new InvalidOperationException($"Smoke check failed: {message}");
+}
+
+public class CountingParser : System.Reflection.DispatchProxy
+{
+    public PascalABCCompiler.Contracts.Parsers.IParser Inner = null!;
+    public string FileName = null!;
+    public string? LastSource;
+    public int Calls;
+
+    protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+    {
+        if (method!.Name == "GetCompilationUnit" && args![0] as string == FileName)
+        {
+            LastSource = args[1] as string;
+            Interlocked.Increment(ref Calls);
+        }
+        return method.Invoke(Inner, args);
+    }
 }
