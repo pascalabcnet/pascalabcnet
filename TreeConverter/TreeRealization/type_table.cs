@@ -383,6 +383,14 @@ namespace PascalABCCompiler.TreeRealization
             }
         }
 
+        private static bool is_variance_reference_type(type_node type)
+        {
+            if (type.is_generic_parameter)
+                return has_reference_type_constraint(type);
+            return !type.is_value_type && (type.is_class || type.IsInterface || type.IsDelegate ||
+                type.type_special_kind == SemanticTree.type_special_kind.array_kind);
+        }
+
         public static bool is_derived(type_node base_class, type_node derived_class, bool ignore_generic_instances=false)
         {
             if (derived_class == null)  //void?
@@ -595,6 +603,15 @@ namespace PascalABCCompiler.TreeRealization
                     // CheckOutputSeq(a); в Tasks где var a: array of char
                     //if (tnode.IsInterface) // SSM закомментировал опять 17.09.23 - single - неточные вычисления!
                     //    ImplementingInterfaces.Add(tnode);
+                    // При прямом преобразовании двух экземпляров одного ковариантного
+                    // интерфейса (например, sequence of T) проверяем и сам интерфейс.
+                    if (tnode == derived_class && tnode.IsInterface &&
+                        tnode.original_generic is compiled_type_node genericInterface &&
+                        genericInterface == base_class.original_generic &&
+                        tnode.instance_params.Count == 1 &&
+                        (genericInterface.compiled_type.GetGenericArguments()[0].GenericParameterAttributes &
+                         System.Reflection.GenericParameterAttributes.Covariant) != 0)
+                        ImplementingInterfaces.Add(tnode);
                     foreach (var interf in ImplementingInterfaces)
                     {
                         var ctn = interf as compiled_type_node;
@@ -655,7 +672,9 @@ namespace PascalABCCompiler.TreeRealization
                                         // ctcgi.compiled_type - это System.Type
                                         if ((interf_compiled_type.GetGenericArguments()[i].GenericParameterAttributes & System.Reflection.GenericParameterAttributes.Covariant) != 0)
                                         {
-                                            if (is_derived(base_instance_params[i], interf_instance_params[i], false)) // is_derived(object , T, false) = true, что неверно - T - не наследник object!!!
+                                            // Ковариантность не упаковывает значимые типы и T без ограничения.
+                                            if (is_variance_reference_type(interf_instance_params[i]) &&
+                                                is_derived(base_instance_params[i], interf_instance_params[i], false)) // is_derived(object , T, false) = true, что неверно - T - не наследник object!!!
                                             {
                                                 // OK
                                             }
@@ -849,8 +868,10 @@ namespace PascalABCCompiler.TreeRealization
                 if ((interf_compiled_type.GetGenericArguments()[0].GenericParameterAttributes & System.Reflection.GenericParameterAttributes.Covariant) != 0)
                     return compare_types(ctnl.generic_params[0], ctnr.generic_params[0]);
             }
-            // IEnumerable<object> д.б. < IEnumerable<integer>
-            // Проверить, что оба - IEnumerable. И если object < integer, то вернуть type_compare.less_type
+            // Прежняя идея для выбора перегрузки: IEnumerable<object> д.б. < IEnumerable<integer>.
+            // Проверить, что оба - IEnumerable. И если object < integer, то вернуть type_compare.less_type.
+            // Это сравнение не разрешает неявное преобразование между этими последовательностями:
+            // для integer потребовалась бы упаковка каждого элемента.
             if (ret != type_compare.non_comparable_type)
             {
                 return ret;
