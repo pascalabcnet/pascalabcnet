@@ -29,6 +29,8 @@
       '$(MSBuildProjectName)' == 'SPythonStandardTreeConverter' Or
       '$(MSBuildProjectName)' == 'SPythonLanguageInfo' Or
       '$(MSBuildProjectName)' == 'SPythonParser' Or
+      '$(MSBuildProjectName)' == 'ExampleLanguageInfo' Or
+      '$(MSBuildProjectName)' == 'ExampleLanguageParser' Or
       '$(MSBuildProjectName)' == 'PABCCoreUtils'">true</PabcDualTargetProject>
   </PropertyGroup>
 
