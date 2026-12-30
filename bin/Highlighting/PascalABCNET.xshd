@@ -5,6 +5,7 @@
 	
 	<Properties>
 		<Property name="LineComment" value="//"/>
+		<Property name="KeywordAsMember" value="where"/>
 	</Properties>
 	
 	<Digits name = "Digits" bold = "false" italic = "false" color = "DarkGreen"/>
@@ -13,6 +14,11 @@
 
 		<RuleSet ignorecase="true">
 			<Delimiters>&lt;&gt;~!%^*()-+=|\/{}[]:;"' ,	.?</Delimiters>
+
+			<Span name = "MultilineInterpolatedString" rule = "MultilineStringInterpolation" bold = "false" italic = "false" color = "Blue" stopateol = "false">
+				<Begin>$'''</Begin>
+				<End>'''</End>
+			</Span>
 
 			<Span name = "MuitilineString" bold = "false" italic = "false" color = "Blue" stopateol = "false">
 				<Begin>'''</Begin>
@@ -127,6 +133,7 @@
 				<Key word = "program" />
 				<Key word = "interface" />
 				<Key word = "implementation" />
+				<Key word = "export" />
 			</KeyWords> 
 
 			<KeyWords name = "BeginEnd" bold = "true" italic = "false" color = "Black">
@@ -334,6 +341,16 @@
 
 	<RuleSet name = "Default" reference = "PascalABC.NET">
 		<Delimiters>&lt;&gt;~!%^*#()-+=|\/{}[]:;"' ,	?.</Delimiters><!-- Digits -->
+	</RuleSet>
+
+	<RuleSet name = "MultilineStringInterpolation" ignorecase = "true">
+		<Span name = "EscapedBrace" rule = "MultilineStringInterpolation" bold = "false" italic = "false" color = "Blue" stopateol = "true">
+			<Begin>{{</Begin>
+		</Span>
+		<Span name = "InterpolationExpression" rule = "Default" bold = "false" italic = "false" color = "Black" stopateol = "true">
+			<Begin>{</Begin>
+			<End>}</End>
+		</Span>
 	</RuleSet>
 
 	<RuleSet name = "StringInterpolation" ignorecase = "true">

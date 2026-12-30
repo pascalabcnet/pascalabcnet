@@ -1,4 +1,4 @@
-// Ïåğâûå 3 ìèíèìóìà
+ï»¿// ĞŸĞµÑ€Ğ²Ñ‹Ğµ 3 Ğ¼Ğ¸Ğ½Ğ¸Ğ¼ÑƒĞ¼Ğ°
 begin
   SeqRandom().Println().OrderBy(x->x).Distinct().Take(3).Println;
 end.

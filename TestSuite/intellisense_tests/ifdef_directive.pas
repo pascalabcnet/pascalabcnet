@@ -3,7 +3,7 @@ begin
   {$ifdef def1}
   var x: integer;
   {$else}
-  b{@parameter b: byte;@}.ToString;
+  b{@параметр b: byte@}.ToString;
   {$endif}
 end;
 

@@ -7,8 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using QUT.Gppg;
-using PascalABCCompiler.Parsers;
-using PascalABCCompiler.ParserTools.Directives;
+using PascalABCCompiler.Contracts.Parsers;
 using System.Text;
 
 namespace PascalABCCompiler.ParserTools
@@ -40,10 +39,10 @@ namespace PascalABCCompiler.ParserTools
 
         public abstract Dictionary<string, string> TokenNum { get; protected set; } // строки, соответствующие терминалам, для вывода ошибок - SSM
 
-        public Dictionary<string, DirectiveInfo> ValidDirectives { get; private set; }
+        public IReadOnlyDictionary<string, IDirectiveInfo> ValidDirectives { get; private set; }
 
         protected BaseParserTools(List<Error> errors, List<CompilerWarning> warnings,
-            Dictionary<string, DirectiveInfo> validDirectives, bool buildTreeForFormatter, bool buildTreeForFormatterStrings,
+            IReadOnlyDictionary<string, IDirectiveInfo> validDirectives, bool buildTreeForFormatter, bool buildTreeForFormatterStrings,
             string currentFileName, List<compiler_directive> compilerDirectives)
         {
             this.errors = errors;
@@ -199,20 +198,29 @@ namespace PascalABCCompiler.ParserTools
         }
 
         /// <summary>
-        /// Разбор директивы + проверка имени и параметров
+        /// Разбирает директиву и проверяет ее имя и параметры.
+        ///
+        /// Важно, что ошибка проверки завершает обработку директивы. Раньше
+        /// лексер продолжал выполнять ошибочную директиву: например, после
+        /// сообщения об отсутствующем параметре {$ifdef} обращался к
+        /// directiveParams[0], а неизвестное имя использовалось как ключ в
+        /// ValidDirectives. В результате пользовательская ошибка могла
+        /// превратиться во внутреннее исключение компилятора.
         /// </summary>
-        public void ParseDirective(string directive, LexLocation location, out string directiveName, out List<string> directiveParams)
+        public bool TryParseDirective(string directive, LexLocation location, out string directiveName, out List<string> directiveParams)
         {
             string directiveText = ExtractDirectiveTextWithoutSpecialSymbols(directive);
             directiveName = GetDirectiveName(directiveText);
+            directiveParams = new List<string>();
 
-            ValidateDirectiveName(location, directiveName);
+            if (!ValidateDirectiveName(location, directiveName))
+                return false;
 
             // подстрока с параметрами
             string paramsString = directiveText.Substring(directiveText.IndexOf(directiveName) + directiveName.Length);
 
             // если кавычки используются как специальные символы (для объединения нескольких слов в одно)
-            if (ValidDirectives[directiveName].quotesAreSpecialSymbols)
+            if (ValidDirectives[directiveName].QuotesAreSpecialSymbols)
             {
                 directiveParams = SplitDirectiveParamsWithQuotesAsSpecialSymbols(paramsString);
             }
@@ -221,27 +229,32 @@ namespace PascalABCCompiler.ParserTools
                 directiveParams = SplitDirectiveParamsOrdinary(paramsString);
             }
 
-            ValidateDirectiveParams(directiveName, directiveParams, location);
+            return ValidateDirectiveParams(directiveName, directiveParams, location);
         }
 
         /// <summary>
         /// Проверка корректности имени директивы
         /// </summary>
-        private void ValidateDirectiveName(LexLocation location, string directiveName)
+        private bool ValidateDirectiveName(LexLocation location, string directiveName)
         {
             // пустая директива - ошибка
             if (directiveName == "")
             {
                 AddErrorFromResource("EMPTY_DIRECTIVE", location);
-                return;
+                return false;
             }
 
             // проверка имени директивы
             if (!ValidDirectives.ContainsKey(directiveName))
             {
-                AddErrorFromResource("UNKNOWN_DIRECTIVE{0}", location, directiveName);
-                return;
+                // Неизвестная директива может принадлежать другому Pascal-
+                // компилятору. Предупреждаем о ней, но не мешаем компиляции;
+                // выполнять или сохранять такую директиву всё равно нельзя.
+                AddWarningFromResource("UNKNOWN_DIRECTIVE{0}", location, directiveName);
+                return false;
             }
+
+            return true;
         }
 
         /// <summary>
@@ -252,35 +265,36 @@ namespace PascalABCCompiler.ParserTools
         /// <summary>
         /// Проверка парамтеров директивы с помощью проверок из Parser.ValidDirectives
         /// </summary>
-        public void ValidateDirectiveParams(string directiveName, List<string> directiveParams, SourceContext loc)
+        public bool ValidateDirectiveParams(string directiveName, List<string> directiveParams, SourceContext loc)
         {
             var directiveInfo = ValidDirectives[directiveName];
 
-            if (directiveInfo.checkParamsNumNeeded)
+            if (directiveInfo.CheckParamsNumNeeded)
             {
                 // случай директивы, переданной без параметров
                 if (directiveParams.Count == 0)
                 {
                     // если не поддерживается 0 параметров (та же проверка, что и ниже, но сообщение об ошибке здесь более подходящее для данного случая)
-                    if (!directiveInfo.paramsNums.Contains(0))
+                    if (!directiveInfo.ParamsNums.Contains(0))
                     {
                         AddErrorFromResource("MISSING_DIRECTIVE_PARAM{0}", loc, directiveName);
+                        return false;
                     }
-                    return;
+                    return true;
                 }
 
                 // проверка на добавление параметров директиве без параметров
-                if (directiveInfo.paramsNums.Length == 1 && directiveInfo.paramsNums[0] == 0)
+                if (directiveInfo.ParamsNums.Length == 1 && directiveInfo.ParamsNums[0] == 0)
                 {
                     AddErrorFromResource("UNNECESSARY_DIRECTIVE_PARAM{0}", loc, directiveName);
-                    return;
+                    return false;
                 }
 
                 // проверка кол-ва параметров директивы (наиболее общая)
-                if (!directiveInfo.paramsNums.Contains(directiveParams.Count))
+                if (!directiveInfo.ParamsNums.Contains(directiveParams.Count))
                 {
                     AddWrongNumberOfParamsError(directiveName, directiveParams, loc, directiveInfo);
-                    return;
+                    return false;
                 }
             }
 
@@ -288,18 +302,21 @@ namespace PascalABCCompiler.ParserTools
             if (!directiveInfo.ParamsValid(directiveParams, out int indexOfMismatch, out string specificErrorMessage))
             {
                 AddErrorFromResource("INCORRECT_DIRECTIVE_PARAM{0}{1}{2}", loc, directiveName, directiveParams[indexOfMismatch], specificErrorMessage);
+                return false;
             }
+
+            return true;
         }
 
         /// <summary>
         /// Формирование ошибки неправильного кол-ва параметров директивы в зависимости от возможных количеств из DirectiveInfo
         /// </summary>
-        private void AddWrongNumberOfParamsError(string directiveName, List<string> directiveParams, SourceContext loc, DirectiveInfo directiveInfo)
+        private void AddWrongNumberOfParamsError(string directiveName, List<string> directiveParams, SourceContext loc, IDirectiveInfo directiveInfo)
         {
             string paramsNumString = "";
-            int maxParamsNum = directiveInfo.paramsNums.Max();
+            int maxParamsNum = directiveInfo.ParamsNums.Max();
 
-            if (directiveInfo.paramsNums.Length > 1)
+            if (directiveInfo.ParamsNums.Length > 1)
             {
                 if (directiveParams.Count > maxParamsNum)
                 {
@@ -309,8 +326,8 @@ namespace PascalABCCompiler.ParserTools
             }
             else
             {
-                string paramString = directiveInfo.paramsNums[0] > 1 ? GetFromStringResources("PARAM_MULTIPLE2") : GetFromStringResources("PARAM_SINGLE1");
-                paramsNumString = GetFromStringResources("EXACTLY") + " " + directiveInfo.paramsNums[0] + " " + paramString;
+                string paramString = directiveInfo.ParamsNums[0] > 1 ? GetFromStringResources("PARAM_MULTIPLE2") : GetFromStringResources("PARAM_SINGLE1");
+                paramsNumString = GetFromStringResources("EXACTLY") + " " + directiveInfo.ParamsNums[0] + " " + paramString;
             }
 
             AddErrorFromResource("DIRECTIVE_WRONG_NUMBER_OF_PARAMS{0}{1}", loc, directiveName, paramsNumString);
@@ -474,29 +491,35 @@ namespace PascalABCCompiler.ParserTools
 
         public literal create_multiline_string_const(string text, SourceContext sc)
         {
-            if (buildTreeForFormatter)
-            {
-                literal lt1 = new string_const(text);
-                lt1.source_context = sc;
-                return lt1;
-            }
+            return new string_const(buildTreeForFormatter ? text : NormalizeMultilineString(text, sc, out _), sc);
+        }
 
+        public literal create_multiline_format_string_const(string text, SourceContext sc)
+        {
+            // The parser needs the original text to map expression positions.
+            // The formatter already emits the $ prefix from the source context.
+            return new string_const(text.Substring(1), sc) { IsMultiline = true, IsInterpolated = true };
+        }
+
+        public string NormalizeMultilineString(string text, SourceContext sc, out int numspaces)
+        {
+            numspaces = 0;
             var NewLine = System.Environment.NewLine;
             // Многострочная строка должна содержать как минимум два перехода на новую строку
             // разобьём её по символам перехода на новую строку
             //var ss = text.Split('\n');
             text = text.Substring(3, text.Length - 6);
-            var ss = Regex.Split(text, System.Environment.NewLine);
+            var ss = Regex.Split(text, @"\r?\n");
             // Если одна строка, то ошибка - MULTILINE_STRING_SHOULD_BE_PLACED_ON_SEVERAL_LINES
             if (ss.Length == 1)
                 //this.AddErrorFromResource("MULTILINE_STRING_SHOULD_BE_PLACED_ON_SEVERAL_LINES", sc);
-                return create_string_const(text, sc);
+                return text;
 
             // Проверим первую строку
             ss[0] = ss[0].Trim();
             if (ss[0].Length > 0)
                 // мы сюда точно не должны попасть. Это должна быть обычная строка!
-                this.AddErrorFromResource("IMPOSSIBLE_MULTILINE_ERROR", sc);
+                this.AddErrorFromResource("IMPOSSIBLE_MULTILINE_ERROR"+" " + ss[0].Length.ToString(), sc);
 
             if (ss[ss.Length - 1].Trim().Length > 0)
                 // There should be no non-whitespace characters before the closing quotes of the multiline string
@@ -504,7 +527,7 @@ namespace PascalABCCompiler.ParserTools
                 this.AddErrorFromResource("NON_WHITESPACE_CHARACTERS_BEFORE_CLOSING_QUOTES_OF_MULTILINE_STRING", sc);
 
             // Количество лидирующих пробелов в последней строке
-            var numspaces = ss[ss.Length - 1].TakeWhile(Char.IsWhiteSpace).Count();
+            numspaces = ss[ss.Length - 1].TakeWhile(Char.IsWhiteSpace).Count();
             // Во всех строках от первой до предпоследней (если они есть) количество лидирующих пробелов должно быть не меньше чем в последней
             // мультистрочная строка содержит несовместимые отступы
             // MULTILINE_STRING_CONTAINS_INCONSISTENT_INDENTS
@@ -512,7 +535,7 @@ namespace PascalABCCompiler.ParserTools
                 if (ss[i].TakeWhile(Char.IsWhiteSpace).Count() < numspaces)
                 {
                     this.AddErrorFromResource("MULTILINE_STRING_CONTAINS_INCONSISTENT_INDENTS", sc);
-                    break;
+                    return text;
                 }
             // Теперь удалить ровно такое количество пробелов в каждой строке с 1 по предпоследнюю
             for (var i = 1; i < ss.Length - 1; i++)
@@ -521,10 +544,7 @@ namespace PascalABCCompiler.ParserTools
             var ll = ss.ToList();
             ll.RemoveAt(0);
             ll.RemoveAt(ll.Count - 1);
-            text = string.Join(NewLine, ll.ToArray());
-            literal lt = new string_const(text);
-            lt.source_context = sc;
-            return lt;
+            return string.Join(NewLine, ll.ToArray());
         }
 
         public literal create_format_string_const(string text, SourceContext sc)

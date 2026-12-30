@@ -38,6 +38,7 @@ namespace VisualPascalABC
         ListItem listItem;
 
         Image image;
+        int iconIndex;
         bool populated = false;
         bool visible = true;
 
@@ -74,6 +75,8 @@ namespace VisualPascalABC
             DebuggerGridControl.AddColumns(this.ChildColumns);
 
             this[1].Paint += OnIconPaint;
+            if (listItem is CollectionPageItem)
+                this[2].Click += OnPlusClick;
             this[3].FinishLabelEdit += OnLabelEdited;
             this[3].MouseDown += OnMouseDown;
 			
@@ -89,7 +92,8 @@ namespace VisualPascalABC
             else
             this[2].Text = listItem.Name;
             if (!show_val) return;
-            this.image = listItem.Image;
+            iconIndex = listItem.ImageIndex;
+            image = iconIndex >= 0 ? CodeCompletionProvider.ImagesProvider.ImageList.Images[iconIndex] : null;
             
             if (this[2].Text == "" || this[2].Text == null) 
             	if (!(listItem is BaseTypeItem && listItem.ImageIndex != -1))
@@ -109,8 +113,12 @@ namespace VisualPascalABC
         {
             if (image != null)
             {
-                // SSM 21.01.19 High dpi
-                e.Graphics.DrawImage/*Unscaled*/(image, e.ClipRectangle);
+                var bounds = e.ClipRectangle;
+                if (bounds.Size == image.Size)
+                    e.Graphics.DrawImageUnscaled(image, bounds.Location);
+                else
+                    CodeCompletionProvider.ImagesProvider.DrawIcon(e.Graphics, iconIndex,
+                        bounds.X, bounds.Y, bounds.Size);
             }
         }
 
@@ -148,6 +156,51 @@ namespace VisualPascalABC
             {
                 WorkbenchServiceFactory.DebuggerManager.DoInPausedState(delegate { Populate(); });
             }
+        }
+
+        protected override void OnPlusClick(object sender, DynamicListEventArgs e)
+        {
+            if (!(listItem is CollectionPageItem page))
+            {
+                base.OnPlusClick(sender, e);
+                return;
+            }
+
+            var list = e.List;
+            WorkbenchServiceFactory.DebuggerManager.DoInPausedState(() => LoadNextPage(list, page));
+        }
+
+        private void LoadNextPage(DynamicList list, CollectionPageItem page)
+        {
+            if (list.IsDisposed || !list.Visible)
+                return;
+
+            int index = list.Rows.IndexOf(this);
+            if (index < 0)
+                return;
+
+            var rows = new List<DynamicListRow>();
+            foreach (ListItem item in page.SubItems)
+                rows.Add(new DynamicTreeDebuggerRow(item));
+
+            list.BeginUpdate();
+            try
+            {
+                list.Rows.RemoveAt(index);
+                foreach (var row in rows)
+                    list.Rows.Insert(index++, row);
+            }
+            finally
+            {
+                list.EndUpdate();
+            }
+            if (list.Parent is VerticalScrollContainer scrollContainer)
+            {
+                if (list.Rows.Count > MaxPopupRows)
+                    scrollContainer.ShowButtonsOnlyIfRequired = false;
+                scrollContainer.RefreshScrollRange();
+            }
+            list.Invalidate();
         }
 
         void Populate()
@@ -368,6 +421,11 @@ namespace VisualPascalABC
         static readonly Color LightPlusBorder = Color.FromArgb(176, 194, 221);
         public static readonly Color DefaultExpandedRowColor = Color.FromArgb(235, 229, 209);
 
+        internal static int ExpansionGlyphSize(double scale)
+        {
+            return (int)Math.Round((scale > 1 ? 10 : 8) * scale, MidpointRounding.AwayFromZero);
+        }
+
         public static void DrawPlusSign(Graphics graphics, Rectangle r, bool drawMinus)
         {
             using (Brush b = new LinearGradientBrush(r, Color.White, DynamicListColumn.DefaultRowHighlightBackColor, 66f))
@@ -385,20 +443,26 @@ namespace VisualPascalABC
                 graphics.FillRectangle(b, new Rectangle(r.X, r.Bottom, 1, 1));
                 graphics.FillRectangle(b, new Rectangle(r.Right, r.Bottom, 1, 1));
             }
-            graphics.DrawLine(Pens.Black, r.Left + 2, r.Top + r.Height / 2, r.Right - 2, r.Top + r.Height / 2);
-            if (!drawMinus)
+            int inset = Math.Max(2, r.Width / 5);
+            int centerX = r.Left + r.Width / 2;
+            int centerY = r.Top + r.Height / 2;
+            using (var stroke = new Pen(SystemColors.WindowText, Math.Max(1, r.Width / 10)))
             {
-                graphics.DrawLine(Pens.Black, r.Left + r.Width / 2, r.Top + 2, r.Left + r.Width / 2, r.Bottom - 2);
+                graphics.DrawLine(stroke, r.Left + inset, centerY, r.Right - inset, centerY);
+                if (!drawMinus)
+                    graphics.DrawLine(stroke, centerX, r.Top + inset, centerX, r.Bottom - inset);
             }
         }
 
         protected virtual void OnPlusPaint(object sender, ItemPaintEventArgs e)
         {
-            Rectangle r = e.ClipRectangle;
-            var sc = ScreenScale.Calc();
-            var infl = Convert.ToInt32(4 * sc);
-            r.Inflate(-infl, -infl);
-            DrawPlusSign(e.Graphics, r, expandedIn != null && expandedIn.Contains(e.List));
+            Rectangle bounds = e.ClipRectangle;
+            int size = Math.Min(ExpansionGlyphSize(ScreenScale.Calc()), Math.Min(bounds.Width, bounds.Height) - 2);
+            if (size < 4)
+                return;
+            var glyph = new Rectangle(bounds.X + (bounds.Width - size) / 2,
+                bounds.Y + (bounds.Height - size) / 2, size, size);
+            DrawPlusSign(e.Graphics, glyph, expandedIn != null && expandedIn.Contains(e.List));
         }
 
         protected override DynamicListItem CreateItem()
@@ -533,6 +597,7 @@ namespace VisualPascalABC
         #endregion
 
         #region Child form
+        protected const int MaxPopupRows = 15;
         static bool isOpeningChild;
 
         /// <summary>
@@ -573,16 +638,19 @@ namespace VisualPascalABC
                 };
                 timer.Start();
             };
-            Point p = e.List.PointToScreen(e.List.GetPositionFromRow(this));
-            p.Offset(e.List.Columns[0].Width, Height);
+            Point rowTop = e.List.PointToScreen(e.List.GetPositionFromRow(this));
+            Point p = new Point(rowTop.X + e.List.Columns[0].Width, rowTop.Y + Height);
             frm.StartPosition = FormStartPosition.Manual;
             frm.BackColor = childBorderColor;
             frm.Location = p;
             frm.ShowInTaskbar = false;
             frm.Owner = e.List.FindForm();
 
-            VerticalScrollContainer scrollContainer = new VerticalScrollContainer();
-            scrollContainer.Dock = DockStyle.Fill;
+            var scrollContainer = new VerticalScrollContainer
+            {
+                Dock = DockStyle.Fill,
+                ScrollSpeed = Height
+            };
 
             DynamicList childList = new DynamicList(childColumns, childRows);
             childList.Dock = DockStyle.Fill;
@@ -599,31 +667,34 @@ namespace VisualPascalABC
 
             frm.Controls.Add(scrollContainer);
 
-            int screenHeight = Screen.FromPoint(p).WorkingArea.Bottom - p.Y;
-            screenHeight -= frm.Size.Height - frm.ClientSize.Height;
-            int requiredHeight = childList.TotalRowHeight + 4;
-            int formHeight = Math.Min(requiredHeight, Math.Min(300,screenHeight));
-            if (formHeight < requiredHeight && formHeight < 100)
-            {
-                int missingHeight = Math.Min(200, requiredHeight - formHeight);
-                formHeight += missingHeight;
-                frm.Top -= missingHeight;
-            }
+            Rectangle workingArea = Screen.FromPoint(rowTop).WorkingArea;
+            int frameHeight = frm.Height - frm.ClientSize.Height;
+            int paddingHeight = frm.Padding.Vertical;
+            int availableBelow = Math.Max(0, workingArea.Bottom - p.Y - frameHeight - paddingHeight);
+            int availableAbove = Math.Max(0, rowTop.Y - workingArea.Top - frameHeight - paddingHeight);
+            int buttonsHeight = scrollContainer.ScrollButtonsHeight;
+            int belowHeight = GetPopupContentHeight(childList, availableBelow, buttonsHeight, out int rowsBelow);
+            int aboveHeight = GetPopupContentHeight(childList, availableAbove, buttonsHeight, out int rowsAbove);
+            bool openAbove = rowsAbove > rowsBelow || (rowsAbove == 0 && rowsBelow == 0 && aboveHeight > belowHeight);
+            int visibleRows = openAbove ? rowsAbove : rowsBelow;
+            int formHeight = Math.Max(1, (openAbove ? aboveHeight : belowHeight) + paddingHeight);
+            scrollContainer.ShowButtonsOnlyIfRequired = visibleRows == childList.Rows.Count;
+            if (openAbove)
+                frm.Top = rowTop.Y - formHeight - frameHeight;
             // Autosize child window
             int formWidth;
             using (Graphics g = childList.CreateGraphics())
             {
                 formWidth = 8 + childList.GetRequiredWidth(g);
             }
-            int screenWidth = Screen.FromPoint(p).WorkingArea.Right - p.X;
-            if (formWidth > screenWidth)
-            {
-                int missingWidth = Math.Min(100, formWidth - screenWidth);
-                formWidth = screenWidth + missingWidth;
-                frm.Left -= missingWidth;
-            }
+            formWidth = Math.Min(workingArea.Width, Math.Max(100, formWidth));
+            frm.Left = Math.Max(workingArea.Left, Math.Min(p.X, workingArea.Right - formWidth));
             frm.ClientSize = new Size(formWidth, formHeight);
             frm.MinimumSize = new Size(100, Math.Min(50, formHeight));
+            int availableHeight = openAbove ? availableAbove : availableBelow;
+            int maxContentHeight = MaxPopupRows * (Height + childList.LineMarginY) + buttonsHeight;
+            int maxHeight = Math.Min(availableHeight, maxContentHeight) + paddingHeight;
+            frm.MaximumSize = new Size(workingArea.Width, Math.Max(formHeight, maxHeight) + frameHeight);
             isOpeningChild = true;
             frm.Show();
             isOpeningChild = false;
@@ -632,6 +703,28 @@ namespace VisualPascalABC
                 expandedIn.Add(e.List);
             OnExpanded(e);
             plus.RaiseItemChanged();
+        }
+
+        private static int GetPopupContentHeight(DynamicList list, int availableHeight, int buttonsHeight, out int visibleRows)
+        {
+            int rowCount = list.Rows.Count;
+            if (rowCount <= MaxPopupRows && list.TotalRowHeight <= availableHeight)
+            {
+                visibleRows = rowCount;
+                return list.TotalRowHeight;
+            }
+
+            visibleRows = 0;
+            int height = buttonsHeight;
+            foreach (var row in list.Rows)
+            {
+                int rowHeight = row.Height + list.LineMarginY;
+                if (visibleRows == MaxPopupRows || height + rowHeight > availableHeight)
+                    break;
+                height += rowHeight;
+                visibleRows++;
+            }
+            return visibleRows > 0 ? height : availableHeight;
         }
 
         public class ChildForm : Form, IActivatable
@@ -2494,6 +2587,7 @@ namespace VisualPascalABC
         Timer timer = new Timer();
 
         int scrollSpeed = 5;
+        int wheelDeltaRemainder;
 
         public int ScrollSpeed
         {
@@ -2519,25 +2613,36 @@ namespace VisualPascalABC
             Controls.Add(down);
             UpdateEnabled();
 
-            timer.Interval = 50;
             timer.Tick += delegate
             {
-                ScrollBy((int)timer.Tag);
+                int amount = (int)timer.Tag;
+                ScrollBy(amount);
+                if (amount < 0 ? up.Enabled : down.Enabled)
+                    timer.Interval = 50;
+                else
+                    timer.Stop();
             };
-            up.MouseDown += delegate
-            {
-                timer.Tag = -scrollSpeed;
-                ScrollBy(-scrollSpeed);
-                timer.Start();
-            };
-            down.MouseDown += delegate
-            {
-                timer.Tag = scrollSpeed;
-                ScrollBy(scrollSpeed);
-                timer.Start();
-            };
+            up.MouseDown += (sender, e) => StartScroll(e, -scrollSpeed);
+            down.MouseDown += (sender, e) => StartScroll(e, scrollSpeed);
             up.MouseUp += StopTimer;
             down.MouseUp += StopTimer;
+            up.MouseCaptureChanged += (sender, e) => { if (!up.Capture) timer.Stop(); };
+            down.MouseCaptureChanged += (sender, e) => { if (!down.Capture) timer.Stop(); };
+        }
+
+        private void StartScroll(MouseEventArgs e, int amount)
+        {
+            if (e.Button != MouseButtons.Left || scrollable == null)
+                return;
+
+            timer.Stop();
+            ScrollBy(amount);
+            if (amount < 0 ? up.Enabled : down.Enabled)
+            {
+                timer.Tag = amount;
+                timer.Interval = 250;
+                timer.Start();
+            }
         }
 
         void StopTimer(object sender, MouseEventArgs e)
@@ -2590,6 +2695,14 @@ namespace VisualPascalABC
             }
         }
 
+        internal int ScrollButtonsHeight => up.Height + down.Height;
+
+        internal void RefreshScrollRange()
+        {
+            if (scrollable != null)
+                ScrollBy(0);
+        }
+
         void ScrollBy(int amount)
         {
             scrollable.ScrollOffsetY = Math.Max(0, Math.Min(scrollable.ScrollOffsetY + amount, scrollable.ScrollHeightY - scrollable.Height));
@@ -2614,7 +2727,13 @@ namespace VisualPascalABC
 
         void ScrollableWheel(object sender, MouseEventArgs e)
         {
-            ScrollBy(-e.Delta / 3);
+            const int deltaPerNotch = 120;
+            const int rowsPerNotch = 3;
+            wheelDeltaRemainder += e.Delta;
+            int notches = wheelDeltaRemainder / deltaPerNotch;
+            wheelDeltaRemainder %= deltaPerNotch;
+            if (notches != 0)
+                ScrollBy(-notches * rowsPerNotch * scrollSpeed);
         }
 
         protected override void OnSizeChanged(EventArgs e)
@@ -2641,8 +2760,9 @@ namespace VisualPascalABC
         protected override void OnControlRemoved(ControlEventArgs e)
         {
             base.OnControlRemoved(e);
-            if (scrollable == e.Control)
+            if (scrollable != null && scrollable == e.Control)
             {
+                timer.Stop();
                 scrollable.MouseWheel -= ScrollableWheel;
                 scrollable = null;
                 UpdateEnabled();
@@ -2671,7 +2791,8 @@ namespace VisualPascalABC
         {
             get
             {
-                return new Size(14, 14);
+                int size = Math.Max(14, (int)Math.Round(12 * ScreenScale.Calc()));
+                return new Size(size, size);
             }
         }
 
@@ -2723,25 +2844,31 @@ namespace VisualPascalABC
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            const int margin = 2;
-            int height = this.ClientSize.Height;
-            int size = height - 2 * margin;
-            int width = this.ClientSize.Width;
-            int left = (width - size) / 2;
-            int right = (width + size) / 2;
+            double scale = ScreenScale.Calc();
+            int height = ClientSize.Height;
+            int width = ClientSize.Width;
+            int arrowWidth = Math.Min(width - 2, (int)Math.Round(10 * scale));
+            int arrowHeight = Math.Min(height - 2, (int)Math.Round(8 * scale));
+            if (arrowWidth < 2 || arrowHeight < 2)
+                return;
+
+            int left = (width - arrowWidth) / 2;
+            int right = left + arrowWidth;
+            int top = (height - arrowHeight) / 2;
+            int bottom = top + arrowHeight;
             Point[] triangle;
             switch (arrow)
             {
                 case ScrollButton.Down:
                     triangle = new Point[] {
-						new Point(left, margin), new Point(right, margin), new Point(width / 2, margin + size)
+						new Point(left, top), new Point(right, top), new Point(width / 2, bottom)
 					};
                     if (drawSeparatorLine)
                         e.Graphics.DrawLine(SystemPens.GrayText, 0, 0, width, 0);
                     break;
                 case ScrollButton.Up:
                     triangle = new Point[] {
-						new Point(left, margin + size), new Point(right, margin + size), new Point(width / 2, margin)
+						new Point(left, bottom), new Point(right, bottom), new Point(width / 2, top)
 					};
                     if (drawSeparatorLine)
                         e.Graphics.DrawLine(SystemPens.GrayText, 0, height - 1, width, height - 1);

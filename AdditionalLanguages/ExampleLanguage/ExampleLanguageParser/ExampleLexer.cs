@@ -133,7 +133,7 @@ private ExampleKeywords keywords;
   internal ExampleParserTools parserTools;
   internal List<string> Defines = new List<string>();
 
-  internal Scanner(string text, ExampleParserTools parserTools, PascalABCCompiler.Parsers.BaseKeywords keywords, List<string> defines = null) 
+  internal Scanner(string text, ExampleParserTools parserTools, PascalABCCompiler.Contracts.Parsers.IKeywords keywords, List<string> defines = null) 
   {
     this.parserTools = parserTools;
     this.keywords = (ExampleKeywords)keywords;

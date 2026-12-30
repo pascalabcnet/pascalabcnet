@@ -13,9 +13,16 @@ namespace ICSharpCode.TextEditor.Util
 {
 	static class TipPainter
 	{
-		const float HorizontalBorder = 2;
-		const float VerticalBorder   = 1;
-		static RectangleF workingArea = RectangleF.Empty;
+		const float HorizontalBorder = 6;
+        const float RightPadding = 4;
+		const float VerticalBorder   = 4;
+		private static SizeF GetMaximumLayoutSize(Control control)
+		{
+			Form owner = control.FindForm() ?? (control as ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow)?.OwnerForm;
+			Rectangle area = Screen.GetWorkingArea((Control)(owner?.Owner ?? owner) ?? control);
+			return new SizeF(area.Width - HorizontalBorder * 2 - RightPadding,
+				area.Height - VerticalBorder * 2);
+		}
 		
 		//static StringFormat centerTipFormat = CreateTipStringFormat();
 		
@@ -29,52 +36,21 @@ namespace ICSharpCode.TextEditor.Util
 			Size tipSize = Size.Empty;
 			SizeF tipSizeF = SizeF.Empty;
 			
-			if (workingArea == RectangleF.Empty) {
-				Form ownerForm = control.FindForm();
-				if (ownerForm.Owner != null) {
-					ownerForm = ownerForm.Owner;
-				}
-				
-				workingArea = Screen.GetWorkingArea(ownerForm);
-			}
-			
-			PointF screenLocation = control.PointToScreen(Point.Empty);
-			SizeF maxLayoutSize = new SizeF(workingArea.Right /*- screenLocation.X*/ - HorizontalBorder * 2,
-			                                workingArea.Bottom /*- screenLocation.Y*/ - VerticalBorder * 2);
-			
-			float global_max_x = workingArea.Right - HorizontalBorder * 2;
+			SizeF maxLayoutSize = GetMaximumLayoutSize(control);
 			
 			if (maxLayoutSize.Width > 0 && maxLayoutSize.Height > 0) {
 				/*graphics.TextRenderingHint =
 				TextRenderingHint.AntiAliasGridFit;*/
-				tipData.GlobalMaxX = global_max_x;
+				tipData.GlobalMaxX = maxLayoutSize.Width;
 				tipData.SetMaximumSize(maxLayoutSize);
 				//if (tipData.LeftOffset > 0) 
 				//	control.Left = control.Left - tipData.LeftOffset;
 				tipSizeF = tipData.GetRequiredSize();
 				tipData.SetAllocatedSize(tipSizeF);
 				
-				tipSizeF += new SizeF(HorizontalBorder * 2,
+				tipSizeF += new SizeF(HorizontalBorder * 2 + RightPadding,
 				                      VerticalBorder   * 2);
 				tipSize = Size.Ceiling(tipSizeF);
-			}
-			if (control is ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow)
-			{
-				Rectangle rect = Rectangle.Ceiling(workingArea);
-				Point pt = (control as ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow).GetCusorCoord();
-				if (pt.X + tipSize.Width > rect.Width)
-				{
-					control.Location = new Point(rect.Width-tipSize.Width,pt.Y);
-				}
-			}
-			else
-			{
-				Rectangle rect = Rectangle.Ceiling(workingArea);
-				Point pt = control.Location;
-				if (pt.X + tipSize.Width > rect.Width)
-				{
-					control.Location = new Point(rect.Width-tipSize.Width,pt.Y);
-				}
 			}
 			if (control.ClientSize != tipSize) {
 				control.ClientSize = tipSize;
@@ -93,70 +69,38 @@ namespace ICSharpCode.TextEditor.Util
 			Size tipSize = Size.Empty;
 			SizeF tipSizeF = SizeF.Empty;
 			
-			PointF screenLocation = control.PointToScreen(Point.Empty);
-			
-			if (workingArea == RectangleF.Empty) {
-				Form ownerForm = control.FindForm();
-				if (ownerForm.Owner != null) {
-					ownerForm = ownerForm.Owner;
-				}
-				
-				workingArea = Screen.GetWorkingArea(ownerForm);
-			}
-				
-			SizeF maxLayoutSize = new SizeF(workingArea.Right /*- screenLocation.X*/ - HorizontalBorder * 2,
-			                                workingArea.Bottom /*- screenLocation.Y*/ - VerticalBorder * 2);
+			SizeF maxLayoutSize = GetMaximumLayoutSize(control);
 			if (maxLayoutSize.Width > 0 && maxLayoutSize.Height > 0) {
 				/*graphics.TextRenderingHint =
 				TextRenderingHint.AntiAliasGridFit;*/
 				
+				tipData.GlobalMaxX = maxLayoutSize.Width;
 				tipData.SetMaximumSize(maxLayoutSize);
 				tipSizeF = tipData.GetRequiredSize();
 				tipData.SetAllocatedSize(tipSizeF);
 				
-				tipSizeF += new SizeF(HorizontalBorder * 2,
+				tipSizeF += new SizeF(HorizontalBorder * 2 + RightPadding,
 				                      VerticalBorder   * 2);
 				tipSize = Size.Ceiling(tipSizeF);
 			}
 			
-			if (control is ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow)
-			{
-				Rectangle rect = Rectangle.Ceiling(workingArea);
-				Point pt = (control as ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow).GetCusorCoord();
-				if (pt.X + tipSize.Width > rect.Width)
-				{
-					control.Location = new Point(rect.Width-tipSize.Width,pt.Y);
-				}
-			}
-			else
-			{
-				Rectangle rect = Rectangle.Ceiling(workingArea);
-				Point pt = control.Location;
-				if (pt.X + tipSize.Width > rect.Width)
-				{
-					if (rect.Width-tipSize.Width > 0)
-					control.Location = new Point(rect.Width-tipSize.Width,pt.Y);
-					else
-					control.Location = new Point(10,pt.Y);
-				}
-			}
 			
 			if (control.ClientSize != tipSize) {
 				control.ClientSize = tipSize;
 			}
 			
 			if (tipSize != Size.Empty) {
-				Rectangle borderRectangle = new Rectangle
-				(Point.Empty, tipSize - new Size(1, 1));
-				
 				RectangleF displayRectangle = new RectangleF
 				(HorizontalBorder, VerticalBorder,
-				 tipSizeF.Width - HorizontalBorder * 2,
+				 tipSizeF.Width - HorizontalBorder * 2 - RightPadding,
 				 tipSizeF.Height - VerticalBorder * 2);
 				
 				// DrawRectangle draws from Left to Left + Width. A bug? :-/
-				graphics.DrawRectangle(SystemPens.WindowFrame,
-				                       borderRectangle);
+                // Native hover tooltips can be larger than the measured layout.
+                // Their border is drawn by DeclarationWindow using the native bounds.
+                if (control is ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow)
+                    graphics.DrawRectangle(Pens.Black, 0, 0,
+                        control.ClientSize.Width - 1, control.ClientSize.Height - 1);
 				tipData.Draw(new PointF(HorizontalBorder, VerticalBorder));
 			}
 			return tipSize;

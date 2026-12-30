@@ -54,7 +54,7 @@ namespace PascalABCCompiler.SemanticTree
         sbtos, sbtoi, sbtol, sbtof, sbtod, sbtob, sbtous, sbtoui, sbtoul, sbtochar,//signed byte to short, int, long, float, double
         stoi, stol, stof, stod, stob, stosb, stous, stoui, stoul, stochar, //short to ...
         ustoi, ustoui, ustol, ustoul, ustof, ustod, ustob, ustosb, ustos, ustochar,  //unsigned short to ...
-        itol, itof, itod, itob, itosb, itos, itous, itoui, itoul, itochar,     //integer to ...
+        itol, itof, itod, itob, itosb, itos, itous, itoui, itoul, itochar, itobool,    //integer to ...
         uitol, uitoul, uitob, uitosb, uitos, uitous, uitoi, uitof, uitod, uitochar,    //uint to ...
         ltof, ltod, ltob, ltosb, ltos, ltous, ltoi, ltoui, ltoul, ltochar,     //long to ...
         ultob, ultosb, ultos, ultous, ultoi, ultoui, ultol, ultochar, ultof, ultod, //ulong to ...
@@ -242,12 +242,12 @@ namespace PascalABCCompiler.SemanticTree
         }
 
         //Описание generic-типа, содержащее данный параметр
-        ICommonTypeNode generic_type_container
+        ITypeNode generic_type_container
         {
             get;
         }
 
-        ICommonFunctionNode common_generic_function_container
+        IFunctionNode generic_function_container
         {
             get;
         }

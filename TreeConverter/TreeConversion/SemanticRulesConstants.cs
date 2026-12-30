@@ -7,6 +7,8 @@ namespace PascalABCCompiler.TreeConverter
     public enum PoinerRealization { VoidStar, IntPtr }
     public static class SemanticRulesConstants
     {
+        public static string TupleTypeName = StringConstants.reference_tuple_type_name;
+
         /// <summary>
         /// Определять методы в константных записях
         /// </summary>

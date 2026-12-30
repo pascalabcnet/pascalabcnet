@@ -1,11 +1,17 @@
-dotnet build -c Release --no-incremental PascalABCNET.sln
+dotnet build -c Release --no-incremental PascalABCNET.sln -p:PABCNET_LEGACY_ONLY=true
 
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
+call _BuildLegacyTestRunner.bat
+@IF %ERRORLEVEL% NEQ 0 GOTO ERROR
+
 cd ReleaseGenerators
-..\bin\pabcnetc RebuildStandartModules.pas /rebuild
-rem /rebuild здесь пока нельзя
-..\bin\pabcnetc RebuildStandartModulesSPython.pas
+..\bin\pabcnetc RebuildStandartModules.pas /rebuild /pcuonly
+
+rem Удаляем pcu для SPython модулей, чтобы не применять /rebuild
+del "..\bin\Lib\SPython\*.pcu" /q
+..\bin\pabcnetc RebuildStandartModulesSPython.pas /pcuonly
+
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 
@@ -21,9 +27,12 @@ cd ..
 ExecHide.exe gacutil.exe /u PABCRtl
 ExecHide.exe gacutil.exe /i ..\bin\Lib\PABCRtl.dll
 
-..\bin\pabcnetc RebuildStandartModules.pas /rebuild
-rem /rebuild здесь пока нельзя
-..\bin\pabcnetc RebuildStandartModulesSPython.pas
+..\bin\pabcnetc RebuildStandartModules.pas /rebuild /pcuonly
+
+rem Удаляем pcu для SPython модулей, чтобы не применять /rebuild
+del "..\bin\Lib\SPython\*.pcu" /q
+..\bin\pabcnetc RebuildStandartModulesSPython.pas /pcuonly
+
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 

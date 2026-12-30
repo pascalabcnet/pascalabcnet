@@ -131,6 +131,7 @@ namespace PascalABCCompiler
             Console.WriteLine("  /SearchDir:<path>");
             Console.WriteLine("  /Locale:<locale>");
             Console.WriteLine("  /Version:");
+            Console.WriteLine(StringResourcesGet("PCU_ONLY_HELP"));
             Console.WriteLine();
             Console.WriteLine("/Help show this message");
             Console.WriteLine("/Output:<[path\\]name> compile into an executable called \"name\" and save it in \"path\" directory");
@@ -138,10 +139,17 @@ namespace PascalABCCompiler
             Console.WriteLine("/SearchDir:<path> add \"path\" to list of standart unit search directories. Last added paths would be searched first");
             Console.WriteLine("/Locale:<locale> set locale of main thread of compiled program executable");
             Console.WriteLine("/Version: outputs PascalABC.NET version");
+            Console.WriteLine("/rebuild recompiles units for which source code is available");
         }
 
         public static int Main(string[] args)
 		{
+            // A standalone switch may appear anywhere without displacing the
+            // existing /name:value directives, source or output directory.
+            bool pcuOnly = args.Any(arg => string.Equals(arg, "/pcuonly", StringComparison.OrdinalIgnoreCase));
+            bool rebuild = args.Any(arg => string.Equals(arg, "/rebuild", StringComparison.OrdinalIgnoreCase));
+            args = args.Where(arg => !string.Equals(arg, "/pcuonly", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(arg, "/rebuild", StringComparison.OrdinalIgnoreCase)).ToArray();
             // SSM 18.03.19 Делаю параметры командной строки. Формат: pabcnetc.exe /Dir1=value1 /Dir2=value2 ... fname dir
             // dir - это пережиток старого - так можно было задавать каталог раньше. Пока - увы - пусть останется
             // Пока сделаю только директивы /Help /H /? и /Debug=0(1)
@@ -150,12 +158,21 @@ namespace PascalABCCompiler
             // 2022 г. К сожалению, директива с / конкурирует с именами каталогов в Linux. Надо писать новый консольный компилятор
 
             DateTime ldt = DateTime.Now;
+#if PABCNET_MODERN
+            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+#endif
             PascalABCCompiler.StringResourcesLanguage.LoadDefaultConfig();
+
+            if (args.Length == 1 && args[0] == "commandmode")
+                return (new CommandConsoleCompiler()).Run();
 
             // загрузка всех парсеров и других составляющих языков  EVA
             Languages.Integration.LanguageIntegrator.LoadAllLanguages();
 
             Compiler = new PascalABCCompiler.Compiler(null, null);
+#if PABCNET_MODERN
+            Compiler.OnCompilerMessage += message => Console.WriteLine(message);
+#endif
             Compiler.InternalDebug.SkipPCUErrors = false;
             CultureInfo ci = CultureInfo.InstalledUICulture;
             if (StringResourcesLanguage.CurrentTwoLetterISO == "ru" && ci.TwoLetterISOLanguageName != "ru")
@@ -227,9 +244,10 @@ namespace PascalABCCompiler
                 //co.OutputDirectory = ""
                 ;
             else co.OutputDirectory = args[n - 1];
-            co.Rebuild = false;
+            co.Rebuild = rebuild;
             co.Debug = false;
             co.UseDllForSystemUnits = false;
+            co.GenerateCode = !pcuOnly;
 
             for (var i = 0; i < n1; i++)
             {

@@ -105,6 +105,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		ImageList         imageList;
 		//Dictionary<ICompletionData,int> cache = new Dictionary<ICompletionData,int>();
 		Hashtable cache = new Hashtable();
+        readonly VisualPascalABC.CodeCompletionImagesProvider externalImages;
 		
 		public bool FirstInsert = false;
 		
@@ -152,6 +153,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		
 		private ICompletionData[] SortByGroup(ICompletionData[] compData)
 		{
+            var images = externalImages ?? VisualPascalABC.CodeCompletionProvider.ImagesProvider;
 			UserDefaultCompletionData ddd = null;
 			List<ICompletionData> consts = new List<ICompletionData>();
 			List<ICompletionData> meths = new List<ICompletionData>();
@@ -164,32 +166,32 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			List<ICompletionData> res = new List<ICompletionData>();
 			foreach (ICompletionData data in compData)
 			{
-				if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberLocal) vars.Add(data);
-				else if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberConstant) consts.Add(data);
-                else if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberMethod ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberInternalMethod ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberPrivateMethod ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberProtectedMethod)
+				if (data.ImageIndex == images.IconNumberLocal) vars.Add(data);
+				else if (data.ImageIndex == images.IconNumberConstant) consts.Add(data);
+                else if (data.ImageIndex == images.IconNumberMethod ||
+                         data.ImageIndex == images.IconNumberInternalMethod ||
+                         data.ImageIndex == images.IconNumberPrivateMethod ||
+                         data.ImageIndex == images.IconNumberProtectedMethod)
                 {
                     if (!data.Description.Contains("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + ")"))
                         meths.Add(data);
                     else
                         extension_meths.Add(data);
                 }
-                else if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberProperty ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberInternalProperty ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberPrivateProperty ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberProtectedProperty)
+                else if (data.ImageIndex == images.IconNumberProperty ||
+                         data.ImageIndex == images.IconNumberInternalProperty ||
+                         data.ImageIndex == images.IconNumberPrivateProperty ||
+                         data.ImageIndex == images.IconNumberProtectedProperty)
                     props.Add(data);
-                else if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberField ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberInternalField ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberPrivateField ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberProtectedField)
+                else if (data.ImageIndex == images.IconNumberField ||
+                         data.ImageIndex == images.IconNumberInternalField ||
+                         data.ImageIndex == images.IconNumberPrivateField ||
+                         data.ImageIndex == images.IconNumberProtectedField)
                     fields.Add(data);
-                else if (data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberEvent ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberInternalEvent ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberPrivateEvent ||
-                         data.ImageIndex == VisualPascalABC.CodeCompletionProvider.ImagesProvider.IconNumberProtectedEvent)
+                else if (data.ImageIndex == images.IconNumberEvent ||
+                         data.ImageIndex == images.IconNumberInternalEvent ||
+                         data.ImageIndex == images.IconNumberPrivateEvent ||
+                         data.ImageIndex == images.IconNumberProtectedEvent)
                     events.Add(data);
 
                 else
@@ -217,11 +219,21 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		}
 		
 		public PABCNETCodeCompletionListView(ICompletionData[] completionData, bool is_by_dot)
+            : this(completionData, is_by_dot, null) { }
+
+        public PABCNETCodeCompletionListView(ICompletionData[] completionData, bool is_by_dot, VisualPascalABC.CodeCompletionImagesProvider externalImages)
+			: this(completionData, is_by_dot, externalImages, false) { }
+
+        public PABCNETCodeCompletionListView(ICompletionData[] completionData, bool is_by_dot, VisualPascalABC.CodeCompletionImagesProvider externalImages, bool preserveOrder)
 		{
-			if (VisualPascalABC.VisualPABCSingleton.MainForm.UserOptions.ShowCompletionInfoByGroup && is_by_dot)
-				completionData = SortByGroup(completionData);
-			else
-				Array.Sort(completionData);
+            this.externalImages = externalImages;
+			if (!preserveOrder)
+			{
+				if (VisualPascalABC.VisualPABCSingleton.MainForm.UserOptions.ShowCompletionInfoByGroup && is_by_dot)
+					completionData = SortByGroup(completionData);
+				else
+					Array.Sort(completionData);
+			}
 			this.completionData = completionData;
 			for (int i=0; i<completionData.Length; i++)
 				cache.Add(completionData[i],i);
@@ -411,6 +423,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			float yPos       = 1;
 			float itemHeight = ItemHeight;
             int dfont = Math.Max((int)((itemHeight-Font.Height)/2), 0);
+            var images = externalImages ?? VisualPascalABC.CodeCompletionProvider.ImagesProvider;
 			// Maintain aspect ratio
 			int imageWidth = (int)(itemHeight * imageList.ImageSize.Width / imageList.ImageSize.Height);
 			int curItem = firstItem;
@@ -439,7 +452,11 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 					int   xPos   = 0;
                     if (imageExists && completionData[curItem].ImageIndex != -1)
                     {
-						g.DrawImage(imageList.Images[completionData[curItem].ImageIndex], new RectangleF(2, yPos, imageWidth, itemHeight));
+                        int iconIndex = completionData[curItem].ImageIndex;
+                        if (images != null && ReferenceEquals(imageList, images.ImageList))
+                            images.DrawIcon(g, iconIndex, 2, (int)yPos, new Size(imageWidth, (int)itemHeight));
+                        else
+                            g.DrawImage(imageList.Images[iconIndex], new RectangleF(2, yPos, imageWidth, itemHeight));
 						xPos = imageWidth+4;
 					}
 					// draw text

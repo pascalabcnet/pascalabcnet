@@ -65,6 +65,24 @@ namespace Languages.Pascal.Frontend.Core
             return un;
         }
 
+        private interface_node NewInlineReexportClause(unit_or_namespace unit, declarations exports, LexLocation loc)
+        {
+            var uses = new uses_list(unit, loc);
+            var definitions = new declarations();
+            if (parserTools.buildTreeForFormatter)
+                uses.HasInlineReexports = true;
+            else
+            {
+                // Lower to the existing export representation. No new syntax nodes or PCU records.
+                var unitName = PascalABCCompiler.SyntaxTree.Utils.IdentListToString(unit.name.idents, ".");
+                foreach (unit_reexport entry in exports.defs)
+                    definitions.Add(new unit_reexport(
+                        new ident(unitName, unit.name.source_context), entry.source_name,
+                        entry.export_name, entry.source_context), entry.source_context);
+            }
+            return new interface_node(definitions, uses, null, loc);
+        }
+
         public unit_name NewNamespaceHeading(ident unitkeyword, ident_list nname, LexLocation loc)
         {
             StringBuilder sb = new StringBuilder();
@@ -305,16 +323,22 @@ namespace Languages.Pascal.Frontend.Core
             return nws;
         }
 
+        internal file_position CompletionPrefixEnd { get; set; }
+
         public for_node NewForStmt(bool opt_var, ident identifier, type_definition for_stmt_decl_or_assign, expression expr1, for_cycle_type fc_type, expression expr2, token_info opt_tk_do, statement stmt, expression increment_value, LexLocation loc)
         {
             var nfs = new for_node(identifier, expr1, expr2, stmt, fc_type, increment_value, for_stmt_decl_or_assign, opt_var != false, loc); 
             if (opt_tk_do == null)
             {
                 file_position fp = expr2.source_context.end_position;
-                syntax_tree_node err_stn = stmt;
-                if (err_stn == null)
-                    err_stn = expr2;
-                parserTools.errors.Add(new PABCNETUnexpectedToken(parserTools.currentFileName, StringResources.Get("TKDO"), new SourceContext(fp.line_num, fp.column_num + 1, fp.line_num, fp.column_num + 1, 0, 0), err_stn));
+                // Accept the unfinished header only when the original text ends at its bound.
+                bool unfinishedAtCaret = stmt is empty_statement && CompletionPrefixEnd != null &&
+                    fp.line_num == CompletionPrefixEnd.line_num && fp.column_num == CompletionPrefixEnd.column_num;
+                if (!unfinishedAtCaret)
+                {
+                    syntax_tree_node err_stn = (syntax_tree_node)stmt ?? expr2;
+                    parserTools.errors.Add(new PABCNETUnexpectedToken(parserTools.currentFileName, StringResources.Get("TKDO"), new SourceContext(fp.line_num, fp.column_num + 1, fp.line_num, fp.column_num + 1, 0, 0), err_stn));
+                }
             }
             if (!opt_var && for_stmt_decl_or_assign == null)
                 parserTools.AddWarningFromResource("USING_UNLOCAL_FOR_VARIABLE", identifier.source_context);
@@ -401,10 +425,20 @@ namespace Languages.Pascal.Frontend.Core
         /// </summary>
         public expression ParseExpression(string Text)
         {
+            return ParseExpression(Text, null);
+        }
+
+        private expression ParseExpression(string Text, string fileName)
+        {
             PascalParserTools parserTools = new PascalParserTools(new List<Error>(), new List<CompilerWarning>(), 
-                this.parserTools.ValidDirectives, false, true, this.parserTools.currentFileName); // контекст сканера и парсера
+                this.parserTools.ValidDirectives, false, true, fileName ?? this.parserTools.currentFileName); // контекст сканера и парсера
             
-            Scanner scanner = new Scanner("<<expression>>" + Text, parserTools, ((Scanner)this.scanner).keywords);
+            var sourceScanner = this.scanner;
+#if PABCNET_MODERN
+            if (sourceScanner is PackageDirectivePositionScanner packageScanner)
+                sourceScanner = packageScanner.InnerScanner;
+#endif
+            Scanner scanner = new Scanner("<<expression>>" + Text, parserTools, ((Scanner)sourceScanner).keywords);
             
             GPPGParser parser = new GPPGParser(scanner, parserTools);
             parser.lambdaHelper = lambdaHelper;
@@ -422,22 +456,65 @@ namespace Languages.Pascal.Frontend.Core
         {
             try
             {
+                int indent = 0;
+                if (str.IsMultiline)
+                {
+                    int errorCount = parserTools.errors.Count;
+                    str.Value = parserTools.NormalizeMultilineString(str.Value, str.source_context, out indent);
+                    if (parserTools.errors.Count != errorCount)
+                        return str;
+                }
                 method_call mc = new method_call();
                 mc.dereferencing_value = new dot_node(new ident("string", str.source_context), new ident("Format", str.source_context), str.source_context);
                 mc.parameters = new expression_list();
                 if (!str.Value.Contains("{"))
                     return str;
-                string val = str.Value.Replace("{{","![&").Replace("}}}","}&]!").Replace("}}", "&]!");
+                // Each escape replacement adds one character. Keep its offset
+                // so positions in the transformed string can be mapped back.
+                var escapeOffsets = new List<int>();
+                string val = Regex.Replace(str.Value, @"\{\{|\}\}\}|\}\}", m =>
+                {
+                    if (str.IsMultiline)
+                        escapeOffsets.Add(m.Index + escapeOffsets.Count);
+                    return m.Value == "{{" ? "![&" : m.Value == "}}}" ? "}&]!" : "&]!";
+                });
                 
                 string[] arr = Regex.Split(val, @"\{[^\}]+\}");
                 Match match = Regex.Match(val, @"\{[^\}]+\}");
                 List<string> vars = new List<string>();
                 //Dictionary<string, int> var_offsets = new Dictionary<string, int>();
                 List<int> var_offsets = new List<int>();
+                var braceLocations = new List<SourceContext>();
+                int escaped = 0;
+                int sourceOffset = 0;
+                int lineStart = 0;
+                int line = str.source_context.begin_position.line_num + 1;
                 Dictionary<int, string> var_formats = new Dictionary<int, string>();
                 int ind = 0;
                 while (match.Success)
                 {
+                    if (str.IsMultiline)
+                    {
+                        while (escaped < escapeOffsets.Count && escapeOffsets[escaped] < match.Index)
+                            escaped++;
+                        int offset = match.Index - escaped;
+                        while (sourceOffset < offset)
+                        {
+                            if (str.Value[sourceOffset++] == '\n')
+                            {
+                                line++;
+                                lineStart = sourceOffset;
+                            }
+                        }
+                        int column = indent + offset - lineStart + 1;
+                        var brace = new SourceContext(line, column, line, column, str.source_context.FileName);
+                        if (match.Value.IndexOf('\n') >= 0 || match.Value.IndexOf('\r') >= 0)
+                        {
+                            parserTools.AddErrorFromResource("INTERPOLATION_EXPRESSION_MUST_BE_ON_ONE_LINE", brace);
+                            return str;
+                        }
+                        braceLocations.Add(brace);
+                    }
                     string s = match.Value.Replace("{", "").Replace("}", "");
                     int colon_pos = s.LastIndexOf(':');
                     int comma_pos = s.LastIndexOf(',');
@@ -510,17 +587,32 @@ namespace Languages.Pascal.Frontend.Core
                     string s = vars[i];
 
                     // Применяем здесь еще одну версию парсера вследствие ручной реализации разбора интерполированной строки
-                    var expr = ParseExpression(new string('\n', str.source_context.begin_position.line_num - 1) + new string(' ', str.source_context.begin_position.column_num + var_offsets[i] + 2) + s); //, str.source_context.begin_position.line_num, str.source_context.begin_position.column_num + var_offsets[i] + 2);
+                    var brace = str.IsMultiline ? braceLocations[i] : null;
+                    int expressionLine = brace?.begin_position.line_num ?? str.source_context.begin_position.line_num;
+                    int columnPadding = brace?.begin_position.column_num ??
+                        str.source_context.begin_position.column_num + var_offsets[i] + 2;
+                    int errorCount = parserTools.errors.Count;
+                    var expr = ParseExpression(new string('\n', expressionLine - 1) +
+                        new string(' ', columnPadding) + s, brace?.FileName);
                     
                     if (expr == null)
                     {
+                        if (str.IsMultiline)
+                        {
+                            if (parserTools.errors.Count == errorCount)
+                                parserTools.AddErrorFromResource("BAD_FORMAT_STRING", brace);
+                            return str;
+                        }
                         var err = parserTools.errors[0] as LocatedError;
                         err.SourceContext.begin_position.line_num = str.source_context.begin_position.line_num;
                         err.SourceContext.begin_position.column_num = str.source_context.begin_position.column_num + var_offsets[i] + vars[i].Length + 3;
                         return str;
                     }
-                    expr.source_context.begin_position.line_num = str.source_context.begin_position.line_num;
-                    expr.source_context.end_position.line_num = str.source_context.end_position.line_num;
+                    if (!str.IsMultiline)
+                    {
+                        expr.source_context.begin_position.line_num = str.source_context.begin_position.line_num;
+                        expr.source_context.end_position.line_num = str.source_context.end_position.line_num;
+                    }
 
                     method_call applyO2S = new method_call();
                     applyO2S.dereferencing_value = new ident("__ApplyO2S", expr.source_context);
@@ -586,7 +678,9 @@ namespace Languages.Pascal.Frontend.Core
                     if (fe.format1 == null)
                         fe.format1 = new int32_const(int.MaxValue, el.source_context);
                 }
-        		return new slice_expr(av, fe.expr, fe.format1, fe.format2, el.source_context);
+                // The formatter copies punctuation between child nodes using the span of the whole slice.
+                return new slice_expr(av, fe.expr, fe.format1, fe.format2,
+                    parserTools.buildTreeForFormatter ? (SourceContext)loc : el.source_context);
             }
             // многомерные срезы
             else if (el.expressions.Any(e => e is format_expr))

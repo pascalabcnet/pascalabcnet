@@ -4,7 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-
+using PascalABCCompiler.CoreUtils;
+using PascalABCCompiler;
 using PascalABCCompiler.SyntaxTree;
 
 namespace SyntaxVisitors.SugarVisitors
@@ -16,17 +17,19 @@ namespace SyntaxVisitors.SugarVisitors
     {
         public bool optimize_tuple_assign;
 
-        public TupleVisitor(bool optimize_tup_opt)
+        private readonly GeneratedNamesManager generatedNamesManager;
+
+        public TupleVisitor(bool optimize_tup_opt, GeneratedNamesManager generatedNamesManager)
         {
             optimize_tuple_assign = optimize_tup_opt;
+            this.generatedNamesManager = generatedNamesManager;
         }
 
-        public static TupleVisitor Create(bool optimize_tup_opt) => new TupleVisitor(optimize_tup_opt);
-        private int num = 0;
-        public string UniqueName()
+        public static TupleVisitor Create(bool optimize_tup_opt, GeneratedNamesManager generatedNamesManager) => new TupleVisitor(optimize_tup_opt, generatedNamesManager);
+
+        private string UniqueName()
         {
-            num++;
-            return "#tup_vis"+num.ToString();
+            return generatedNamesManager.GenerateName("#tup_vis");
         }
 
         public override void visit(read_accessor_name wn)
@@ -100,6 +103,9 @@ namespace SyntaxVisitors.SugarVisitors
             {
                 if (tn.el.expressions.All(ex => ex is const_node) && !tn.el.expressions.Any(ex => ex is nil_const))
                 {
+                    if (optimize_tuple_assign && AssignTuplesDesugarVisitor.FindDependentIndices(asstup.vars).Count != 0)
+                        return;
+
                     var n = asstup.vars.variables.Count();
                     if (n > tn.el.Count)
                         throw new SyntaxVisitorError("TOO_MANY_ELEMENTS_ON_LEFT_SIDE_OF_TUPLE_ASSIGNMENT", asstup.vars.variables[0]);
@@ -201,7 +207,7 @@ namespace SyntaxVisitors.SugarVisitors
 
         public override void visit(tuple_node tup)
         {
-            var dn = new dot_node(new dot_node(new ident("?System", tup.source_context), new ident("Tuple", tup.source_context), tup.source_context), new ident("Create", tup.source_context));
+            var dn = new dot_node(new dot_node(new ident("?System", tup.source_context), new ident(StringConstants.tuple_type_name, tup.source_context), tup.source_context), new ident("Create", tup.source_context));
 			var mc = new method_call(dn, tup.el, tup.source_context);
 
             //var sug = new sugared_expression(tup, mc, tup.source_context); - нет никакой семантической проверки - всё - на уровне синтаксиса!

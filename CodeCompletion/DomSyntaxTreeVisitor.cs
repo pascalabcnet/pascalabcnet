@@ -2,7 +2,8 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using Languages.Facade;
 using PascalABCCompiler;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.SyntaxTree;
 using PascalABCCompiler.SyntaxTreeConverters;
 using PascalABCCompiler.TreeRealization;
@@ -36,12 +37,21 @@ namespace CodeCompletion
 		public bool add_doc_from_text=true;
 		private bool search_all = false;//flag, iskat vse peregruzki ili tolko odnu. sdelal dlja effektivnosti. true zadaetsja tolko v visit(method_call)
         internal bool parse_only_interface = false;
+        internal bool IncludeImplementationHeaders;
         private template_type_reference converted_template_type = null;
         private List<var_def_statement> pending_is_pattern_vars = new List<var_def_statement>();
-        private static Compiler compiler;
         public static bool use_semantic_for_intellisense;
         private Dictionary<method_call, SymScope> method_call_cache = new Dictionary<method_call, SymScope>();
+        private readonly Dictionary<ident, ident> semanticHoverParameters = new Dictionary<ident, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverValues = new Dictionary<ident, ident>();
+        private readonly Dictionary<ElementScope, ident> semanticHoverBindingScopes = new Dictionary<ElementScope, ident>();
+        private readonly Dictionary<ident, ident> semanticHoverReferences = new Dictionary<ident, ident>();
+        private readonly Dictionary<int, List<(int Column, string Name)>> nonTypeReferences =
+            new Dictionary<int, List<(int Column, string Name)>>();
         public HashSet<Assembly> cur_used_assemblies;
+
+        public bool ConversionSucceeded { get; private set; }
+        public Exception LastConversionError { get; private set; }
 
         public DomSyntaxTreeVisitor(DomConverter converter)
 		{
@@ -54,30 +64,113 @@ namespace CodeCompletion
         	node.type_name.visit(this);
         }
 
-		public void Convert(compilation_unit cu)
+        private static string FormatWhereConstraints(where_definition_list where, string parameter)
         {
+            if (where == null) return null;
+
+            string FormatType(type_definition type)
+            {
+                if (type is declaration_specificator specificator)
+                {
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefClass) return "class";
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefValueType) return "record";
+                    if (specificator.specificator == DeclarationSpecificator.WhereDefConstructor) return "constructor";
+                }
+
+                var generic = type as template_type_reference;
+                var named = generic?.name ?? type as named_type_reference;
+                if (named == null) return null;
+                string typeName = string.Join(".", named.names.Select(id => id.name));
+                int arity = generic?.params_list?.params_list.Count ?? 0;
+                // Keep explicit namespaces except for known core System types.
+                if (typeName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) &&
+                    typeof(object).Assembly.GetType(typeName + (arity > 0 ? "`" + arity : ""), false, true) != null)
+                    typeName = named.names[named.names.Count - 1].name;
+                if (arity == 0) return typeName;
+                var arguments = generic.params_list.params_list.Select(FormatType).ToArray();
+                return arguments.Any(argument => argument == null) ? null :
+                    typeName + "<" + string.Join(", ", arguments) + ">";
+            }
+
+            var constraints = where.defs
+                .Where(definition => definition.names.idents.Any(id =>
+                    string.Equals(id.name, parameter, StringComparison.OrdinalIgnoreCase)))
+                .SelectMany(definition => definition.types.defs)
+                .Select(FormatType).Where(type => type != null);
+            return string.Join(", ", constraints);
+        }
+
+        private static string FormatDefaultOperator(default_operator node)
+        {
+            return "default(" + node.type_name + ")";
+        }
+
+        public void Convert(compilation_unit cu)
+        {
+            Convert(cu, false);
+        }
+
+        internal void Convert(compilation_unit cu, bool deferSemanticCorrection)
+        {
+#if PABCNET_MODERN
+            using var desktop = converter.WpfReferences == null ? null : new PascalABCCompiler.NetHelper.WpfTypeIndex.Scope();
+#endif
             method_call_cache.Clear();
+            semanticHoverParameters.Clear();
+            semanticHoverValues.Clear();
+            semanticHoverBindingScopes.Clear();
+            semanticHoverReferences.Clear();
+            nonTypeReferences.Clear();
+            ConversionSucceeded = false;
+            LastConversionError = null;
 
             try
             {
 				cu.visit(this);
+                ConversionSucceeded = true;
             }
             catch(Exception e)
             {
+                LastConversionError = e;
 #if DEBUG
                 File.AppendAllText("log.txt", e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine);
 #endif
                 //throw e;
             	//System.Diagnostics.Debug.WriteLine(e.StackTrace);
             }
-            cur_used_assemblies = new HashSet<Assembly>(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies);
-            if (use_semantic_for_intellisense && !parse_only_interface)
+            cur_used_assemblies =
+#if PABCNET_MODERN
+                desktop != null ? new PascalABCCompiler.NetHelper.WpfTypeIndex.DocumentAssemblies(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies) :
+#endif
+                new HashSet<Assembly>(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies);
+            if (!deferSemanticCorrection && CanApplySemanticCorrection)
+                ApplySemanticCorrection(cu);
+        }
+
+        internal bool CanApplySemanticCorrection
+        {
+            get { return !CodeCompletionController.LegacyAnalysisSuspended && use_semantic_for_intellisense && !parse_only_interface; }
+        }
+
+        internal void ApplySemanticCorrection(compilation_unit cu)
+        {
+#if PABCNET_MODERN
+            using var desktop = converter.WpfReferences == null ? null : new PascalABCCompiler.NetHelper.WpfTypeIndex.Scope();
+#endif
             try
             {
                 CorrectTreeWithSemantic(cu);
             }
             catch (Exception e)
             {
+                var snapshot = converter.HoverSnapshot;
+                if (snapshot != null && snapshot.DiagnosticStatus != "index-build-exception")
+                {
+                    if (snapshot.Index != null)
+                        snapshot.ReportException("published-with-exception", e);
+                    else
+                        snapshot.ReportException("semantic-analysis-exception", e);
+                }
 #if DEBUG
                 File.AppendAllText("log.txt", e.Message + Environment.NewLine + e.StackTrace + Environment.NewLine);
 #endif
@@ -86,6 +179,21 @@ namespace CodeCompletion
 
         private type_definition BuildSyntaxNodeForTypeReference(type_node tn)
         {
+            if (tn is common_type_node anonymousType &&
+                anonymousType.PrintableName.StartsWith("AnonymousType#", StringComparison.Ordinal))
+            {
+                var scope = new TypeScope(SymbolKind.Class, cur_scope, null);
+                scope.loc = get_location(anonymousType.location);
+                scope.si = new SymInfo("class", SymbolKind.Class, "");
+                foreach (var property in anonymousType.properties)
+                {
+                    BuildSyntaxNodeForTypeReference(property.property_type).visit(this);
+                    var member = new ElementScope(new SymInfo(property.name, SymbolKind.Property, ""),
+                        returned_scope, scope);
+                    scope.AddName(property.name, member);
+                }
+                return new semantic_type_node(scope);
+            }
             if (tn.instance_params != null && tn.instance_params.Count > 0)
             {
                 var ttr = new template_type_reference();
@@ -103,30 +211,7 @@ namespace CodeCompletion
                         var id = new ident_with_templateparams();
                         ntr.Add(new ident(s));
                         foreach (var gen_td in tn.instance_params)
-                        {
-                            if (gen_td.PrintableName.StartsWith("AnonymousType#"))
-                            {
-                                SymScope tmp = cur_scope;
-                                TypeScope ts = null;
-                                cur_scope = ts = new TypeScope(SymbolKind.Class, cur_scope, null);
-                                tmp.AddName(gen_td.PrintableName, cur_scope);
-                                ts.loc = get_location(gen_td.location);
-                                ts.si = new SymInfo("class", SymbolKind.Class, "");
-                                foreach (var prop in (gen_td as common_type_node).properties)
-                                {
-                                    ElementScope es = new ElementScope();
-                                    es.si = new SymInfo(prop.name, SymbolKind.Property, "");
-                                    BuildSyntaxNodeForTypeReference(prop.property_type).visit(this);
-                                    es.sc = returned_scope;
-                                    ts.AddName(prop.name, es);
-                                }
-                                returned_scope = cur_scope;
-                                cur_scope = tmp;
-                                ttr.params_list.Add(new named_type_reference(gen_td.PrintableName));
-                            }
-                            else
-                                ttr.params_list.Add(BuildSyntaxNodeForTypeReference(gen_td));
-                        }
+                            ttr.params_list.Add(BuildSyntaxNodeForTypeReference(gen_td));
                             
                     }
                 }
@@ -167,8 +252,9 @@ namespace CodeCompletion
                 }
                 else if (tn.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.array_kind)
                 {
-                    array_type arr_type = new array_type(null, BuildSyntaxNodeForTypeReference(tn.element_type));
-                    return arr_type;
+                    int rank = tn is common_type_node array ? array.rank : 1;
+                    var indexers = rank > 1 ? new indexers_types(new List<type_definition>(new type_definition[rank])) : null;
+                    return new array_type(indexers, BuildSyntaxNodeForTypeReference(tn.element_type));
                 }
                 var arr = tn.full_name.Split('.');
                 foreach (string s in arr)
@@ -241,23 +327,26 @@ namespace CodeCompletion
                     return ts;
                 if (ts is FileScope && tn.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.binary_file)
                     return ts;
-                var ntr = BuildSyntaxNodeForTypeReference(tn);
+                var previousScope = cur_scope;
                 cur_scope = topScope;
-                
-                ntr.visit(this);
-                if (returned_scope != null && returned_scope is TypeScope)
+                try
                 {
-                    var correctedType = returned_scope as TypeScope;
-                    if (!correctedType.IsTypeStrictEqual(ts))
+                    // Resolve property and generic type references in the variable's scope.
+                    BuildSyntaxNodeForTypeReference(tn).visit(this);
+                    if (returned_scope is TypeScope correctedType && !correctedType.IsTypeStrictEqual(ts))
                         return correctedType;
+                    if (returned_scope is ProcScope proc)
+                    {
+                        var procType = new ProcType(proc);
+                        if (!procType.IsEqual(ts))
+                            return procType;
+                    }
+                    return ts;
                 }
-                else if (returned_scope != null && returned_scope is ProcScope)
+                finally
                 {
-                    var procType = new ProcType(returned_scope as ProcScope);
-                    if (!procType.IsEqual(ts))
-                        return procType;
+                    cur_scope = previousScope;
                 }
-                return ts;
             }
         }
 
@@ -303,6 +392,657 @@ namespace CodeCompletion
         }
 
 
+        private TemplateParameterScope ResolveSemanticTypeParameter(type_node type, SymScope scope)
+        {
+            // A type parameter belongs to a particular source declaration. A CLR
+            // parameter or an unrelated T in a different scope is not a binding.
+            if (!(type is common_type_node sourceParameter)) return null;
+            var parameter = scope as TemplateParameterScope;
+            if (parameter == null || !string.Equals(parameter.Name, type.name, StringComparison.OrdinalIgnoreCase))
+                parameter = scope.FindName(type.name) as TemplateParameterScope;
+            if (parameter == null) return null;
+            var semanticLocation = sourceParameter.location;
+            var declarationLocation = parameter.loc;
+            if (semanticLocation?.file_name != null && declarationLocation?.file_name != null)
+            {
+                if (!string.Equals(Path.GetFullPath(semanticLocation.file_name), Path.GetFullPath(declarationLocation.file_name),
+                    Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return null;
+                if (semanticLocation.begin_line_num == declarationLocation.begin_line_num &&
+                    semanticLocation.begin_column_num == declarationLocation.begin_column_num) return parameter;
+            }
+
+            string ownerName;
+            string[] names;
+            if (type.generic_function_container != null && parameter.topScope is ProcScope procedure)
+            {
+                ownerName = type.generic_function_container.name;
+                names = procedure.TemplateParameters;
+            }
+            else if (type.generic_type_container is type_node ownerType && parameter.topScope is TypeScope declaringType)
+            {
+                ownerName = ownerType.name;
+                names = declaringType.TemplateArguments;
+            }
+            else return null;
+
+            int index = type.generic_param_index;
+            return names != null && index >= 0 && index < names.Length &&
+                string.Equals(names[index], type.name, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(SemanticHoverIndex.TypeName(parameter.topScope.Name), SemanticHoverIndex.TypeName(ownerName),
+                    StringComparison.OrdinalIgnoreCase) ? parameter : null;
+        }
+
+        private TypeScope ResolveSemanticGenericDefinition(type_node type, SymScope scope)
+        {
+            if (type == null) return null;
+            if (type is compiled_type_node compiled && compiled.compiled_type.IsGenericType)
+                return TypeTable.get_compiled_type(compiled.compiled_type.GetGenericTypeDefinition());
+
+            // A generic class being edited is already a lexical type scope.
+            if (type is common_type_node generic && generic.generic_params?.Count > 0)
+                for (var enclosing = scope; enclosing != null; enclosing = enclosing.topScope)
+                    if (enclosing is TypeScope owner && owner.TemplateArguments?.Length == generic.generic_params.Count &&
+                        string.Equals(SemanticHoverIndex.TypeName(owner.Name), SemanticHoverIndex.TypeName(type.name),
+                            StringComparison.OrdinalIgnoreCase) &&
+                        owner.loc?.file_name != null && generic.location?.file_name != null &&
+                        string.Equals(Path.GetFullPath(owner.loc.file_name), Path.GetFullPath(generic.location.file_name),
+                            Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                        return owner;
+
+            var unknown = new UnknownScope(new SymInfo("", SymbolKind.Type, ""));
+            var result = GetCorrectedType(unknown, type, scope);
+            return result is UnknownScope || result is TemplateParameterScope ? null : result;
+        }
+
+        private TypeScope ResolveSemanticHoverType(type_node type, SymScope scope)
+        {
+            if (type == null) return null;
+            if (type.is_generic_parameter) return ResolveSemanticTypeParameter(type, scope);
+            if (type.is_generic_type_definition && type is common_type_node)
+                return ResolveSemanticGenericDefinition(type, scope);
+
+            bool ContainsOpenParameter(type_node node)
+            {
+                if (node == null) return false;
+                if (node.is_generic_parameter || node is compiled_type_node compiled && compiled.compiled_type.ContainsGenericParameters)
+                    return true;
+                if (node.instance_params?.Any(ContainsOpenParameter) == true) return true;
+                return node.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.array_kind &&
+                    ContainsOpenParameter(node.element_type);
+            }
+
+            if (ContainsOpenParameter(type))
+            {
+                if (type.instance_params?.Count > 0)
+                {
+                    var arguments = type.instance_params.Select(argument => ResolveSemanticHoverType(argument, scope)).ToList();
+                    if (arguments.Any(argument => argument == null)) return null;
+                    var definition = ResolveSemanticGenericDefinition(type.original_generic, scope);
+                    if (definition == null) return null;
+                    // Self in the source body denotes the definition with its own
+                    // formal parameters, so there is no need to build another DOM type.
+                    var formalNames = definition.TemplateArguments;
+                    if (formalNames?.Length == arguments.Count &&
+                        arguments.Select((argument, index) => argument is TemplateParameterScope parameter &&
+                            ReferenceEquals(parameter.topScope, definition) &&
+                            string.Equals(parameter.Name, formalNames[index], StringComparison.OrdinalIgnoreCase)).All(matches => matches))
+                        return definition;
+                    return definition.GetInstance(arguments, true);
+                }
+                if (type.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.array_kind)
+                {
+                    var element = ResolveSemanticHoverType(type.element_type, scope);
+                    if (element == null) return null;
+                    int rank = type is common_type_node array ? array.rank : (type as compiled_type_node)?.rank ?? 1;
+                    return new ArrayScope(element, rank > 1 ? new TypeScope[rank] : null);
+                }
+                return null;
+            }
+
+            var unknown = new UnknownScope(new SymInfo("", SymbolKind.Type, ""));
+            var result = GetCorrectedType(unknown, type, scope);
+            return result is UnknownScope || result is TemplateParameterScope ? null : result;
+        }
+
+        internal string FormatSemanticVariable(string name, type_node type, SymbolKind kind, int line, int column,
+            object constantValue = null, ElementScope namespaceDeclaration = null)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                if (scope.IsDocumentationHidden) return null;
+                var resolved = ResolveSemanticHoverType(type, scope);
+                if (resolved == null) return null;
+                var declaration = namespaceDeclaration ?? scope as ElementScope;
+                if (declaration?.IsDocumentationHidden == true) return null;
+                // Keep an explicitly declared alias when it denotes the resolved type.
+                if (declaration?.sc is TypeSynonim alias && alias.GetLeafActType()?.IsTypeStrictEqual(resolved) == true)
+                    resolved = alias;
+                var owner = kind == SymbolKind.Field || kind == SymbolKind.Constant || namespaceDeclaration != null ? declaration?.topScope : null;
+                if (kind == SymbolKind.Field && owner == null) return null;
+                if (owner is TypeScope declaringType && declaringType.TemplateArguments?.Length > 0)
+                    owner = SemanticDisplayOwner(declaringType);
+                var display = new ElementScope(new SymInfo(name, kind, ""), resolved, constantValue, owner);
+                if (declaration != null)
+                {
+                    display.is_static = declaration.is_static;
+                    display.is_readonly = declaration.is_readonly;
+                    display.param_kind = declaration.param_kind;
+                    if (kind == SymbolKind.Parameter)
+                        display.cnst_val = declaration.cnst_val;
+                }
+                display.MakeDescription();
+                if (namespaceDeclaration != null && !string.IsNullOrEmpty(namespaceDeclaration.documentation))
+                    return display.Description + "\n" + namespaceDeclaration.documentation;
+                return display.Description;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticNamespaceVariable(PascalABCCompiler.SemanticTree.ICommonNamespaceVariableNode variable,
+            int line, int column, bool declarationHere)
+        {
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                ElementScope declaration = declarationHere ? scope as ElementScope : null;
+                if (declaration == null)
+                {
+                    string unitName = variable.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unitScope = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    declaration = unitScope?.FindNameOnlyInType(variable.name) as ElementScope;
+                    if (declaration == null && scope.FindName(variable.name) is ElementScope unqualified &&
+                        string.Equals(unqualified.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase))
+                        declaration = unqualified;
+                }
+                if (declaration == null || declaration.IsDocumentationHidden ||
+                    !string.Equals(declaration.Name, variable.name, StringComparison.OrdinalIgnoreCase)) return null;
+                return FormatSemanticVariable(variable.name, variable.type as type_node, SymbolKind.Variable,
+                    line, column, namespaceDeclaration: declaration);
+            }
+            catch (Exception) { return null; }
+        }
+
+        private static string SemanticTypeDescription(TypeScope type)
+        {
+            if (type == null || type.IsDocumentationHidden) return null;
+            string description = type is TemplateParameterScope ? type.WithRefreshedDescription().Description : type.GetDescription();
+            if (string.IsNullOrEmpty(description)) return null;
+            return string.IsNullOrEmpty(type.documentation) ? description : description + "\n" + type.documentation;
+        }
+
+        internal string FormatSemanticTypeReference(type_node type, named_type_reference reference, int line, int column)
+        {
+            if (type == null) return null;
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var resolved = ResolveSemanticHoverType(type, scope);
+                if (resolved == null) return null;
+                SymScope written = scope;
+                for (int i = 0; i < reference.names.Count && written != null; i++)
+                {
+                    string name = reference.names[i].name;
+                    written = i == 0 ? written.FindName(name) : written.FindNameOnlyInType(name);
+                }
+                // Aliases are erased by the compiler. Preserve a matching lexical alias,
+                // but never describe an unrelated alias that merely has a similar name.
+                if (written is TypeSynonim alias && alias.GetLeafActType().IsTypeStrictEqual(resolved))
+                    return SemanticTypeDescription(alias);
+                string sourceName = SemanticHoverIndex.TypeName(reference.names.Last().name);
+                if (!string.Equals(sourceName, SemanticHoverIndex.TypeName(resolved.Name), StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(sourceName, SemanticHoverIndex.TypeName(type.name), StringComparison.OrdinalIgnoreCase) &&
+                    !(type is compiled_type_node compiled && string.Equals(sourceName,
+                        SemanticHoverIndex.TypeName(compiled.compiled_type.Name), StringComparison.OrdinalIgnoreCase))) return null;
+                return SemanticTypeDescription(resolved);
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticTypeDeclaration(string name, int line, int column)
+        {
+            try
+            {
+                var enclosing = FindScopeByLocation(line, column) ?? entry_scope;
+                var type = enclosing as TypeScope;
+                if (type == null || !string.Equals(SemanticHoverIndex.TypeName(type.Name), name, StringComparison.OrdinalIgnoreCase))
+                    type = enclosing.FindName(name) as TypeScope;
+                if (type?.loc == null || type.loc.begin_line_num != line || type.loc.begin_column_num != column) return null;
+                return SemanticTypeDescription(type);
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticOrdinaryFunction(PascalABCCompiler.SemanticTree.ICommonFunctionNode function,
+            int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                IEnumerable<SymScope> candidates;
+                bool isStatic = function is PascalABCCompiler.SemanticTree.ICommonMethodNode;
+                if (function is PascalABCCompiler.SemanticTree.ICommonNamespaceFunctionNode namespaceFunction)
+                {
+                    string unitName = namespaceFunction.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unit = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    candidates = unit != null ? unit.FindOverloadNamesOnlyInType(function.name) :
+                        scope.FindOverloadNames(function.name).Where(candidate =>
+                            string.Equals(candidate.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase));
+                }
+                else if (function is PascalABCCompiler.SemanticTree.ICommonMethodNode method)
+                {
+                    var owner = ResolveSemanticHoverType(method.common_comprehensive_type as type_node, scope);
+                    if (owner == null) return null;
+                    candidates = owner.FindOverloadNamesOnlyInType(function.name);
+                }
+                else return null;
+
+                var parameters = function.parameters;
+                var parameterTypes = parameters.Select(parameter => ResolveSemanticHoverType(parameter.type as type_node, scope)).ToArray();
+                if (parameterTypes.Any(type => type == null)) return null;
+                var resultType = function.return_value_type as type_node;
+                var returnType = resultType == null ? null : ResolveSemanticHoverType(resultType, scope);
+                if (resultType != null && returnType == null) return null;
+
+                bool SameType(TypeScope left, TypeScope right)
+                {
+                    if (left is TypeSynonim alias) left = alias.GetLeafActType();
+                    if (right is TypeSynonim otherAlias) right = otherAlias.GetLeafActType();
+                    if (ReferenceEquals(left, right)) return true;
+                    if (left == null || right == null || left is UnknownScope || right is UnknownScope) return false;
+                    bool sameDefinition = left is CompiledScope leftCompiled && right is CompiledScope rightCompiled &&
+                        leftCompiled.CompiledType.IsGenericType && rightCompiled.CompiledType.IsGenericType
+                        ? leftCompiled.CompiledType.GetGenericTypeDefinition() == rightCompiled.CompiledType.GetGenericTypeDefinition()
+                        : left.IsEqual(right);
+                    if (!sameDefinition) return false;
+                    if (left.IsArray && right.IsArray)
+                        return left.Rank == right.Rank && SameType(left.GetElementType(), right.GetElementType());
+                    var leftArguments = left.GetInstances();
+                    var rightArguments = right.GetInstances();
+                    int count = leftArguments?.Count ?? 0;
+                    if (count != (rightArguments?.Count ?? 0)) return false;
+                    for (int i = 0; i < count; i++)
+                        if (!SameType(leftArguments[i], rightArguments[i])) return false;
+                    return true;
+                }
+
+                bool Matches(ProcScope declaration)
+                {
+                    if (declaration.IsExtension || declaration.IsStatic != isStatic ||
+                        declaration.TemplateParameters?.Length > 0 || declaration.parameters.Count != parameters.Length ||
+                        !SameType(declaration.return_type, returnType)) return false;
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        var parameter = parameters[i];
+                        var kind = parameter.is_params ? parametr_kind.params_parametr :
+                            parameter.parameter_type == PascalABCCompiler.SemanticTree.parameter_type.var ? parametr_kind.var_parametr :
+                            parameter.is_const ? parametr_kind.const_parametr : parametr_kind.none;
+                        if (declaration.parameters[i].param_kind != kind ||
+                            !SameType(declaration.parameters[i].sc as TypeScope, parameterTypes[i])) return false;
+                    }
+                    return true;
+                }
+
+                var matches = candidates.OfType<ProcScope>()
+                    .Select(candidate => candidate is ProcRealization realization ? realization.def_proc : candidate)
+                    .Distinct().Where(Matches).Take(2).ToArray();
+                // Preserve the actual declaration's aliases, default values and documentation.
+                return matches.Length == 1 && !matches[0].IsDocumentationHidden ? matches[0].Description : null;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        private TypeScope SemanticDisplayOwner(type_node owner, SymScope scope)
+        {
+            if (owner == null) return null;
+            var resolved = owner.is_generic_type_definition ? ResolveSemanticGenericDefinition(owner, scope) :
+                ResolveSemanticHoverType(owner, scope);
+            return resolved == null ? null : SemanticDisplayOwner(resolved);
+        }
+
+        private TypeScope SemanticDisplayOwner(TypeScope owner)
+        {
+            var description = CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.GetSimpleDescription(owner);
+            if (string.IsNullOrEmpty(description)) return null;
+            // Keep the already resolved, concrete name in the common Pascal formatter.
+            return new TypeScope(SymbolKind.Class, null, null)
+            {
+                si = new SymInfo(description, SymbolKind.Class, description)
+            };
+        }
+
+        internal string FormatSemanticFunction(function_node function, string name, bool isExtension, int line, int column,
+            type_node ownerType = null, bool constructor = false)
+        {
+            if (!(CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport is
+                PascalABCCompiler.Parsers.BaseLanguageIntellisenseSupport formatter))
+                return null;
+
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                TypeScope Resolve(type_node type) => ResolveSemanticHoverType(type, scope);
+
+                var owner = ownerType == null ? null : SemanticDisplayOwner(ownerType, scope);
+                if (ownerType != null && owner == null) return null;
+                var signature = new ProcScope(name, owner, constructor) { is_extension = isExtension };
+                var originalFunction = function.original_function ?? function;
+                if (!constructor && ownerType != null && function is PascalABCCompiler.SemanticTree.IClassMemberNode member)
+                {
+                    signature.is_static = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static;
+                    if (!ownerType.IsInterface)
+                    {
+                        signature.is_virtual = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual;
+                        signature.is_abstract = member.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual_abstract;
+                    }
+                }
+                foreach (var parameter in function.parameters)
+                {
+                    var type = Resolve(parameter.type);
+                    if (type == null) return null;
+                    var element = new ElementScope(new SymInfo(parameter.name, SymbolKind.Parameter, ""), type, signature);
+                    element.param_kind = parameter.is_params ? parametr_kind.params_parametr :
+                        parameter.parameter_type == PascalABCCompiler.SemanticTree.parameter_type.var ? parametr_kind.var_parametr :
+                        parameter.is_const ? parametr_kind.const_parametr : parametr_kind.none;
+                    signature.AddParameter(element);
+                }
+                if (isExtension && signature.parameters.Count == 0) return null;
+                if (!constructor && function.return_value_type != null)
+                {
+                    signature.return_type = Resolve(function.return_value_type);
+                    if (signature.return_type == null) return null;
+                }
+
+                ProcScope declaration = null;
+                if (originalFunction is PascalABCCompiler.SemanticTree.ICommonFunctionNode common &&
+                    common.Location?.file_name != null && converter.HoverSnapshot?.FileName != null &&
+                    string.Equals(Path.GetFullPath(common.Location.file_name), converter.HoverSnapshot.FileName,
+                        Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                {
+                    declaration = FindScopeByLocation(common.Location.begin_line_num, common.Location.begin_column_num) as ProcScope;
+                    if (declaration is ProcRealization realization) declaration = realization.def_proc;
+                    if (declaration != null && (!string.Equals(declaration.Name, name, StringComparison.OrdinalIgnoreCase) ||
+                        declaration.parameters.Count != function.parameters.Count)) declaration = null;
+                    if (declaration?.IsDocumentationHidden == true) return null;
+                }
+
+                string description = formatter.GetDescriptionForProcedure(signature, spaceLambdaArrows: true);
+                if (originalFunction is compiled_function_node original)
+                {
+                    signature.si.description = description;
+                    signature.AddDocumentation(AssemblyDocCache.GetDocumentation(
+                        ((PascalABCCompiler.SemanticTree.ICompiledMethodNode)original).method_info));
+                    var documented = signature.si.description;
+                    int separator = documented?.IndexOf('\n') ?? -1;
+                    if (separator >= 0)
+                        description += documented.Substring(separator).TrimEnd();
+                }
+                else if (declaration?.Description is string sourceDescription)
+                {
+                    int separator = sourceDescription.IndexOf('\n');
+                    if (separator >= 0) description += sourceDescription.Substring(separator).TrimEnd();
+                }
+                return description;
+            }
+            catch (Exception)
+            {
+                // A type the existing formatter cannot represent must not discard
+                // the other entries of the semantic index.
+                return null;
+            }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticInstantiatedField(PascalABCCompiler.SemanticTree.ICommonClassFieldNode field,
+            int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var resolvedOwner = ResolveSemanticHoverType(field.common_comprehensive_type as type_node, scope);
+                var owner = resolvedOwner == null ? null : SemanticDisplayOwner(resolvedOwner);
+                var type = ResolveSemanticHoverType(field.type as type_node, scope);
+                if (owner == null || type == null) return null;
+                var declaration = resolvedOwner.FindNameOnlyInType(field.name) as ElementScope;
+                if (declaration?.IsDocumentationHidden == true) return null;
+                var display = new ElementScope(new SymInfo(field.name, SymbolKind.Field, ""), type, owner)
+                {
+                    is_static = field.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static
+                };
+                display.MakeDescription();
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticCommonProperty(PascalABCCompiler.SemanticTree.ICommonPropertyNode property,
+            ElementScope declaration, int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                var ownerType = property.comprehensive_type as type_node;
+                var owner = SemanticDisplayOwner(ownerType, scope);
+                var type = ResolveSemanticHoverType(property.property_type as type_node, scope);
+                if (owner == null || type == null) return null;
+                if (declaration == null)
+                    declaration = ResolveSemanticHoverType(ownerType, scope)?.FindNameOnlyInType(property.name) as ElementScope;
+                if (declaration?.IsDocumentationHidden == true) return null;
+                var display = new ElementScope(new SymInfo(property.name, SymbolKind.Property, ""), type, owner)
+                {
+                    is_static = property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_static,
+                    is_readonly = property.set_function == null,
+                    is_virtual = !ownerType.IsInterface && property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual,
+                    is_abstract = !ownerType.IsInterface && property.polymorphic_state == PascalABCCompiler.SemanticTree.polymorphic_state.ps_virtual_abstract,
+                    is_override = declaration?.is_override == true,
+                    is_reintroduce = declaration?.is_reintroduce == true,
+                    documentation = declaration?.documentation
+                };
+                foreach (var parameter in property.parameters)
+                {
+                    var indexType = ResolveSemanticHoverType(parameter.type as type_node, scope);
+                    if (indexType == null) return null;
+                    display.AddIndexer(indexType);
+                }
+                display.MakeDescription();
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal string FormatSemanticCompiledMethod(MethodInfo method)
+        {
+            if (method?.DeclaringType == null || method.ContainsGenericParameters || method.IsSpecialName) return null;
+            try
+            {
+                if (!(GetIntellisenseTypeByType(method.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledMethodScope(new SymInfo(method.Name, SymbolKind.Method, ""), method, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(method));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCompiledConstructor(ConstructorInfo constructor)
+        {
+            try
+            {
+                if (constructor?.DeclaringType == null || constructor.DeclaringType.ContainsGenericParameters ||
+                    !(GetIntellisenseTypeByType(constructor.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledConstructorScope(new SymInfo(constructor.Name, SymbolKind.Method, ""), constructor, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(constructor));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCompiledField(FieldInfo field)
+        {
+            if (field == null || field.DeclaringType == null || field.DeclaringType.ContainsGenericParameters)
+                return null;
+            try
+            {
+                if (!(GetIntellisenseTypeByType(field.DeclaringType) is CompiledScope owner)) return null;
+                var display = new CompiledFieldScope(new SymInfo(field.Name,
+                    field.IsLiteral ? SymbolKind.Constant : SymbolKind.Field, ""), field, owner);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(field));
+                return display.Description;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal string FormatSemanticConstant(PascalABCCompiler.SemanticTree.IConstantDefinitionNode constant, int line, int column)
+        {
+            try
+            {
+                var value = constant.constant_value?.value;
+                if (value is string text) value = currentUnitLanguage.LanguageIntellisenseSupport.GetStringForString(text);
+                else if (value is char ch) value = currentUnitLanguage.LanguageIntellisenseSupport.GetStringForChar(ch);
+                else if (value is IFormattable number) value = number.ToString(null, System.Globalization.CultureInfo.InvariantCulture);
+                else if (!(value is bool)) return null;
+                return FormatSemanticVariable(constant.name, constant.type as type_node, SymbolKind.Constant, line, column, value);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        internal string FormatSemanticCompiledProperty(PropertyInfo property)
+        {
+            var owner = property?.DeclaringType;
+            if (owner == null || owner.ContainsGenericParameters) return null;
+            try
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+                if (!(GetIntellisenseTypeByType(owner) is CompiledScope ownerScope)) return null;
+                if (owner.IsGenericType)
+                    property = owner.GetGenericTypeDefinition().GetProperties(flags).FirstOrDefault(p =>
+                        p.MetadataToken == property.MetadataToken);
+                if (property == null) return null;
+                var scope = new CompiledPropertyScope(new SymInfo(property.Name, SymbolKind.Property, ""), property, ownerScope);
+                scope.AddDocumentation(AssemblyDocCache.GetDocumentation(property));
+                return scope.si.description?.Replace("!#", "");
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCompiledEvent(EventInfo ev)
+        {
+            var owner = ev?.DeclaringType;
+            if (owner == null || owner.ContainsGenericParameters) return null;
+            try
+            {
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+                if (!(GetIntellisenseTypeByType(owner) is CompiledScope ownerScope)) return null;
+                if (owner.IsGenericType)
+                    ev = owner.GetGenericTypeDefinition().GetEvents(flags).FirstOrDefault(e => e.MetadataToken == ev.MetadataToken);
+                if (ev == null) return null;
+                var display = new CompiledEventScope(new SymInfo(ev.Name, SymbolKind.Event, ""), ev, ownerScope);
+                display.AddDocumentation(AssemblyDocCache.GetDocumentation(ev));
+                return display.Description;
+            }
+            catch (Exception) { return null; }
+        }
+
+        internal string FormatSemanticCommonEvent(PascalABCCompiler.SemanticTree.IEventNode ev, int line, int column)
+        {
+            var previousReturned = returned_scope;
+            var previousScope = cur_scope;
+            try
+            {
+                var scope = FindScopeByLocation(line, column) ?? entry_scope;
+                if (ev is PascalABCCompiler.SemanticTree.ICommonEventNode member)
+                {
+                    var ownerType = member.common_comprehensive_type as type_node;
+                    var owner = SemanticDisplayOwner(ownerType, scope);
+                    var type = ResolveSemanticHoverType(member.DelegateType as type_node, scope);
+                    if (owner == null || type == null) return null;
+                    var declaration = ResolveSemanticHoverType(ownerType, scope)?.FindNameOnlyInType(member.Name) as ElementScope;
+                    if (declaration?.IsDocumentationHidden == true) return null;
+                    var display = new ElementScope(new SymInfo(member.Name, SymbolKind.Event, ""), type, owner)
+                    {
+                        is_static = member.IsStatic,
+                        documentation = declaration?.documentation
+                    };
+                    display.MakeDescription();
+                    return display.Description;
+                }
+                if (ev is PascalABCCompiler.SemanticTree.ICommonNamespaceEventNode global)
+                {
+                    string unitName = global.AddFunction?.comprehensive_namespace?.namespace_name;
+                    if (string.IsNullOrEmpty(unitName)) return null;
+                    var unit = entry_scope.FindName(unitName) as InterfaceUnitScope ?? scope.FindName(unitName) as InterfaceUnitScope;
+                    var declaration = unit?.FindNameOnlyInType(global.Name) as ElementScope;
+                    if (declaration == null && scope.FindName(global.Name) is ElementScope unqualified &&
+                        string.Equals(unqualified.topScope?.Name, unitName, StringComparison.OrdinalIgnoreCase))
+                        declaration = unqualified;
+                    if (declaration?.si.kind == SymbolKind.Event && !declaration.IsDocumentationHidden)
+                        return declaration.Description;
+                }
+                return null;
+            }
+            catch (Exception) { return null; }
+            finally
+            {
+                returned_scope = previousReturned;
+                cur_scope = previousScope;
+            }
+        }
+
+        internal static long SemanticCompilationCount;
+
         private void CorrectTreeWithSemantic(compilation_unit cu)
         {
             var co = new CompilerOptions();
@@ -313,15 +1053,78 @@ namespace CodeCompletion
             co.SourceFileName = cu.source_context.FileName;
             co.ForIntellisense = true;
             co.SaveDocumentation = false;
-            //if (compiler == null)
-                compiler = new Compiler();
-            compiler.CompilerOptions = co;
-            compiler.ClearAfterCompilation = false;
-            compiler.Compile();
-            foreach (var lv in compiler.CompiledVariables)
-                CorrectVariableType(lv);
-            
-            compiler.ClearAll(/*false*/);
+            var snapshot = converter.HoverSnapshot;
+            co.CollectIntellisenseStatements = snapshot != null && ConversionSucceeded;
+            var sourceNodes = snapshot == null ? null : new SemanticHoverIndex.SourceNodes(cu);
+            var provider = CodeCompletionController.comp?.SourceFilesProvider;
+            #if !PABCNET_MODERN
+            if (snapshot == null) provider = null;
+#endif
+            var semanticCompiler = new Compiler(snapshot?.Bind(provider) ?? provider, null);
+#if PABCNET_MODERN
+            if (converter.WpfReferences != null)
+                semanticCompiler.FilterIntelliSenseReferences = converter.WpfReferences.Filter;
+#endif
+            if (snapshot != null)
+                semanticCompiler.OnChangeCompilerState += (_, state, path) =>
+                {
+                    if (state == CompilerState.ReadPCUFile)
+                        snapshot.Track(path);
+                };
+            semanticCompiler.CompilerOptions = co;
+            semanticCompiler.ClearAfterCompilation = false;
+            try
+            {
+                System.Threading.Interlocked.Increment(ref SemanticCompilationCount);
+                semanticCompiler.Compile();
+                if (snapshot != null)
+                {
+                    if (!ConversionSucceeded)
+                    {
+                        if (LastConversionError != null)
+                            snapshot.ReportException("dom-error", LastConversionError);
+                        else
+                            snapshot.Report("dom-error");
+                    }
+                    else if (semanticCompiler.ErrorsList.Count != 0)
+                        snapshot.ReportErrors("semantic-error", semanticCompiler.ErrorsList);
+                    else if (semanticCompiler.SemanticTree == null)
+                        snapshot.Report("semantic-tree-missing");
+                }
+                entry_scope?.PrepareLocationBlocks();
+                impl_scope?.PrepareLocationBlocks();
+                foreach (var variable in semanticCompiler.CompiledVariables)
+                    CorrectVariableType(variable);
+                if (snapshot != null && ConversionSucceeded && semanticCompiler.ErrorsList.Count == 0 &&
+                    semanticCompiler.SemanticTree != null)
+                {
+#if PABCNET_MODERN
+                    foreach (var path in converter.AnalysisReferencePaths) snapshot.Track(path);
+                    foreach (var path in converter.ReferencedSourceFiles) snapshot.Track(path);
+#endif
+                    try
+                    {
+                        snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
+                            snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
+                            semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticCompiler.CompiledTypeReferences));
+                    }
+                    catch (Exception error)
+                    {
+                        snapshot.ReportException("index-build-exception", error);
+                        throw;
+                    }
+                }
+            }
+            finally
+            {
+                entry_scope?.ClearLocationBlocks();
+                impl_scope?.ClearLocationBlocks();
+                semanticCompiler.ClearAll();
+#if PABCNET_MODERN
+                // Drop the temporary compiler's PCU graph before a later request unloads DLLs.
+                semanticCompiler.SyntaxTreeToSemanticTreeConverter.Reset();
+#endif
+            }
         }
 
 		public SymScope FindScopeByLocation(int line, int col)
@@ -449,8 +1252,17 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
+        public override void visit(assign_tuple assignment)
+        {
+            foreach (var target in assignment.vars.variables)
+                RecordStatementBindings(target);
+            RecordStatementBindings(assignment.expr);
+        }
+
         public override void visit(assign _assign)
         {
+            RecordStatementBindings(_assign.to);
+            RecordStatementBindings(_assign.from);
             visit_is_patterns(_assign.from);
             if (pending_is_pattern_vars.Count > 0)
             {
@@ -686,6 +1498,51 @@ namespace CodeCompletion
             throw new Exception("The method or operation is not implemented.");
         }
 
+        private void RecordSemanticDeclaration(ident identifier, ElementScope element, Dictionary<ident, ident> declarations)
+        {
+            if (converter.HoverSnapshot == null || identifier?.source_context == null) return;
+            if (!declarations.TryGetValue(identifier, out var source))
+                declarations[identifier] = source = new ident(identifier.name, identifier.source_context);
+            semanticHoverBindingScopes[element] = source;
+        }
+
+        // The IntelliSense compiler and the DOM omit many ordinary statements.
+        // Collect only lexical references to declarations we already know.
+        private sealed class SemanticHoverIdentifiers : PascalABCCompiler.TreeConverter.FindMainIdentsVisitor
+        {
+            public override void visit(named_type_reference node) { }
+            public override void visit(template_type_reference node) { }
+            public override void visit(function_lambda_definition node) { }
+            public override void visit(ident_with_templateparams node) => ProcessNode(node.name);
+        }
+
+        private void RecordStatementBindings(expression expression)
+        {
+            if (converter.HoverSnapshot == null || expression == null || cur_scope == null ||
+                semanticHoverBindingScopes.Count == 0) return;
+            try
+            {
+                var identifiers = new SemanticHoverIdentifiers();
+                identifiers.ProcessNode(expression);
+                foreach (var identifier in identifiers.vars)
+                    if (!string.IsNullOrEmpty(identifier.name) && cur_scope.FindName(identifier.name) is ElementScope element)
+                        RecordSemanticBinding(identifier, element);
+            }
+            catch (Exception)
+            {
+                // An unavailable lexical binding must not affect regular analysis.
+            }
+        }
+
+        private void RecordSemanticBinding(ident reference, ElementScope element)
+        {
+            if (converter.HoverSnapshot == null || !semanticHoverBindingScopes.TryGetValue(element, out var declaration))
+                return;
+            if (semanticHoverReferences.TryGetValue(reference, out var previous) && previous != declaration)
+                declaration = null;
+            semanticHoverReferences[reference] = declaration;
+        }
+
         public override void visit(ident _ident)
         {
             if (!search_all)
@@ -700,6 +1557,7 @@ namespace CodeCompletion
                 if (returned_scope is ElementScope)
                 {
                     ElementScope es = returned_scope as ElementScope;
+                    RecordSemanticBinding(_ident, es);
                     cnst_val.prim_val = es.cnst_val;
                     returned_scope = es.sc;
                     if (es.IsIndexedProperty)
@@ -743,6 +1601,7 @@ namespace CodeCompletion
                 {
                     if (returned_scopes[i] is ElementScope)
                     {
+                        RecordSemanticBinding(_ident, (ElementScope)returned_scopes[i]);
                         cnst_val.prim_val = (returned_scopes[i] as ElementScope).cnst_val;
                         returned_scope = (returned_scopes[i] as ElementScope).sc;
                         returned_scopes[i] = returned_scope;
@@ -803,8 +1662,37 @@ namespace CodeCompletion
                 tmp_scope = returned_scope;
             }
 
+            if (returned_scope != null && !(returned_scope is TypeScope) &&
+                _named_type_reference.names.Count > 0)
+            {
+                var name = _named_type_reference.names[_named_type_reference.names.Count - 1];
+                var position = name.source_context?.begin_position;
+                if (position != null && !string.IsNullOrEmpty(name.name))
+                {
+                    if (!nonTypeReferences.TryGetValue(position.line_num, out var references))
+                        nonTypeReferences[position.line_num] = references = new List<(int Column, string Name)>();
+                    references.Add((position.column_num, name.name));
+                }
+            }
             if (returned_scope == null || !(returned_scope is TypeScope))
                 returned_scope = new UnknownScope(new SymInfo(_named_type_reference.names[_named_type_reference.names.Count - 1].name, SymbolKind.Type, _named_type_reference.names[_named_type_reference.names.Count - 1].name));
+        }
+
+        internal bool IsNonTypeReference(string text, int offset, int line, int column)
+        {
+            if (!nonTypeReferences.TryGetValue(line + 1, out var references))
+                return false;
+            foreach (var reference in references)
+            {
+                int indexInName = column + 1 - reference.Column;
+                int start = offset - indexInName;
+                if (indexInName >= 0 && indexInName < reference.Name.Length &&
+                    start >= 0 && start <= text.Length - reference.Name.Length &&
+                    string.Compare(text, start, reference.Name, 0, reference.Name.Length,
+                        StringComparison.OrdinalIgnoreCase) == 0)
+                    return true;
+            }
+            return false;
         }
 
         public override void visit(variable_definitions _variable_definitions)
@@ -876,6 +1764,8 @@ namespace CodeCompletion
                         es.loc = get_location(s);
                         cur_scope.AddName(s.name, es);
                         es.declaringUnit = cur_scope;
+                        if (si.kind == SymbolKind.Variable || si.kind == SymbolKind.Field)
+                            RecordSemanticDeclaration(s, es, semanticHoverValues);
                     }
             }
             catch (Exception e)
@@ -969,7 +1859,7 @@ namespace CodeCompletion
                 TypeScope ts = returned_scope as TypeScope;
                 if (ts is IndexedPropertyType)
                     returned_scope = (ts as IndexedPropertyType).propertyType;
-                else if (ts.GetFullName() != null && (ts.GetFullName().IndexOf("System.Tuple") == 0 || ts.original_type != null && ts.original_type.GetFullName() != null && ts.original_type.GetFullName().IndexOf("(T1,") == 0))
+                else if (TypeTable.IsTupleType(ts) || ts.original_type?.GetFullName()?.StartsWith("(T1,", StringComparison.Ordinal) == true)
                 {
                     if (_indexer.indexes.expressions[0] is int32_const)
                     {
@@ -1336,6 +2226,8 @@ namespace CodeCompletion
                                 cnst_val.prim_val = null;
                                 if (pars.inital_value is nil_const)
                                     si.cnst_val = "nil";
+                                else if (pars.inital_value is default_operator defaultValue)
+                                    si.cnst_val = FormatDefaultOperator(defaultValue);
                                 else
                                 {
                                     pars.inital_value.visit(this);
@@ -1431,8 +2323,12 @@ namespace CodeCompletion
 
                 if (_procedure_header.name.class_name != null)
                 {
+                    // A qualified member inside a type explicitly implements an interface member.
+                    bool explicitInterfaceMember = cur_scope is TypeScope;
                     topScope = null;
-                    if (_procedure_header.name.ln != null && _procedure_header.name.ln.Count > 0)
+                    if (explicitInterfaceMember)
+                        topScope = cur_scope;
+                    else if (_procedure_header.name.ln != null && _procedure_header.name.ln.Count > 0)
                     {
                         SymScope tmp_scope = cur_scope;
                         for (int i = 0; i < _procedure_header.name.ln.Count; i++)
@@ -1447,7 +2343,8 @@ namespace CodeCompletion
                         topScope = cur_scope.FindName(_procedure_header.name.class_name.name);
                     if (topScope != null)
                     {
-                        ps = topScope.FindNameOnlyInThisType(meth_name) as ProcScope;
+                        if (!explicitInterfaceMember)
+                            ps = topScope.FindNameOnlyInThisType(meth_name) as ProcScope;
                         if (ps != null && ps is CompiledMethodScope)
                             ps = null;
                         if (ps == null)
@@ -1459,7 +2356,7 @@ namespace CodeCompletion
                                 ext = true;
                             else if (!(topScope is TypeSynonim) && !(topScope is PointerScope) && !(topScope is SetScope) && !(topScope is FileScope))
                                 ext = true;
-                            if (ext)
+                            if (ext && !explicitInterfaceMember)
                             {
                                 not_def = true;
                                 ps.is_extension = true;
@@ -1511,6 +2408,7 @@ namespace CodeCompletion
                             pr.head_loc = loc;
                             impl_scope.AddName("$method", pr);
                         }
+                        pr.methodNameLocation = get_location(_procedure_header.name.meth_name);
                     }
                     else
                     {
@@ -1524,19 +2422,8 @@ namespace CodeCompletion
                     if (_procedure_header.proc_attributes != null && has_extensionmethod_attr(_procedure_header.proc_attributes.proc_attributes) && _procedure_header.parameters.params_list.Count > 0)
                     {
                         ps.is_extension = true;
-                        if (_procedure_header.parameters.params_list[0].vars_type is enum_type_definition)
-                        {
-                            template_type_reference tuple = new template_type_reference();
-                            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-                            template_param_list tpl = new template_param_list();
-                            enum_type_definition etd = _procedure_header.parameters.params_list[0].vars_type as enum_type_definition;
-                            foreach (enumerator en in etd.enumerators.enumerators)
-                            {
-                                tpl.Add(en.name);
-                            }
-                            tuple.params_list = tpl;
-                            tuple.visit(this);
-                        }
+                        if (_procedure_header.parameters.params_list[0].vars_type is enum_type_definition tupleType)
+                            VisitTupleType(tupleType);
                         else
                             _procedure_header.parameters.params_list[0].vars_type.visit(this);
                         topScope = returned_scope;
@@ -1685,9 +2572,11 @@ namespace CodeCompletion
                         }
                     }
                 }
+                // Register all formal names before constructing their descriptions.
+                foreach (ident parameter in _procedure_header.template_args.idents)
+                    ps.AddTemplateParameter(parameter.name);
                 foreach (ident s in _procedure_header.template_args.idents)
                 {
-                    ps.AddTemplateParameter(s.name);
                     List<TypeScope> where_ts_list = null;
                     where_types.TryGetValue(s.name, out where_ts_list);
                     TypeScope base_ts = TypeTable.obj_type;
@@ -1701,7 +2590,7 @@ namespace CodeCompletion
                             base_ts.AddImplementedInterface(where_ts);
 
                         }
-                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps);
+                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps, FormatWhereConstraints(_procedure_header.where_defs, s.name));
                     tps.loc = get_location(s);
                     ps.AddName(s.name, tps);
 
@@ -1760,7 +2649,26 @@ namespace CodeCompletion
             location loc = get_location(_function_header);
             returned_scope = null;
             if (_function_header.return_type != null && !(_function_header.return_type is enum_type_definition && _function_header.template_args != null && _function_header.template_args.Count > 0))
-                _function_header.return_type.visit(this);
+            {
+                // The procedure scope is not available yet. Resolve generic names locally so
+                // tuples in a return type cannot be mistaken for enums in the enclosing scope.
+                var enclosingScope = cur_scope;
+                if (_function_header.template_args != null && _function_header.template_args.Count > 0)
+                {
+                    cur_scope = new BlockScope(enclosingScope);
+                    foreach (ident parameter in _function_header.template_args.idents)
+                        cur_scope.AddName(parameter.name,
+                            new TemplateParameterScope(parameter.name, null, cur_scope));
+                }
+                try
+                {
+                    _function_header.return_type.visit(this);
+                }
+                finally
+                {
+                    cur_scope = enclosingScope;
+                }
+            }
             if (returned_scope != null)
             {
                 if (returned_scope is ProcScope)
@@ -1772,8 +2680,11 @@ namespace CodeCompletion
                 _function_header.name.visit(this);
                 if (_function_header.name.class_name != null)
                 {
+                    bool explicitInterfaceMember = cur_scope is TypeScope;
                     topScope = null;
-                    if (_function_header.name.ln != null && _function_header.name.ln.Count > 0)
+                    if (explicitInterfaceMember)
+                        topScope = cur_scope;
+                    else if (_function_header.name.ln != null && _function_header.name.ln.Count > 0)
                     {
                         SymScope tmp_scope = cur_scope;
                         for (int i = 0; i < _function_header.name.ln.Count; i++)
@@ -1788,7 +2699,8 @@ namespace CodeCompletion
                         topScope = cur_scope.FindName(_function_header.name.class_name.name);
                     if (topScope != null)
                     {
-                        ps = topScope.FindNameOnlyInThisType(meth_name) as ProcScope;
+                        if (!explicitInterfaceMember)
+                            ps = topScope.FindNameOnlyInThisType(meth_name) as ProcScope;
                         if (ps != null && ps is CompiledMethodScope)
                             ps = null;
                         if (ps == null)
@@ -1801,7 +2713,7 @@ namespace CodeCompletion
                                 ext = true;
                             else if (!(topScope is TypeSynonim) && !(topScope is PointerScope) && !(topScope is SetScope) && !(topScope is FileScope))
                                 ext = true;
-                            if (ext)
+                            if (ext && !explicitInterfaceMember)
                             {
                                 not_def = true;
                                 ps.AddName("self", new ElementScope(new SymInfo("self", SymbolKind.Parameter, "self"), topScope, cur_scope));
@@ -1850,6 +2762,7 @@ namespace CodeCompletion
                             is_realization = true;
                             impl_scope.AddName("$method", pr);
                         }
+                        pr.methodNameLocation = get_location(_function_header.name.meth_name);
                     }
                     else
                     {
@@ -1864,19 +2777,8 @@ namespace CodeCompletion
                     if (_function_header.proc_attributes != null && has_extensionmethod_attr(_function_header.proc_attributes.proc_attributes) && _function_header.parameters.params_list.Count > 0)
                     {
                         ps.is_extension = true;
-                        if (_function_header.parameters.params_list[0].vars_type is enum_type_definition)
-                        {
-                            template_type_reference tuple = new template_type_reference();
-                            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-                            template_param_list tpl = new template_param_list();
-                            enum_type_definition etd = _function_header.parameters.params_list[0].vars_type as enum_type_definition;
-                            foreach (enumerator en in etd.enumerators.enumerators)
-                            {
-                                tpl.Add(en.name);
-                            }
-                            tuple.params_list = tpl;
-                            tuple.visit(this);
-                        }
+                        if (_function_header.parameters.params_list[0].vars_type is enum_type_definition tupleType)
+                            VisitTupleType(tupleType);
                         else
                             _function_header.parameters.params_list[0].vars_type.visit(this);
                         topScope = returned_scope;
@@ -2030,9 +2932,11 @@ namespace CodeCompletion
                         }
                     }
                 }
+                // Register all formal names before constructing their descriptions.
+                foreach (ident parameter in _function_header.template_args.idents)
+                    ps.AddTemplateParameter(parameter.name);
                 foreach (ident s in _function_header.template_args.idents)
                 {
-                    ps.AddTemplateParameter(s.name);
                     List<TypeScope> where_ts_list = null;
                     where_types.TryGetValue(s.name, out where_ts_list);
                     TypeScope base_ts = TypeTable.obj_type;
@@ -2046,7 +2950,7 @@ namespace CodeCompletion
                             base_ts.AddImplementedInterface(where_ts);
 
                         }
-                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps);
+                    TemplateParameterScope tps = new TemplateParameterScope(s.name, base_ts, ps, FormatWhereConstraints(_function_header.where_defs, s.name));
                     tps.loc = get_location(s);
                     ps.AddName(s.name, tps);
 
@@ -2121,7 +3025,9 @@ namespace CodeCompletion
                         if (pars.inital_value != null)
                         {
                             cnst_val.prim_val = null;
-                            if (!(pars.inital_value is nil_const))
+                            if (pars.inital_value is default_operator defaultValue)
+                                si.cnst_val = FormatDefaultOperator(defaultValue);
+                            else if (!(pars.inital_value is nil_const))
                             {
                                 pars.inital_value.visit(this);
                                 if (cnst_val.prim_val != null)
@@ -2133,6 +3039,7 @@ namespace CodeCompletion
                                 si.cnst_val = "nil";
                         }
                         ps.AddName(id.name, si);
+                        RecordSemanticDeclaration(id, si, semanticHoverParameters);
                         si.param_kind = pars.param_kind;
                         si.MakeDescription();
                         if (si.cnst_val == null && predef_params != null && i < predef_params.Length)
@@ -2239,7 +3146,24 @@ namespace CodeCompletion
                     generic_params.Add(id.name);
                 }
             }
-            _type_declaration.type_def.visit(this);
+            // The right hand side of a generic alias has its own type parameters.
+            // Resolve them before looking for unrelated names in the enclosing scope.
+            var aliasArguments = template_args;
+            var enclosingScope = cur_scope;
+            if (aliasArguments != null && !(_type_declaration.type_def is class_definition))
+            {
+                cur_scope = new BlockScope(enclosingScope);
+                foreach (ident parameter in aliasArguments.idents)
+                    cur_scope.AddName(parameter.name, new TemplateParameterScope(parameter.name, TypeTable.obj_type, cur_scope));
+            }
+            try
+            {
+                _type_declaration.type_def.visit(this);
+            }
+            finally
+            {
+                cur_scope = enclosingScope;
+            }
             if (returned_scope != null && returned_scope is PointerScope && (returned_scope as PointerScope).ref_type is UnknownScope)
             {
                 ref_type_wait_list.Add(returned_scope as PointerScope);
@@ -2304,6 +3228,14 @@ namespace CodeCompletion
                     ts.loc = get_location(_type_declaration);
                     ts.topScope = cur_scope;
                     ts.declaringUnit = entry_scope;
+                    if (aliasArguments != null)
+                        foreach (ident parameter in aliasArguments.idents)
+                            ts.AddName(parameter.name, new TemplateParameterScope(parameter.name, TypeTable.obj_type, ts)
+                            {
+                                loc = get_location(parameter)
+                            });
+                    if (_type_declaration.type_def is template_type_reference target && target.name.names.Count > 0)
+                        ts.GenericTargetNameLocation = get_location(target.name.names.Last());
                     //ts.si.describe = "type "+ret_tn.si.name+" = "+ret_tn.si.describe;
                     if (_type_declaration.type_def is enum_type_definition && ts.loc.begin_line_num != ts.loc.end_line_num)
                     {
@@ -2314,6 +3246,11 @@ namespace CodeCompletion
                     cur_scope.AddName(_type_declaration.type_name.name, ts);
                     if (add_doc_from_text && this.converter.controller.docs != null && this.converter.controller.docs.ContainsKey(_type_declaration))
                         ts.AddDocumentation(this.converter.controller.docs[_type_declaration]);
+
+                    // Если своей документации нет, то используем документацию типа, синонимом которого являемся
+                    // В случае загрузки документации не из исходника нужен будет дополнительный механизм  EVA
+                    if (!ts.si.has_doc && returned_scope.si.has_doc)
+                        ts.AddDocumentation(returned_scope.documentation);
                 }
 
             }
@@ -2389,6 +3326,7 @@ namespace CodeCompletion
                 es.is_static = true;
                 cur_scope.AddName(_simple_const_definition.const_name.name, es);
                 es.loc = get_location(_simple_const_definition.const_name);
+                RecordSemanticDeclaration(_simple_const_definition.const_name, es, semanticHoverValues);
                 es.declaringUnit = entry_scope;
                 if (add_doc_from_text && this.converter.controller.docs != null && this.converter.controller.docs.ContainsKey(_simple_const_definition))
                     es.AddDocumentation(this.converter.controller.docs[_simple_const_definition]);
@@ -2461,6 +3399,7 @@ namespace CodeCompletion
             ElementScope es = new ElementScope(new SymInfo(_typed_const_definition.const_name.name, SymbolKind.Constant, _typed_const_definition.const_name.name), cnst_type, cnst_val.prim_val != null?cnst_val.prim_val: get_constant_as_string(_typed_const_definition.const_value), cur_scope);
             cur_scope.AddName(_typed_const_definition.const_name.name, es);
             es.loc = get_location(_typed_const_definition);
+            RecordSemanticDeclaration(_typed_const_definition.const_name, es, semanticHoverValues);
             es.is_static = true;
             es.declaringUnit = entry_scope;
             if (add_doc_from_text && this.converter.controller.docs != null && this.converter.controller.docs.ContainsKey(_typed_const_definition))
@@ -2515,7 +3454,11 @@ namespace CodeCompletion
 
         public override void visit(unit_module _unit_module)
         {
+#if PABCNET_MODERN
+            string path = typeof(object).Assembly.Location;
+#else
             string path = get_assembly_path("mscorlib.dll", _unit_module.file_name);
+#endif
             Assembly _as = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
             AssemblyDocCache.Load(_as, path);
             PascalABCCompiler.NetHelper.NetHelper.init_namespaces(_as);
@@ -2530,7 +3473,7 @@ namespace CodeCompletion
             // Пока что добавили возможость грубо отключить добавление NET пространств имен по умолчанию здесь (второе условие нужно, чтобы в стандартные модули языка они тоже не добавлялись) EVA
             if (currentUnitLanguage.LanguageIntellisenseSupport.AddStandardNetNamespacesToUserScope && (languageUsingStandardUnit?.LanguageIntellisenseSupport.AddStandardNetNamespacesToUserScope ?? true))
                 namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(_as));
-            
+
             InterfaceUnitScope unit_scope = null;
             bool existed_ns = false;
             is_namespace = _unit_module.unit_name.HeaderKeyword == UnitHeaderKeyword.Namespace;
@@ -2552,6 +3495,14 @@ namespace CodeCompletion
                 unit_scope = cur_scope as InterfaceUnitScope;
                 //cur_scope.members.RemoveAll(x => x.loc != null && x.loc.doc.file_name == _unit_module.file_name);
             }
+#if PABCNET_MODERN
+            AddNetCoreSystemReferences(unit_scope, namespaces, _as,
+                CompletionAssemblyPaths);
+            AddNetCorePlatformReferences(unit_scope, namespaces, _as, _unit_module.compiler_directives);
+#else
+            AddFrameworkCoreReferences(unit_scope);
+            AddFrameworkPlatformReferences(unit_scope, namespaces, _unit_module.compiler_directives);
+#endif
             this.cur_unit_file_name = _unit_module.file_name;
             //if (XmlDoc.LookupLocalizedXmlDocForUnitWithSources(_unit_module.file_name) != null)
             if (!add_doc_from_text)
@@ -2576,17 +3527,25 @@ namespace CodeCompletion
             if (_unit_module.compiler_directives != null)
                 foreach (PascalABCCompiler.SyntaxTree.compiler_directive dir in _unit_module.compiler_directives)
                 {
-                    if (dir.Name.text.ToLower() == "reference")
+                    if (string.Equals(dir.Name.text, StringConstants.compiler_directive_reference,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         try
                         {
                             //System.Reflection.Assembly assm = System.Reflection.Assembly.LoadFrom(get_assembly_path(dir.Directive.text,_unit_module.file_name));
                             path = get_assembly_path(dir.Directive.text, _unit_module.file_name);
+                            converter.HoverSnapshot?.Track(path);
                             System.Reflection.Assembly assm = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
                             PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assm);
                             AssemblyDocCache.Load(assm, path);
                             namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(assm));
                             unit_scope.AddReferencedAssembly(assm);
+#if PABCNET_MODERN
+                            if (!StringConstants.netSystemLibraries.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                                && PascalABCCompiler.NetHelper.NetCoreSystemReferences.IsRuntimeAssembly(path))
+                                AddNetCoreSystemReferences(unit_scope, namespaces, _as,
+                                    PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetFacadeAssemblyPaths(Path.GetFileName(path)));
+#endif
                         }
                         catch (Exception)
                         {
@@ -2595,13 +3554,15 @@ namespace CodeCompletion
                         //ns=new PascalABCCompiler.NetHelper.NetScope(unl,assm,tcst);
                     }
                     else
-                    if (dir.Name.text.ToLower() == "region")
+                    if (string.Equals(dir.Name.text, StringConstants.compiler_directive_region,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         if (cur_scope.regions == null)
                             cur_scope.regions = new List<Position>();
                         regions_stack.Push(new Position(dir.source_context.begin_position.line_num, dir.source_context.begin_position.column_num, dir.source_context.end_position.line_num, dir.source_context.end_position.column_num, dir.source_context.FileName, dir.Directive.text));
                     }
-                    else if (dir.Name.text.ToLower() == "endregion")
+                    else if (string.Equals(dir.Name.text, StringConstants.compiler_directive_endregion,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         if (regions_stack.Count > 0)
                         {
@@ -2612,7 +3573,8 @@ namespace CodeCompletion
                             }
                         }
                     }
-                    else if (dir.Name.text.ToLower() == "includenamespace")
+                    else if (string.Equals(dir.Name.text, StringConstants.compiler_directive_include_namespace,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         string directive = dir.Directive.text.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
                         Compiler.TryThrowInvalidPath(directive, dir.source_context);
@@ -2646,7 +3608,7 @@ namespace CodeCompletion
                     DomConverter dc = CodeCompletionController.comp_modules[file] as DomConverter;
                     if (dc == null)
                     {
-                        dc = new CodeCompletionController().CompileAllIfNeed(file, true);
+                        dc = this.converter.controller.CreateDependencyController().CompileAllIfNeed(file, true);
                     }
                     if (dc.visitor != null)
                     {
@@ -2654,22 +3616,11 @@ namespace CodeCompletion
                     }
                 }
 
-            // считаем основной модуль идущим первым в списке EVA
-            var language = Languages.Facade.LanguageProvider.Instance.Languages.Find(lang => lang.SystemUnitNames.First() == unitName);
+            // Добавляем стандартные имена языка  EVA
+            AddStandardNamesFictiveUnitAsUsedUnit(cur_scope);
 
-            if (language != null)
-            {
-                // добавление стандартных типов можно делать в отдельный фиктивный модуль, как в основном компиляторе
-                // это позволит работать директиве DisableStandardUnits, а также не будет засорять сам стандартный модуль типами EVA
-                add_standart_types(entry_scope, language.LanguageIntellisenseSupport);
-
-                if (language == Languages.Facade.LanguageProvider.Instance.MainLanguage)
-                {
-                    AddPascalStandardProcedures();
-                }
-            }
-
-            CodeCompletionController.comp_modules[_unit_module.file_name] = this.converter;
+            if (converter.PublishModule)
+                CodeCompletionController.comp_modules[_unit_module.file_name] = this.converter;
 
             if (!existed_ns)
             {
@@ -2692,13 +3643,17 @@ namespace CodeCompletion
                 }
             }
 
+            // Далее импортирумые пользовательские модули компилируются в обратном порядке, стандартные модули в порядке описания
+
             List<string> usedUnitsNames = new List<string>();
 
             interface_node _interface_node = _unit_module.interface_part;
 
             if (_interface_node.uses_modules != null)
             {
-                usedUnitsNames = _interface_node.uses_modules.units.Select(unit => unit.name.idents[0].name).ToList();
+                usedUnitsNames = _interface_node.uses_modules.units
+                    .Where(unit => unit.name.idents.Count == 1)
+                    .Select(unit => unit.name.idents[0].name).ToList();
 
                 (cur_scope as InterfaceUnitScope).uses_source_range = get_location(_interface_node.uses_modules);
 
@@ -2714,7 +3669,7 @@ namespace CodeCompletion
             // компиляция зависимостей из конструкций import и from import
             if (cur_scope != null && _unit_module.initialization_part != null)
             {
-                CompileImportedDependencies(_unit_module.initialization_part, _unit_module.file_name, ns_cache, usedUnitsNames, currentUnitLanguage);
+                CompileImportedDependencies(_unit_module.initialization_part, cur_scope, _unit_module.file_name, ns_cache, currentUnitLanguage);
             }
 
             StringComparer comparer = currentUnitLanguage.CaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
@@ -2729,7 +3684,7 @@ namespace CodeCompletion
                 }
             }
 
-            if (currentUnitLanguage.LanguageIntellisenseSupport.ApplySyntaxTreeConvertersForIntellisense 
+            if (currentUnitLanguage.LanguageIntellisenseSupport.ApplySyntaxTreeConvertersForIntellisense
                 && currentUnitLanguage.LanguageInformation.SyntaxTreeIsConvertedAfterUsedModulesCompilation)
             {
                 var namesFromUsedUnits = CollectNamesFromUsedUnits(cur_scope);
@@ -2741,7 +3696,7 @@ namespace CodeCompletion
                     _unit_module = (unit_module)converter.ConvertAfterUsedModulesCompilation(_unit_module, true, in artifacts);
                 }
             }
-            
+
 
             DateTime start_time = DateTime.Now;
 
@@ -2801,6 +3756,23 @@ namespace CodeCompletion
                 cur_scope = tmp;
             }
 
+        }
+
+        /// <summary>
+        /// Добавление в scopeToAdd использования фиктивного модуля со стандартными именами языка
+        /// </summary>
+        private void AddStandardNamesFictiveUnitAsUsedUnit(SymScope scopeToAdd)
+        {
+            var standardNamesUnit = new InterfaceUnitScope(new SymInfo(StringConstants.fictiveStandardNamesUnitName, SymbolKind.Namespace, ""), null);
+
+            add_standart_types(standardNamesUnit, currentUnitLanguage.LanguageIntellisenseSupport);
+
+            if (currentUnitLanguage == Languages.Facade.LanguageProvider.Instance.MainLanguage)
+            {
+                AddPascalStandardProcedures(standardNamesUnit);
+            }
+
+            scopeToAdd.AddUsedUnit(standardNamesUnit);
         }
 
         private Dictionary<string, Dictionary<string, bool>> CollectNamesFromUsedUnits(SymScope currentUnitScope)
@@ -2870,13 +3842,17 @@ namespace CodeCompletion
         
         private void AddStandardUnit(string unitName, Languages.Facade.ILanguage currentUnitLanguage)
         {
-            string unitPath = CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage);
+            string unitPath = CodeCompletionController.comp?.CompilerOptions.StandardLibrarySourceDirectory != null &&
+                !string.IsNullOrEmpty(doc_name)
+                ? CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage,
+                    Path.GetDirectoryName(Path.GetFullPath(doc_name)))
+                : CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage);
             if (unitPath != null)
             {
                 DomConverter dc = CodeCompletionController.comp_modules[unitPath] as DomConverter;
                 if (dc == null)
                 {
-                    CodeCompletionController ccc = new CodeCompletionController();
+                    CodeCompletionController ccc = this.converter.controller.CreateDependencyController();
                     dc = ccc.CompileAllIfNeed(unitPath, true);
                     //dc.CompileAllIfNeed(unit_name);
                     if (dc.visitor != null && dc.visitor.entry_scope != null)
@@ -2956,7 +3932,7 @@ namespace CodeCompletion
                             
                             if (unit_name != null)
                             {
-                                IntellisensePCUReader pcu_rdr = new IntellisensePCUReader();
+                                IntellisensePCUReader pcu_rdr = this.converter.controller.CreatePcuReader();
                                 SymScope ss = pcu_rdr.GetUnit(unit_name);
                                 UnitDocCache.Load(ss, unit_name);
                                 cur_scope.AddUsedUnit(ss);
@@ -3008,7 +3984,7 @@ namespace CodeCompletion
         private void CompileUnit(string unit_name, SymScope cur_scope)
         {
             var dc = (DomConverter)CodeCompletionController.comp_modules[unit_name] 
-                ?? new CodeCompletionController().CompileAllIfNeed(unit_name, true);
+                ?? this.converter.controller.CreateDependencyController().CompileAllIfNeed(unit_name, true);
 
             if (dc.visitor != null)
             {
@@ -3046,6 +4022,8 @@ namespace CodeCompletion
         {
             try
             {
+                var comparer = currentUnitLanguage.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
                 // на случай имен модулей, отличающихся от имен файла  EVA
                 string realName = GetRealNameForModule(importedName);
 
@@ -3055,12 +4033,12 @@ namespace CodeCompletion
                 if (unit_name != null)
                 {
                     DomConverter dc = (DomConverter)CodeCompletionController.comp_modules[unit_name]
-                        ?? new CodeCompletionController().CompileAllIfNeed(unit_name, true);
+                        ?? this.converter.controller.CreateDependencyController().CompileAllIfNeed(unit_name, true);
        
                     if (dc.visitor != null)
                     {
                         dc.visitor.entry_scope.InitAssemblies();
-                        AddImportedNamesToCurScope(importStatement, asStatementsList, cur_scope, importedName, dc.visitor.entry_scope);
+                        AddImportedNamesToCurScope(importStatement, asStatementsList, cur_scope, importedName, dc.visitor.entry_scope, comparer);
                     }
                 }
                 else
@@ -3069,10 +4047,10 @@ namespace CodeCompletion
 
                     if (unit_name != null)
                     {
-                        IntellisensePCUReader pcu_rdr = new IntellisensePCUReader();
+                        IntellisensePCUReader pcu_rdr = this.converter.controller.CreatePcuReader();
                         SymScope ss = pcu_rdr.GetUnit(unit_name);
                         UnitDocCache.Load(ss, unit_name);
-                        AddImportedNamesToCurScope(importStatement, asStatementsList, cur_scope, importedName, ss);
+                        AddImportedNamesToCurScope(importStatement, asStatementsList, cur_scope, importedName, ss, comparer);
                     }
                 }
 
@@ -3086,17 +4064,21 @@ namespace CodeCompletion
             }
         }
 
-        private static void AddImportedNamesToCurScope(statement importStatement, as_statement_list asStatementsList, SymScope currentScope, string importedModuleName, SymScope importedModuleScope)
+        private static void AddImportedNamesToCurScope(statement importStatement, as_statement_list asStatementsList, SymScope currentScope, string importedModuleName, SymScope importedModuleScope, StringComparison comparer)
         {
-            int fictiveUnitIndex = currentScope.used_units.FindIndex(unit => unit.Name == importedModuleName);
-
-            SymScope fictiveUnit = fictiveUnitIndex > -1 ? currentScope.used_units[fictiveUnitIndex] : null;
-
             if (importStatement is import_statement import)
             {
+                int fictiveUnitIndex = currentScope.used_units.FindIndex(unit => unit.Name.Equals(importedModuleName + "?ModuleName", comparer));
+
+                SymScope fictiveUnit = fictiveUnitIndex > -1 ? currentScope.used_units[fictiveUnitIndex] : null;
+
                 if (fictiveUnit == null)
                 {
-                    fictiveUnit = new InterfaceUnitScope(new SymInfo(importedModuleName, SymbolKind.Namespace, ""), null);    
+                    fictiveUnit = new InterfaceUnitScope(new SymInfo(importedModuleName + "?ModuleName", SymbolKind.Namespace, ""), null);
+                    // TODO: настроить копирование   EVA
+                    fictiveUnit.file_name = importedModuleScope.file_name;
+                    fictiveUnit.used_units = importedModuleScope.used_units;
+                    ((InterfaceUnitScope)fictiveUnit).impl_scope = ((InterfaceUnitScope)importedModuleScope).impl_scope;
                     currentScope.AddUsedUnit(fictiveUnit);
                 }
 
@@ -3112,6 +4094,10 @@ namespace CodeCompletion
             }
             else if (importStatement is from_import_statement fromImport)
             {
+                int fictiveUnitIndex = currentScope.used_units.FindIndex(unit => unit.Name.Equals(importedModuleName, comparer));
+
+                SymScope fictiveUnit = fictiveUnitIndex > -1 ? currentScope.used_units[fictiveUnitIndex] : null;
+
                 if (fromImport.is_star)
                 {
                     if (fictiveUnit != null)
@@ -3124,6 +4110,10 @@ namespace CodeCompletion
                     if (fictiveUnit == null)
                     {
                         fictiveUnit = new InterfaceUnitScope(new SymInfo(importedModuleName, SymbolKind.Namespace, ""), null);
+                        // TODO: настроить копирование   EVA
+                        fictiveUnit.file_name = importedModuleScope.file_name;
+                        fictiveUnit.used_units = importedModuleScope.used_units;
+                        ((InterfaceUnitScope)fictiveUnit).impl_scope = ((InterfaceUnitScope)importedModuleScope).impl_scope;
                         currentScope.AddUsedUnit(fictiveUnit);
                     }
                     
@@ -3145,7 +4135,11 @@ namespace CodeCompletion
         public override void visit(program_module _program_module)
         {
             //Assembly _as = System.Reflection.Assembly.LoadFrom(get_assembly_path("mscorlib.dll",_program_module.file_name));
+#if PABCNET_MODERN
+            string path = typeof(object).Assembly.Location;
+#else
             string path = get_assembly_path("mscorlib.dll", _program_module.file_name);
+#endif
             System.Reflection.Assembly _as = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
             List<string> namespaces = new List<string>();
             PascalABCCompiler.NetHelper.NetHelper.init_namespaces(_as);
@@ -3161,7 +4155,16 @@ namespace CodeCompletion
             //PascalABCCompiler.NetHelper.NetScope ns=new PascalABCCompiler.NetHelper.NetScope(unl,_as,tcst);
             InterfaceUnitScope unit_scope = null;
             cur_scope = unit_scope = new InterfaceUnitScope(new SymInfo(_program_module.program_name != null ? _program_module.program_name.prog_name.name : "", SymbolKind.Namespace, "program"), null);
-            CodeCompletionController.comp_modules[_program_module.file_name] = this.converter;
+#if PABCNET_MODERN
+            AddNetCoreSystemReferences(unit_scope, namespaces, _as,
+                CompletionAssemblyPaths);
+            AddNetCorePlatformReferences(unit_scope, namespaces, _as, _program_module.compiler_directives);
+#else
+            AddFrameworkCoreReferences(unit_scope);
+            AddFrameworkPlatformReferences(unit_scope, namespaces, _program_module.compiler_directives);
+#endif
+            if (converter.PublishModule)
+                CodeCompletionController.comp_modules[_program_module.file_name] = this.converter;
             Stack<Position> regions_stack = new Stack<Position>();
             if (CodeCompletionController.comp != null && CodeCompletionController.comp.CompilerOptions.CurrentProject != null && CodeCompletionController.comp.CompilerOptions.CurrentProject.ContainsSourceFile(_program_module.file_name))
             {
@@ -3183,12 +4186,14 @@ namespace CodeCompletion
                     if (dir == null)
                         File.AppendAllText("log.txt", "dir == null" + Environment.NewLine + _program_module.compiler_directives.Count + Environment.NewLine);
 #endif
-                    if (dir.Name.text.ToLower() == "reference")
+                    if (string.Equals(dir.Name.text, StringConstants.compiler_directive_reference,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         try
                         {
                             //System.Reflection.Assembly assm = System.Reflection.Assembly.LoadFrom(get_assembly_path(dir.Directive.text,_program_module.file_name));
                             path = get_assembly_path(dir.Directive.text, _program_module.file_name);
+                            converter.HoverSnapshot?.Track(path);
                             System.Reflection.Assembly assm = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
                             if (assm != null)
                             {
@@ -3196,6 +4201,12 @@ namespace CodeCompletion
                                 AssemblyDocCache.Load(assm, path);
                                 namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(assm));
                                 unit_scope.AddReferencedAssembly(assm);
+#if PABCNET_MODERN
+                                if (!StringConstants.netSystemLibraries.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                                    && PascalABCCompiler.NetHelper.NetCoreSystemReferences.IsRuntimeAssembly(path))
+                                    AddNetCoreSystemReferences(unit_scope, namespaces, _as,
+                                        PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetFacadeAssemblyPaths(Path.GetFileName(path)));
+#endif
                             }
                         }
                         catch (Exception e)
@@ -3204,13 +4215,15 @@ namespace CodeCompletion
                         }
                     }
                     else
-                    if (dir.Name.text.ToLower() == "region")
+                    if (string.Equals(dir.Name.text, StringConstants.compiler_directive_region,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         if (cur_scope.regions == null)
                             cur_scope.regions = new List<Position>();
                         regions_stack.Push(new Position(dir.source_context.begin_position.line_num, dir.source_context.begin_position.column_num, dir.source_context.end_position.line_num, dir.source_context.end_position.column_num, dir.source_context.FileName, dir.Directive.text));
                     }
-                    else if (dir.Name.text.ToLower() == "endregion")
+                    else if (string.Equals(dir.Name.text, StringConstants.compiler_directive_endregion,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         if (regions_stack.Count > 0)
                         {
@@ -3221,7 +4234,8 @@ namespace CodeCompletion
                             }
                         }
                     }
-                    else if (dir.Name.text.ToLower() == "includenamespace")
+                    else if (string.Equals(dir.Name.text, StringConstants.compiler_directive_include_namespace,
+                        StringComparison.OrdinalIgnoreCase))
                     {
                         string directive = dir.Directive.text.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
                         Compiler.TryThrowInvalidPath(directive, dir.source_context);
@@ -3254,13 +4268,16 @@ namespace CodeCompletion
                 DomConverter dc = CodeCompletionController.comp_modules[file] as DomConverter;
                 if (dc == null)
                 {
-                    dc = new CodeCompletionController().CompileAllIfNeed(file, true);
+                    dc = this.converter.controller.CreateDependencyController().CompileAllIfNeed(file, true);
                 }
                 if (dc.visitor != null)
                 {
 
                 }
             }
+
+            // Добавляем стандартные имена языка  EVA
+            AddStandardNamesFictiveUnitAsUsedUnit(cur_scope);
 
             if (currentUnitLanguage.LanguageIntellisenseSupport.ApplySyntaxTreeConvertersForIntellisense)
             {
@@ -3270,11 +4287,15 @@ namespace CodeCompletion
                 }
             }
 
+            // Далее импортирумые пользовательские модули компилируются в обратном порядке, стандартные модули в порядке описания
+
             List<string> usedUnitsNames = new List<string>();
 
             if (_program_module.used_units != null)
             {
-                usedUnitsNames = _program_module.used_units.units.Select(unit => unit.name.idents[0].name).ToList();
+                usedUnitsNames = _program_module.used_units.units
+                    .Where(unit => unit.name.idents.Count == 1)
+                    .Select(unit => unit.name.idents[0].name).ToList();
 
                 unit_scope.uses_source_range = get_location(_program_module.used_units);
 
@@ -3290,7 +4311,7 @@ namespace CodeCompletion
             // компиляция зависимостей из конструкций import и from import
             if (cur_scope != null && _program_module.program_block.program_code != null)
             {
-                CompileImportedDependencies(_program_module.program_block.program_code, _program_module.file_name, ns_cache, usedUnitsNames, currentUnitLanguage);
+                CompileImportedDependencies(_program_module.program_block.program_code, cur_scope, _program_module.file_name, ns_cache, currentUnitLanguage);
             }
 
             StringComparer comparer = currentUnitLanguage.CaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
@@ -3361,7 +4382,100 @@ namespace CodeCompletion
             }
         }
 
-        private void CompileImportedDependencies(statement_list statementList, string fileName, Hashtable ns_cache, List<string> usedUnitNames, Languages.Facade.ILanguage currentUnitLanguage)
+#if PABCNET_LEGACY
+        private static void AddFrameworkPlatformReferences(InterfaceUnitScope unitScope,
+            List<string> namespaces, IEnumerable<PascalABCCompiler.SyntaxTree.compiler_directive> directives)
+        {
+            if (directives == null)
+                return;
+            foreach (var directive in directives)
+            {
+                if (!string.Equals(directive.Name.text, StringConstants.compiler_directive_platform,
+                    StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string[] libraries;
+                if (string.Equals(directive.Directive.text, "wpf", StringComparison.OrdinalIgnoreCase))
+                    libraries = new[] { "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll" };
+                else
+                    continue;
+                foreach (string library in libraries)
+                {
+                    string path = Compiler.get_assembly_path("%GAC%\\" + library, true);
+                    if (path == null)
+                        continue;
+                    Assembly assembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
+                    if (assembly == null)
+                        continue;
+                    AddFrameworkReference(unitScope, assembly, path);
+                    namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(assembly));
+                }
+            }
+        }
+
+        private void AddFrameworkCoreReferences(InterfaceUnitScope unitScope)
+        {
+            if (currentUnitLanguage != Languages.Facade.LanguageProvider.Instance.MainLanguage)
+                return;
+            AddFrameworkReference(unitScope, typeof(Enumerable).Assembly);
+            string numericsPath = Compiler.get_assembly_path("System.Numerics.dll", true);
+            if (numericsPath != null)
+                AddFrameworkReference(unitScope, PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(numericsPath), numericsPath);
+        }
+
+        private static void AddFrameworkReference(InterfaceUnitScope unitScope, Assembly assembly, string path = null)
+        {
+            if (assembly == null)
+                return;
+            PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assembly);
+            // Assemblies loaded from bytes have no Location on Mono.
+            string documentationPath = path ?? assembly.Location;
+            if (!string.IsNullOrEmpty(documentationPath))
+                AssemblyDocCache.Load(assembly, documentationPath);
+            unitScope.AddReferencedAssembly(assembly);
+        }
+#endif
+
+#if PABCNET_MODERN
+        private static readonly IReadOnlyList<string> CompletionAssemblyPaths =
+            PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetAssemblyPaths(
+                PascalABCCompiler.NetHelper.NetCoreSystemReferences.RootAssemblyNames.Concat(new[] { "System.Linq.Parallel.dll" }));
+
+        private void AddNetCorePlatformReferences(InterfaceUnitScope unitScope,
+            List<string> namespaces, Assembly coreLibrary,
+            IEnumerable<PascalABCCompiler.SyntaxTree.compiler_directive> directives)
+        {
+            if (converter.WpfReferences != null)
+                namespaces.AddRange(PascalABCCompiler.NetHelper.WpfTypeIndex.Namespaces);
+            if (directives == null) return;
+            foreach (var directive in directives)
+                if (string.Equals(directive.Name.text, StringConstants.compiler_directive_platform,
+                    StringComparison.OrdinalIgnoreCase) && !(converter.WpfReferences != null &&
+                    string.Equals(directive.Directive.text, "wpf", StringComparison.OrdinalIgnoreCase)))
+                    AddNetCoreSystemReferences(unitScope, namespaces, coreLibrary,
+                        PascalABCCompiler.NetHelper.NetCoreSystemReferences.GetPlatformAssemblyPaths(directive.Directive.text));
+        }
+
+        private static void AddNetCoreSystemReferences(
+            InterfaceUnitScope unitScope,
+            List<string> namespaces,
+            Assembly coreLibrary,
+            IEnumerable<string> assemblyPaths)
+        {
+            foreach (string path in assemblyPaths)
+            {
+                Assembly assembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(path);
+                if (assembly == null || assembly == coreLibrary)
+                    continue;
+
+                PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assembly);
+                AssemblyDocCache.Load(assembly, path);
+                namespaces.AddRange(PascalABCCompiler.NetHelper.NetHelper.GetNamespaces(assembly));
+                unitScope.AddReferencedAssembly(assembly);
+            }
+        }
+#endif
+
+        private void CompileImportedDependencies(statement_list statementList, SymScope cur_scope, string fileName, Hashtable ns_cache, Languages.Facade.ILanguage currentUnitLanguage)
         {
             var importStatements = statementList.list.Where(st => st is import_statement || st is from_import_statement);
 
@@ -3374,17 +4488,20 @@ namespace CodeCompletion
                         CompileImportedUnit(unitNode.name, import, import.modules_names,
                             Path.GetDirectoryName(fileName),
                             cur_scope, unl, currentUnitLanguage);
-
-                        usedUnitNames.Add(unitNode.name);
                     }
                 }
                 else if (importStatement is from_import_statement fromImport)
                 {
-                    CompileImportedUnit(fromImport.module_name.name, fromImport, fromImport.imported_names,
-                        Path.GetDirectoryName(fileName),
-                        cur_scope, unl, currentUnitLanguage);
+                    var comparer = currentUnitLanguage.CaseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-                    usedUnitNames.Add(fromImport.module_name.name);
+                    // Стандартные модули подсоединятся автоматически (import в другой ветке в любом случае нужен)
+                    if (currentUnitLanguage.SystemUnitNames.Contains(cur_scope.Name, comparer)
+                        || !currentUnitLanguage.SystemUnitNames.Contains(fromImport.module_name.name, comparer))
+                    {
+                        CompileImportedUnit(fromImport.module_name.name, fromImport, fromImport.imported_names,
+                            Path.GetDirectoryName(fileName),
+                            cur_scope, unl, currentUnitLanguage);
+                    }
                 }
             }
         }
@@ -3392,24 +4509,24 @@ namespace CodeCompletion
         private void add_standart_types(SymScope cur_scope, ILanguageIntellisenseSupport languageIntellisenseSupport)
         {
 
-            var standardTypesData = new List<Tuple<PascalABCCompiler.Parsers.KeywordKind, CompiledScope>>()
+            var standardTypesData = new List<Tuple<KeywordKind, CompiledScope>>()
             {
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.ObjectType, TypeTable.obj_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.IntType, TypeTable.int_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.DoubleType, TypeTable.real_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.StringType, TypeTable.string_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.CharType, TypeTable.char_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.BoolType, TypeTable.bool_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.ByteType, TypeTable.byte_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.ShortType, TypeTable.int16_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.SByteType, TypeTable.sbyte_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.UShortType, TypeTable.uint16_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.UIntType, TypeTable.uint32_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.Int64Type, TypeTable.int64_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.UIntType, TypeTable.uint32_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.UInt64Type, TypeTable.uint64_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.FloatType, TypeTable.float_type),
-                Tuple.Create(PascalABCCompiler.Parsers.KeywordKind.PointerType, TypeTable.ptr_type)
+                Tuple.Create(KeywordKind.ObjectType, TypeTable.obj_type),
+                Tuple.Create(KeywordKind.IntType, TypeTable.int_type),
+                Tuple.Create(KeywordKind.DoubleType, TypeTable.real_type),
+                Tuple.Create(KeywordKind.StringType, TypeTable.string_type),
+                Tuple.Create(KeywordKind.CharType, TypeTable.char_type),
+                Tuple.Create(KeywordKind.BoolType, TypeTable.bool_type),
+                Tuple.Create(KeywordKind.ByteType, TypeTable.byte_type),
+                Tuple.Create(KeywordKind.ShortType, TypeTable.int16_type),
+                Tuple.Create(KeywordKind.SByteType, TypeTable.sbyte_type),
+                Tuple.Create(KeywordKind.UShortType, TypeTable.uint16_type),
+                Tuple.Create(KeywordKind.UIntType, TypeTable.uint32_type),
+                Tuple.Create(KeywordKind.Int64Type, TypeTable.int64_type),
+                Tuple.Create(KeywordKind.UIntType, TypeTable.uint32_type),
+                Tuple.Create(KeywordKind.UInt64Type, TypeTable.uint64_type),
+                Tuple.Create(KeywordKind.FloatType, TypeTable.float_type),
+                Tuple.Create(KeywordKind.PointerType, TypeTable.ptr_type)
             };
 
             foreach (var data in standardTypesData)
@@ -3428,28 +4545,28 @@ namespace CodeCompletion
             }
         }
 
-        public void AddPascalStandardProcedures()
+        public void AddPascalStandardProcedures(SymScope scopeToAdd)
         {
             ProcScope ps = new ProcScope(StringConstants.set_length_procedure_name, null);
             ps.AddParameter(new ElementScope(new SymInfo("arr", SymbolKind.Parameter, "arr"), new ArrayScope(), null, ps));
             ps.parameters[0].param_kind = parametr_kind.var_parametr;
             ps.AddParameter(new ElementScope(new SymInfo("length", SymbolKind.Parameter, "length"), TypeTable.int_type, null, ps));
             ps.Complete();
-            cur_scope.AddName(StringConstants.set_length_procedure_name, ps);
-            cur_scope.AddName(StringConstants.true_const_name, new ElementScope(new SymInfo(StringConstants.true_const_name, SymbolKind.Constant, StringConstants.true_const_name), TypeTable.bool_type, true, null));
-            cur_scope.AddName(StringConstants.false_const_name, new ElementScope(new SymInfo(StringConstants.false_const_name, SymbolKind.Constant, StringConstants.false_const_name), TypeTable.bool_type, false, null));
+            scopeToAdd.AddName(StringConstants.set_length_procedure_name, ps);
+            scopeToAdd.AddName(StringConstants.true_const_name, new ElementScope(new SymInfo(StringConstants.true_const_name, SymbolKind.Constant, StringConstants.true_const_name), TypeTable.bool_type, true, null));
+            scopeToAdd.AddName(StringConstants.false_const_name, new ElementScope(new SymInfo(StringConstants.false_const_name, SymbolKind.Constant, StringConstants.false_const_name), TypeTable.bool_type, false, null));
             ps = new ProcScope(StringConstants.new_procedure_name, null);
             ElementScope prm = new ElementScope(new SymInfo("p", SymbolKind.Parameter, "p"), TypeTable.ptr_type, null, ps);
             prm.param_kind = parametr_kind.var_parametr;
             ps.AddParameter(prm);
             ps.Complete();
-            cur_scope.AddName(StringConstants.new_procedure_name, ps);
+            scopeToAdd.AddName(StringConstants.new_procedure_name, ps);
             ps = new ProcScope(StringConstants.dispose_procedure_name, null);
             prm = new ElementScope(new SymInfo("p", SymbolKind.Parameter, "p"), TypeTable.ptr_type, null, ps);
             prm.param_kind = parametr_kind.var_parametr;
             ps.AddParameter(prm);
             ps.Complete();
-            cur_scope.AddName(StringConstants.dispose_procedure_name, ps);
+            scopeToAdd.AddName(StringConstants.dispose_procedure_name, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.int16_type, null, ps);
@@ -3457,7 +4574,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.uint16_type, null, ps);
@@ -3465,7 +4582,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.sbyte_type, null, ps);
@@ -3473,7 +4590,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.int64_type, null, ps);
@@ -3481,7 +4598,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.uint64_type, null, ps);
@@ -3489,7 +4606,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
 
             ps = new ProcScope(StringConstants.IncProcedure, null);
             prm = new ElementScope(new SymInfo("i", SymbolKind.Parameter, "i"), TypeTable.uint32_type, null, ps);
@@ -3497,7 +4614,7 @@ namespace CodeCompletion
             ps.AddParameter(prm);
             ps.Complete();
             ps.si.not_include = true;
-            cur_scope.AddName(StringConstants.IncProcedure, ps);
+            scopeToAdd.AddName(StringConstants.IncProcedure, ps);
         }
 
         public override void visit(hex_constant _hex_constant)
@@ -3609,6 +4726,7 @@ namespace CodeCompletion
 						else if (returned_scope is ElementScope)
 						{
                             ElementScope es = returned_scope as ElementScope;
+                            RecordSemanticBinding((ident)_dot_node.right, es);
 							this.cnst_val.prim_val = es.cnst_val;
 							returned_scope = es.sc;
                             if (es.IsIndexedProperty)
@@ -3924,16 +5042,20 @@ namespace CodeCompletion
                         return good_procs[i].GetInstance(arg_types2);
             if (good_procs.Count == 0)
             {
-                for (int i = 0; i < meths.Length; i++)
+                // A lambda can still be incompatible with an open delegate type.
+                // In that case prefer an overload with the supplied argument count.
+                var sameArity = new List<ProcScope>();
+                foreach (var method in meths)
                 {
-                    if (meths[i] is ProcScope)
+                    if (obj != null && method is ProcScope proc && !proc.IsStatic)
                     {
-                        if (obj != null && !(meths[i] as ProcScope).IsStatic)
-                        {
-                            good_procs.Add(meths[i] as ProcScope);
-                        }
+                        good_procs.Add(proc);
+                        if (proc.parameters.Count == arg_types.Count + (proc.IsExtension ? 1 : 0))
+                            sameArity.Add(proc);
                     }
                 }
+                if (sameArity.Count != 0)
+                    good_procs = sameArity;
             }
             /*if (good_procs.Count == 0)
             {
@@ -3956,9 +5078,10 @@ namespace CodeCompletion
                     if (!obj_instanced && obj.GetElementType() != null && good_procs[0].IsExtension && !(good_procs[0].parameters[0].sc is TemplateParameterScope))
                         obj = obj.GetElementType();
                     arg_types2.Insert(0, obj);
-                    arg_types.Insert(0, obj);
+                    var argumentsWithReceiver = new List<SymScope> { obj };
+                    argumentsWithReceiver.AddRange(arg_types);
                     for (int i = 0; i < good_procs.Count; i++)
-                        if (DomSyntaxTreeVisitor.is_good_exact_overload(good_procs[i] as ProcScope, arg_types))
+                        if (DomSyntaxTreeVisitor.is_good_exact_overload(good_procs[i] as ProcScope, argumentsWithReceiver))
                             return good_procs[i].GetInstance(arg_types2);
                 }
                 
@@ -3981,6 +5104,7 @@ namespace CodeCompletion
             this.cnst_val.prim_val = null;
             SymScope[] names = returned_scopes.ToArray();
             List<expression> parameters = new List<expression>();
+            ArrayScope arrayReceiver = null;
             TypeScope obj = null;
             bool obj_instanced = false;
             if (names.Length > 0 && names[0] is TypeScope)
@@ -3998,6 +5122,7 @@ namespace CodeCompletion
                     {
                         (_method_call.dereferencing_value as dot_node).left.visit(this);
                         obj = returned_scope as TypeScope;
+                        arrayReceiver = obj as ArrayScope;
                         if (obj != null && proc.parameters != null && proc.parameters.Count > 0 && !(proc.parameters[0].sc is TemplateParameterScope || proc.parameters[0].sc is UnknownScope))
                         {
                             TypeScope param_type = proc.parameters[0].sc as TypeScope;
@@ -4028,6 +5153,8 @@ namespace CodeCompletion
             List<TypeScope> lambda_types = new List<TypeScope>();
             List<SymScope> param_types = new List<SymScope>();
             ProcScope ps = select_method(names, null, null, obj, obj_instanced, param_types, parameters.ToArray());
+            if (arrayReceiver != null)
+                ps = ps?.BindArrayReceiver(arrayReceiver);
             bool has_lambda = false;
 
             if (_method_call.parameters != null && ps != null)
@@ -4045,11 +5172,15 @@ namespace CodeCompletion
                         disable_lambda_compilation = tmp_disable_lambda_compilation;
                         awaitedProcType = tmp_awaitedProcType;
                         has_lambda = true;
-                        param_types[obj == null ? i : i + 1] = returned_scope;
+                        param_types[i] = returned_scope;
                     }
                 }
             if (has_lambda)
+            {
                 ps = select_method(names, null, null, obj, obj_instanced, param_types, parameters.ToArray());
+                if (arrayReceiver != null)
+                    ps = ps?.BindArrayReceiver(arrayReceiver);
+            }
             returned_scopes.Clear();
 
             if (ps != null)
@@ -4074,7 +5205,7 @@ namespace CodeCompletion
                 else
                     returned_scope = null;
             }
-            else if (names.Length > 0)
+            else
             {
                 returned_scope = null;
                 foreach (SymScope ss in names)
@@ -4366,18 +5497,27 @@ namespace CodeCompletion
                 }
                     
             }
-                
+            
+            var baseScope = returned_scope as TypeScope;
+
+            // Если это интерфейс, то базовый класс задаем равным null
+            if (_class_definition.keyword == class_keyword.Interface)
+                baseScope = null;
+            // Если наследников нет или первым наследником указан интерфейс, то базовый класс задаем равным object   EVA
+            else if (baseScope == null || baseScope.ElemKind == SymbolKind.Interface)
+                baseScope = TypeTable.obj_type;
+
             if (ss == null || !(ss.members != null && ss.members.Count == 0) && !parse_only_class_headers && !parse_only_method_bodies)
             {
                 if (_class_definition.keyword == class_keyword.Record)
                 {
-                    ss = new TypeScope(SymbolKind.Struct, cur_scope, returned_scope);
+                    ss = new TypeScope(SymbolKind.Struct, cur_scope, baseScope);
                     if (cur_type_name == null)
                         cur_type_name = "$record";
                 }
                 else if (_class_definition.keyword == class_keyword.Class)
                 {
-                    ss = new TypeScope(SymbolKind.Class, cur_scope, returned_scope);
+                    ss = new TypeScope(SymbolKind.Class, cur_scope, baseScope);
                     if ((_class_definition.attribute & class_attribute.Sealed) == class_attribute.Sealed)
                         ss.is_final = true;
                     if ((_class_definition.attribute & class_attribute.Abstract) == class_attribute.Abstract)
@@ -4387,17 +5527,17 @@ namespace CodeCompletion
                 }
                 else if (_class_definition.keyword == class_keyword.Interface || _class_definition.keyword == class_keyword.TemplateInterface)
                 {
-                    ss = new TypeScope(SymbolKind.Interface, cur_scope, returned_scope);
+                    ss = new TypeScope(SymbolKind.Interface, cur_scope, baseScope);
                     if (cur_type_name == null) cur_type_name = "$interface";
                 }
                 else if (_class_definition.keyword == class_keyword.TemplateClass)
                 {
-                    ss = new TypeScope(SymbolKind.Class, cur_scope, returned_scope);
+                    ss = new TypeScope(SymbolKind.Class, cur_scope, baseScope);
                     if (cur_type_name == null) cur_type_name = "$class";
                 }
                 else if (_class_definition.keyword == class_keyword.TemplateRecord)
                 {
-                    ss = new TypeScope(SymbolKind.Struct, cur_scope, returned_scope);
+                    ss = new TypeScope(SymbolKind.Struct, cur_scope, baseScope);
                     if (cur_type_name == null) cur_type_name = "$record";
                 }
                 if (ss != null)
@@ -4411,13 +5551,11 @@ namespace CodeCompletion
             }
             else
             {
-                ss.baseScope = returned_scope as TypeScope;
+                ss.baseScope = baseScope;
                 if ((_class_definition.attribute & class_attribute.Sealed) == class_attribute.Sealed)
                     ss.is_final = true;
                 if ((_class_definition.attribute & class_attribute.Abstract) == class_attribute.Abstract)
                     ss.is_abstract = true;
-                if (ss.baseScope == null)
-                    ss.baseScope = TypeTable.obj_type;
             }
             if ((_class_definition.attribute & class_attribute.Static) == class_attribute.Static)
             {
@@ -4425,20 +5563,15 @@ namespace CodeCompletion
                 ss.si.is_static = true;
             }
                 
-            int num = 0;
-            if (_class_definition.keyword != class_keyword.Interface)
-                num = 1;
-            else
-                ss.baseScope = null;
             if (parse_only_class_headers)
             {
                 returned_scope = ss;
                 return;
             }
                 
-            if (_class_definition.class_parents != null && _class_definition.class_parents.types.Count > num)
+            if (_class_definition.class_parents != null)
             {
-                for (int i = num; i < _class_definition.class_parents.types.Count; i++)
+                for (int i = 0; i < _class_definition.class_parents.types.Count; i++)
                 {
                     _class_definition.class_parents.types[i].visit(this);
                     if (returned_scope != null && returned_scope is TypeScope && has_cyclic_inheritance(returned_scope as TypeScope))
@@ -4459,12 +5592,12 @@ namespace CodeCompletion
                 if (_class_definition.template_args != null)
                 {
                     foreach (ident id in _class_definition.template_args.idents)
-                        ss.AddGenericParameter(id.name, get_location(id));
+                        ss.AddGenericParameter(id.name, get_location(id), FormatWhereConstraints(_class_definition.where_section, id.name));
                 }
                 else if (template_args != null)
                 {
                     foreach (ident id in template_args.idents)
-                        ss.AddGenericParameter(id.name, get_location(id));
+                        ss.AddGenericParameter(id.name, get_location(id), FormatWhereConstraints(_class_definition.where_section, id.name));
                 }
             }
             
@@ -4582,13 +5715,24 @@ namespace CodeCompletion
             cur_scope = tmp;
         }
 
+        private void VisitTupleType(enum_type_definition tupleType)
+        {
+            // Сохраняем типы элементов, в том числе вложенных кортежей и параметров типа.
+            var elementTypes = new List<TypeScope>();
+            foreach (var element in tupleType.enumerators.enumerators)
+            {
+                returned_scope = null;
+                element.name.visit(this);
+                elementTypes.Add(returned_scope is ProcScope procedure
+                    ? new ProcType(procedure)
+                    : returned_scope as TypeScope ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
+            }
+            returned_scope = TypeTable.GetTupleType(elementTypes);
+        }
+
         public override void visit(enum_type_definition _enum_type_definition)
         {
             bool is_tuple = false;
-            template_type_reference tuple = new template_type_reference();
-            tuple.name = new named_type_reference(new ident_list(new ident("System"), new ident("Tuple")).idents);
-            template_param_list tpl = new template_param_list();
-            tuple.params_list = tpl;
             if (_enum_type_definition.enumerators != null)
                 foreach (enumerator en in _enum_type_definition.enumerators.enumerators)
                 {
@@ -4612,11 +5756,10 @@ namespace CodeCompletion
                             }
                         }
                     }
-                    tpl.Add(en.name);
                 }
             if (is_tuple)
             {
-                tuple.visit(this);
+                VisitTupleType(_enum_type_definition);
                 return;
             }
             //throw new Exception("The method or operation is not implemented.");
@@ -4727,6 +5870,7 @@ namespace CodeCompletion
 
         public override void visit(procedure_call _procedure_call)
         {
+            RecordStatementBindings(_procedure_call.func_name);
             //throw new Exception("The method or operation is not implemented.");
             if (has_lambdas(_procedure_call.func_name))
             {
@@ -4885,13 +6029,19 @@ namespace CodeCompletion
                             ElementScope si = new ElementScope(new SymInfo(id.name, SymbolKind.Parameter, id.name), returned_scope, ps);
                             si.loc = get_location(id);
                             ps.AddName(id.name, si);
+                            RecordSemanticDeclaration(id, si, semanticHoverParameters);
                             if (pars.inital_value != null)
                             {
-                                pars.inital_value.visit(this);
-                                if (returned_scope is NullTypeScope)
-                                    si.cnst_val = "nil";
+                                if (pars.inital_value is default_operator defaultValue)
+                                    si.cnst_val = FormatDefaultOperator(defaultValue);
                                 else
-                                    si.cnst_val = cnst_val.prim_val;
+                                {
+                                    pars.inital_value.visit(this);
+                                    if (returned_scope is NullTypeScope)
+                                        si.cnst_val = "nil";
+                                    else
+                                        si.cnst_val = cnst_val.prim_val;
+                                }
                             }
                             si.param_kind = pars.param_kind;
                             si.MakeDescription();
@@ -5038,11 +6188,12 @@ namespace CodeCompletion
 
         public override void visit(interface_node _interface_node)
         {
-            
-
             if (_interface_node.interface_definitions != null)
+            {
                 foreach (declaration decl in _interface_node.interface_definitions.defs)
                 {
+                    if (decl is unit_reexport)
+                        continue;
                     try
                     {
                         decl.visit(this);
@@ -5055,6 +6206,18 @@ namespace CodeCompletion
                     }
                 }
 
+                if (cur_scope is InterfaceUnitScope destination && _interface_node.uses_modules != null)
+                    foreach (var entry in _interface_node.interface_definitions.defs.OfType<unit_reexport>())
+                    {
+                        string moduleName = entry.source_unit.name;
+                        if (!_interface_node.uses_modules.units.Any(u => u.name.idents.Count == 1 &&
+                            string.Equals(u.name.idents[0].name, moduleName, StringComparison.OrdinalIgnoreCase)))
+                            continue;
+                        if (destination.FindNameOnlyInType(moduleName) is InterfaceUnitScope source)
+                            destination.AddReexport(source, entry.source_name.name,
+                                (entry.export_name ?? entry.source_name).name);
+                    }
+            }
         }
 
         public override void visit(implementation_node _implementation_node)
@@ -5083,7 +6246,7 @@ namespace CodeCompletion
                 {
                     try
                     {
-                        if (parse_only_interface && !need_to_parse(decl))
+                        if (parse_only_interface && !IncludeImplementationHeaders && !need_to_parse(decl))
                             continue;
                         decl.visit(this);
                     }
@@ -5674,7 +6837,7 @@ namespace CodeCompletion
                     TypeScope ts = returned_scopes[i] as TypeScope;
 
                     if (ps != null)
-                        returned_scopes[i] = ps.GetInstance(template_params);
+                        returned_scopes[i] = ps.GetInstance(template_params, explicitTypes: true);
                     else
                         returned_scopes[i] = ts.GetInstance(template_params, true);
                 }
@@ -5695,7 +6858,7 @@ namespace CodeCompletion
                         return;
                     }
                 }
-                returned_scope = ps.GetInstance(template_params);
+                returned_scope = ps.GetInstance(template_params, explicitTypes: true);
             }
             else if (returned_scope is TypeScope)
             {
@@ -5742,10 +6905,18 @@ namespace CodeCompletion
             ps.si.not_include = true;
             if (!disable_lambda_compilation)
                 cur_scope.AddName(_function_lambda_definition.lambda_name, ps);
-            if (_function_lambda_definition.ident_list != null)
-                for (int i=0; i<_function_lambda_definition.ident_list.idents.Count; i++)
+            var unpackedParameters = _function_lambda_definition.unpacked_params;
+            int parameterCount = unpackedParameters != null ? unpackedParameters.Count
+                : _function_lambda_definition.ident_list?.idents.Count ?? 0;
+            for (int i = 0; i < parameterCount; i++)
                 {
-                    ident id = _function_lambda_definition.ident_list.idents[i];
+                    var parameterSyntax = unpackedParameters != null ? unpackedParameters[i]
+                        : _function_lambda_definition.ident_list.idents[i];
+                    ident id = parameterSyntax as ident ?? new ident("$unpacked" + i, parameterSyntax.source_context);
+                    if (converter.HoverSnapshot != null && parameterSyntax is ident &&
+                        !semanticHoverParameters.ContainsKey(id))
+                        // Closure conversion can subsequently rename this syntax node.
+                        semanticHoverParameters[id] = new ident(id.name, id.source_context);
                     TypeScope param_type = new UnknownScope(new SymInfo("T", SymbolKind.Type, "T"));
                     if (awaitedProcType != null)
                     {
@@ -5753,7 +6924,7 @@ namespace CodeCompletion
                             awaitedProcType = (awaitedProcType as TypeSynonim).GetLeafActType();
                         if (awaitedProcType is ProcType)
                         {
-                            if ((awaitedProcType as ProcType).target.parameters.Count > 0)
+                            if ((awaitedProcType as ProcType).target.parameters.Count > i)
                                 param_type = (awaitedProcType as ProcType).target.parameters[i].sc as TypeScope;
                         }
                         else if (awaitedProcType.IsDelegate && awaitedProcType.instances != null && awaitedProcType.instances.Count > 0)
@@ -5784,6 +6955,13 @@ namespace CodeCompletion
                     ps.AddName(id.name, es);
                     ps.AddParameter(es);
                     es.loc = get_location(id);
+                    if (semanticHoverParameters.TryGetValue(id, out var sourceParameter))
+                        semanticHoverBindingScopes[es] = sourceParameter;
+                    if (parameterSyntax is unpacked_list_of_ident_or_list unpacked)
+                    {
+                        es.si.not_include = true;
+                        AddUnpackedLambdaNames(unpacked, param_type, ps);
+                    }
                 }
             SymScope tmp = cur_scope;
             cur_scope = ps;
@@ -5817,6 +6995,26 @@ namespace CodeCompletion
             else if (saved_return_type == ps.return_type)
                 ps.return_type = new UnknownScope(new SymInfo("",SymbolKind.Class,""));// returned_scope as TypeScope;
             returned_scope = new ProcType(ps);
+        }
+
+        private void AddUnpackedLambdaNames(unpacked_list_of_ident_or_list unpacked, TypeScope type, ProcScope scope)
+        {
+            if (type is TypeSynonim synonym)
+                type = synonym.GetLeafActType();
+            for (int i = 0; i < unpacked.lst.Count; i++)
+            {
+                var part = unpacked.lst[i];
+                TypeScope partType = type?.instances != null && i < type.instances.Count
+                    ? type.instances[i] : new UnknownScope(new SymInfo("T", SymbolKind.Type, "T"));
+                if (part.lst != null)
+                    AddUnpackedLambdaNames(part.lst, partType, scope);
+                else if (part.id != null)
+                {
+                    var element = new ElementScope(new SymInfo(part.id.name, SymbolKind.Parameter, ""), partType, scope);
+                    element.loc = get_location(part.id);
+                    scope.AddName(part.id.name, element);
+                }
+            }
         }
 
         public override void visit(function_lambda_call _function_lambda_call)
@@ -5870,6 +7068,8 @@ namespace CodeCompletion
         }
         public override void visit(semantic_type_node stn) // SSM 
         {
+            if (stn.type is TypeScope scope)
+                returned_scope = scope;
         }
         public override void visit(sequence_type _sequence_type)
         {
@@ -5885,15 +7085,29 @@ namespace CodeCompletion
             ttr.params_list.params_list.Add(_sequence_type.elements_type);
             visit(ttr);
         }
-        public override void visit(assign_var_tuple _assign_var_tuple)
+        public override void visit(var_tuple_def_statement declaration)
         {
-            _assign_var_tuple.expr.visit(this);
+            DeclareTupleVariables(declaration.vars, declaration.inital_value);
+        }
+
+        public override void visit(assign_var_tuple assignment)
+        {
+            DeclareTupleVariables(assignment.idents, assignment.expr);
+        }
+
+        private void DeclareTupleVariables(ident_list names, expression initializer)
+        {
+            if (names == null || initializer == null) return;
+            returned_scope = null;
+            initializer.visit(this);
+            if (returned_scope is ElementScope element)
+                returned_scope = element.sc;
             TypeScope ts = returned_scope as TypeScope;
             if (ts != null && ts.instances != null && ts.instances.Count > 0)
             {
-                for (int i = 0; i < _assign_var_tuple.idents.idents.Count; i++)
+                for (int i = 0; i < names.idents.Count; i++)
                 {
-                    ident id = _assign_var_tuple.idents.idents[i];
+                    ident id = names.idents[i];
                     if (id != null)
                     {
                         SymInfo si = new SymInfo(id.name, SymbolKind.Variable, id.name);
@@ -5904,17 +7118,44 @@ namespace CodeCompletion
                         es.loc = get_location(id);
                         cur_scope.AddName(id.name, es);
                         es.declaringUnit = cur_scope;
+                        RecordSemanticDeclaration(id, es, semanticHoverValues);
                     }
                 }
             }
             
         }
+        public override void visit(double_question_node node)
+        {
+            returned_scope = null;
+            node.left?.visit(this);
+            var left = returned_scope;
+            returned_scope = null;
+            node.right?.visit(this);
+            var result = TypeTable.CoalescingType(left, returned_scope);
+            returned_scope = result;
+        }
+
+        public override void visit(to_expr node)
+        {
+            returned_scope = null;
+            node.key?.visit(this);
+            var key = returned_scope;
+            returned_scope = null;
+            node.value?.visit(this);
+            var result = TypeTable.PairType(key, returned_scope);
+            returned_scope = result;
+        }
+
         public override void visit(tuple_node _tuple_node)
         {
-            method_call mc = new method_call();
-            mc.parameters = _tuple_node.el;
-            mc.dereferencing_value = new dot_node(new ident("Tuple"), new ident(StringConstants.default_constructor_name));
-            mc.visit(this);
+            var elementScopes = new List<SymScope>();
+            foreach (var element in _tuple_node.el.expressions)
+            {
+                returned_scope = null;
+                element?.visit(this);
+                elementScopes.Add(returned_scope);
+            }
+            returned_scope = TypeTable.GetTupleLiteralType(elementScopes);
         }
 		
 		public override void visit(slice_expr _slice_expr)

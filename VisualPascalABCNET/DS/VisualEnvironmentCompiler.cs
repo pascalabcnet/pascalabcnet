@@ -9,6 +9,7 @@ using VisualPascalABCPlugins;
 using System.Threading;
 using Languages.Integration;
 using Languages.Facade;
+using PascalABCCompiler.CoreUtils;
 
 namespace VisualPascalABC
 {
@@ -21,7 +22,7 @@ namespace VisualPascalABC
 
     }
     
-    public class VisualEnvironmentCompiler: IVisualEnvironmentCompiler
+    public class VisualEnvironmentCompiler: IVisualEnvironmentCompiler, IExternalCompilationEvents
     {
         PascalABCCompiler.CompilerType defaultCompilerType = PascalABCCompiler.CompilerType.Remote;
 
@@ -38,7 +39,8 @@ namespace VisualPascalABC
         public ConvertTextDelegate ConvertUnitTextProperty { get; set; }
 
         public delegate void SetTextDelegate(string text);
-        private SetTextDelegate SetStateText;
+        public delegate void SetStatusDelegate(string key, params object[] arguments);
+        private SetStatusDelegate SetStateText;
         private SetTextDelegate AddTextToCompilerMessages;
         private bool Compilation = false;
         public VisualPascalABCPlugins.PluginsController PluginsController;
@@ -67,7 +69,7 @@ namespace VisualPascalABC
         Dictionary<string, CodeFileDocumentControl> OpenDocuments;
 
         public VisualEnvironmentCompiler(InvokeDegegate beginInvoke, 
-            SetFlagDelegate setCompilingAndRunButtonsEnabled, SetFlagDelegate setCompilingDebugEnabled, SetTextDelegate setStateText, 
+            SetFlagDelegate setCompilingAndRunButtonsEnabled, SetFlagDelegate setCompilingDebugEnabled, SetStatusDelegate setStateText,
             SetTextDelegate addTextToCompilerMessages, ToolStripMenuItem pluginsMenuItem, 
             ToolStrip pluginsToolStrip, ExecuteSourceLocationActionDelegate ExecuteSLAction, 
             ExecuteVisualEnvironmentCompilerActionDelegate ExecuteVECAction,
@@ -239,7 +241,7 @@ namespace VisualPascalABC
         }
 
         
-        public object SourceFilesProvider(string FileName, PascalABCCompiler.SourceFileOperation FileOperation)
+        public object SourceFilesProvider(string FileName, SourceFileOperation FileOperation)
         {
 
 
@@ -251,7 +253,7 @@ namespace VisualPascalABC
             
             switch (FileOperation)
             {
-                case PascalABCCompiler.SourceFileOperation.GetText:
+                case SourceFileOperation.GetText:
                     if (tp != null)
                     {
                         string Text1 = ed.Document.TextContent;
@@ -265,19 +267,19 @@ namespace VisualPascalABC
                     /*TextReader tr = new StreamReader(file_name, System.Text.Encoding.GetEncoding(1251));
                     string Text = tr.ReadToEnd();
                     tr.Close();*/
-                    string Text = PascalABCCompiler.FileReader.ReadFileContent(FileName, null);
+                    string Text = FileReader.ReadFileContent(FileName, null);
                     if (ConvertUnitTextProperty != null)
                         Text = ConvertUnitTextProperty(FileName, Text);
                     return Text;
-                case PascalABCCompiler.SourceFileOperation.Exists:
+                case SourceFileOperation.Exists:
                     if (tp != null)
                         return true;
                     return File.Exists(FileName);
-                case PascalABCCompiler.SourceFileOperation.GetLastWriteTime:
+                case SourceFileOperation.GetLastWriteTime:
                     if (tp != null)
                         return tp.ModifyDateTime;
                     return File.GetLastWriteTime(FileName);
-                case PascalABCCompiler.SourceFileOperation.FileEncoding:
+                case SourceFileOperation.FileEncoding:
                     return DefaultFileEncoding;
             }
             return null;
@@ -371,6 +373,10 @@ namespace VisualPascalABC
                 case PascalABCCompiler.CompilerState.EndCompileFile: RusName = VECStringResources.Get("STATE_ENDCOMPILEFILE{0}"); break;
                 case PascalABCCompiler.CompilerState.CodeGeneration: RusName = VECStringResources.Get("STATE_CODEGENERATION{0}"); break;
                 case PascalABCCompiler.CompilerState.ReadDLL: RusName = VECStringResources.Get("STATE_READDLL{0}"); break;
+                case PascalABCCompiler.CompilerState.CompilerProcessRestarted:
+                    RusName = "{0}";
+                    FileName = FullFileName;
+                    break;
                 case PascalABCCompiler.CompilerState.SavePCUFile: RusName = VECStringResources.Get("STATE_SAVEPCUFILE{0}"); break;
                 case PascalABCCompiler.CompilerState.ReadPCUFile: RusName = VECStringResources.Get("STATE_READPCUFILE{0}"); break;
                 case PascalABCCompiler.CompilerState.PCUReadingError: RusName = VECStringResources.Get("STATE_PCUREADINGERROR{0}"); break;
@@ -396,7 +402,7 @@ namespace VisualPascalABC
                         AddCompilerTextToCompilerMessages(sender, VECStringResources.Get("SUPPORTED_LANGUAGES") + Environment.NewLine);
                         foreach (ILanguage lang in LanguageProvider.Instance.Languages)
                             AddCompilerTextToCompilerMessages(sender, string.Format(VECStringResources.Get("CM_LANGUAGE_{0}"), 
-                                PascalABCCompiler.FormatTools.LanguageAndExtensionsFormatted(lang.Name, lang.FilesExtensions) + Environment.NewLine));
+                                PascalABCCompiler.CoreUtils.FormatTools.LanguageAndExtensionsFormatted(lang.Name, lang.FilesExtensions) + Environment.NewLine));
                         if (StartingCompleted)
                         {
                             ChangeVisualEnvironmentState(VisualEnvironmentState.FinishCompilerLoading, standartCompiler);
@@ -454,48 +460,36 @@ namespace VisualPascalABC
                 AddCompilerTextToCompilerMessages(sender, RusName);
             }
 
-            RusName = null;
             switch (State)
             {
                 case PascalABCCompiler.CompilerState.BeginParsingFile:
                     ParsedFiles.Add(FullFileName);
                     break;
-                case PascalABCCompiler.CompilerState.BeginCompileFile: RusName = VECStringResources.Get("STATETEXT_BEGINCOMPILEFILE{0}"); break;
-                //case PascalABCCompiler.CompilerState.ReadPCUFile: RusName = "Чтение {0}..."; break;
-                case PascalABCCompiler.CompilerState.CodeGeneration: RusName = VECStringResources.Get("STATETEXT_CODEGENERATION{0}"); break;
-                //case PascalABCCompiler.CompilerState.ReadDLL: 
-                //case PascalABCCompiler.CompilerState.ReadPCUFile: RusName = "Чтение {0}..."; break;
+                case PascalABCCompiler.CompilerState.BeginCompileFile: SetStateText("VP_VEC_STATETEXT_BEGINCOMPILEFILE{0}", FileName); break;
+                case PascalABCCompiler.CompilerState.CodeGeneration: SetStateText("VP_VEC_STATETEXT_CODEGENERATION{0}", FileName); break;
                 case PascalABCCompiler.CompilerState.Ready:
                     if (Compiler != null)
                     {
                         List<PascalABCCompiler.Errors.Error> ErrorsList = ErrorsManager.CreateErrorsList(Compiler.ErrorsList);
                         if (ErrorsList.Count > 0)
                         {
-                            RusName = string.Format(VECStringResources.Get("STATETEXT_{0}_ERROS"), ErrorsList.Count);
+                            SetStateText("VP_VEC_STATETEXT_{0}_ERROS", ErrorsList.Count);
                         }
                         else
                             if (Compilation)
                             {
                                 if (Compiler.Warnings.Count > 0)
-                                    RusName = string.Format(VECStringResources.Get("STATETEXT_COMPILATION_SUCCESS_{0}LINES_{1}WARNINGS"), Compiler.LinesCompiled, Compiler.Warnings.Count);
+                                    SetStateText("VP_VEC_STATETEXT_COMPILATION_SUCCESS_{0}LINES_{1}WARNINGS", Compiler.LinesCompiled, Compiler.Warnings.Count);
                                 else
-                                    RusName = string.Format(VECStringResources.Get("STATETEXT_COMPILATION_SUCCESS_{0}LINES"), Compiler.LinesCompiled);
+                                    SetStateText("VP_VEC_STATETEXT_COMPILATION_SUCCESS_{0}LINES", Compiler.LinesCompiled);
                             }
                             else
-                                RusName = VECStringResources.Get("STATETEXT_READY");
+                                SetStateText("VP_VEC_STATETEXT_READY");
                     }
                     else
-                        RusName = VECStringResources.Get("STATETEXT_READY");
+                        SetStateText("VP_VEC_STATETEXT_READY");
                     break;
-                case PascalABCCompiler.CompilerState.Reloading: RusName = VECStringResources.Get("STATETEXT_RELOADING"); break;
-            }
-            if (RusName != null)
-            {
-                if (FileName != null)
-                    RusName = string.Format(RusName, FileName);
-                SetStateText(RusName);
-
-
+                case PascalABCCompiler.CompilerState.Reloading: SetStateText("VP_VEC_STATETEXT_RELOADING"); break;
             }
             if (!Compilation && State == PascalABCCompiler.CompilerState.CompilationStarting)
                 Compilation = true;
@@ -543,6 +537,13 @@ namespace VisualPascalABC
         public void ExecuteSourceLocationAction(PascalABCCompiler.SourceLocation SourceLocation,SourceLocationAction Action)
         {
             ExecuteSLAction(SourceLocation,Action);
+        }
+
+        public event Action<string, string, bool> ExternalCompilationCompleted;
+
+        public void NotifyExternalCompilationCompleted(string sourceFile, string outputFile, bool usesPT4)
+        {
+            ExternalCompilationCompleted?.Invoke(sourceFile, outputFile, usesPT4);
         }
 
         public object ExecuteAction(VisualEnvironmentCompilerAction Action, object obj)

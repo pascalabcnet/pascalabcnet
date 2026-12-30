@@ -1,7 +1,6 @@
 ﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
@@ -143,7 +142,7 @@ namespace PascalABCCompiler.TreeRealization
             }
         }
         
-        public virtual SemanticTree.ICommonTypeNode generic_type_container
+        public virtual SemanticTree.ITypeNode generic_type_container
         {
             get
             {
@@ -165,11 +164,11 @@ namespace PascalABCCompiler.TreeRealization
             }
         }
 
-        SemanticTree.ICommonFunctionNode SemanticTree.ITypeNode.common_generic_function_container
+        SemanticTree.IFunctionNode SemanticTree.ITypeNode.generic_function_container
         {
             get
             {
-                return generic_function_container as SemanticTree.ICommonFunctionNode;
+                return generic_function_container;
             }
         }
 
@@ -317,6 +316,26 @@ namespace PascalABCCompiler.TreeRealization
             	generated_type_intersections.Add(tn);
             }
 		}
+
+        /// <summary>
+        /// Удаляет узел пересечения текущего типа и типа tn.
+        /// Возвращает удаленный узел (или null).
+        /// </summary>
+        public type_intersection_node remove_intersection_node(type_node tn, bool is_generated = false)
+        {
+            var intersection = get_type_intersection(tn);
+
+            if (intersection != null)
+            {
+                type_intersections.Remove(tn);
+
+                if (is_generated)
+                    generated_type_intersections.Remove(tn);
+            }
+
+            return intersection;
+        }
+
         public void clear_generated_intersections()
         {
             if (generated_type_intersections == null || type_intersections == null)
@@ -1414,7 +1433,7 @@ namespace PascalABCCompiler.TreeRealization
 
         private SemanticTree.ICommonTypeNode _generic_type_container = null;
 
-        public override SemanticTree.ICommonTypeNode generic_type_container
+        public override SemanticTree.ITypeNode generic_type_container
         {
             get
             {
@@ -1422,7 +1441,7 @@ namespace PascalABCCompiler.TreeRealization
             }
             set
             {
-                _generic_type_container = value;
+                _generic_type_container = (SemanticTree.ICommonTypeNode)value;
             }
         }
 
@@ -1445,7 +1464,7 @@ namespace PascalABCCompiler.TreeRealization
             {
                 if (_generic_type_container != null)
                 {
-                    return generic_type_container.generic_params.IndexOf(this);
+                    return _generic_type_container.generic_params.IndexOf(this);
                 }
                 else
                 {
@@ -2912,17 +2931,40 @@ namespace PascalABCCompiler.TreeRealization
 		protected compiled_type_node _base_type;
 
         //Если это не чистить, будет ошибка. Т.к. при следуйщей компиляции области видимости могут изменится.
-        internal static System.Collections.Generic.Dictionary<System.Type, compiled_type_node> compiled_types =
-            new System.Collections.Generic.Dictionary<Type, compiled_type_node>();
+        internal static System.Collections.Generic.Dictionary<System.Type, compiled_type_node> compiled_types
+        {
+            get { return CompilerReflectionCaches.Current.CompiledTypes; }
+        }
 
         private NetHelper.NetTypeScope _net_type_scope;
 
         private PascalABCCompiler.SemanticTree.type_special_kind _type_special_kind = PascalABCCompiler.SemanticTree.type_special_kind.not_set_kind;
 
+#if PABCNET_MODERN
+        // Resolve the current state on every access. Never retain a reference
+        // to a previous reference set in this (possibly permanent) type node.
+        private Dictionary<type_node, function_node> _implicit_convertions_to
+        {
+            get { return CompilerReflectionCaches.Current.ConversionCaches.ForType(this).ImplicitTo; }
+        }
+        private Dictionary<type_node, function_node> _implicit_convertions_from
+        {
+            get { return CompilerReflectionCaches.Current.ConversionCaches.ForType(this).ImplicitFrom; }
+        }
+        private Dictionary<type_node, function_node> _explicit_convertions_to
+        {
+            get { return CompilerReflectionCaches.Current.ConversionCaches.ForType(this).ExplicitTo; }
+        }
+        private Dictionary<type_node, function_node> _explicit_convertions_from
+        {
+            get { return CompilerReflectionCaches.Current.ConversionCaches.ForType(this).ExplicitFrom; }
+        }
+#else
         private Dictionary<type_node, function_node> _implicit_convertions_to = new Dictionary<type_node, function_node>();
         private Dictionary<type_node, function_node> _implicit_convertions_from = new Dictionary<type_node, function_node>();
         private Dictionary<type_node, function_node> _explicit_convertions_from = new Dictionary<type_node, function_node>();
         private Dictionary<type_node, function_node> _explicit_convertions_to = new Dictionary<type_node, function_node>();
+#endif
         private bool enum_operations_inited;
 
         public override bool IsSealed
@@ -3001,6 +3043,23 @@ namespace PascalABCCompiler.TreeRealization
                     return null;
                 }
                 return compiled_function_node.get_compiled_method(_compiled_type.DeclaringMethod as System.Reflection.MethodInfo);
+            }
+        }
+
+        public override SemanticTree.ITypeNode generic_type_container
+        {
+            get
+            {
+                // если _compiled_type.DeclaringMethod != null то параметр был объявлен для generic метода, а не generic класса
+                if (!_compiled_type.IsGenericParameter || _compiled_type.DeclaringMethod != null)
+                {
+                    return null;
+                }
+                return get_type_node(_compiled_type.DeclaringType);
+            }
+            set
+            {
+                throw new NotSupportedException();
             }
         }
 

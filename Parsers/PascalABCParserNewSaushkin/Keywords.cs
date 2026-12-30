@@ -1,5 +1,6 @@
 ﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
+using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.Parsers;
 
 namespace Languages.Pascal.Frontend.Core
@@ -8,7 +9,7 @@ namespace Languages.Pascal.Frontend.Core
     public class PascalABCKeywords : BaseKeywords
     {
 
-        protected override string FileName => "keywordsmap.pabc";
+        protected override string KeywordsMapFileName => "keywordsmap.pabc";
 
         public PascalABCKeywords() : base(false)
         {
@@ -44,6 +45,7 @@ namespace Languages.Pascal.Frontend.Core
             CreateNewKeyword("event", Tokens.tkEvent);
             CreateNewKeyword("except", Tokens.tkExcept);
             CreateNewKeyword("exports", Tokens.tkExports);
+            CreateNewKeyword("export", Tokens.tkExport);
             CreateNewKeyword("file", Tokens.tkFile, isTypeKeyword : true);
             CreateNewKeyword("finalization", Tokens.tkFinalization);
             CreateNewKeyword("finally", Tokens.tkFinally);

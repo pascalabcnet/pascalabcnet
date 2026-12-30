@@ -3,25 +3,65 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 
+using PascalABCCompiler.CoreUtils;
 using PascalABCCompiler.SyntaxTree;
 
 namespace SyntaxVisitors.SugarVisitors
 {
     public class AssignTuplesDesugarVisitor : BaseChangeVisitor
     {
-        public static AssignTuplesDesugarVisitor New
+        private readonly GeneratedNamesManager generatedNamesManager;
+
+        protected AssignTuplesDesugarVisitor(GeneratedNamesManager generatedNamesManager)
         {
-            get { return new AssignTuplesDesugarVisitor(); }
+            this.generatedNamesManager = generatedNamesManager;
         }
 
-        private int num = 0;
+        public static AssignTuplesDesugarVisitor Create(GeneratedNamesManager generatedNamesManager) => new AssignTuplesDesugarVisitor(generatedNamesManager);
 
-        public string UniqueNumStr()
+        internal static List<(indexer Target, int Position)> FindDependentIndices(addressed_value_list targets)
         {
-            num++;
-            return num.ToString();
+            var writtenNames = new HashSet<string>(
+                targets.variables.OfType<ident>().Select(id => id.name), StringComparer.OrdinalIgnoreCase);
+            var result = new List<(indexer Target, int Position)>();
+            if (writtenNames.Count == 0)
+                return result;
+
+            foreach (var target in targets.variables)
+                Collect(target);
+            return result;
+
+            void Collect(syntax_tree_node target)
+            {
+                if (target is indexer access)
+                {
+                    Collect(access.dereferencing_value);
+                    for (int i = 0; i < access.indexes.Count; i++)
+                    {
+                        var names = new FindMainIdentsVisitor();
+                        names.ProcessNode(access.indexes.expressions[i]);
+                        if (writtenNames.Overlaps(names.vars))
+                            result.Add((access, i));
+                    }
+                }
+                else if (target is dot_node member)
+                {
+                    Collect(member.left);
+                    Collect(member.right);
+                }
+            }
+        }
+
+        protected void SaveDependentIndices(IEnumerable<(indexer Target, int Position)> indices, List<statement> statements)
+        {
+            foreach (var (target, position) in indices)
+            {
+                var index = target.indexes.expressions[position];
+                var name = generatedNamesManager.GenerateName("#tuple_index");
+                statements.Add(new var_statement(new ident(name, index.source_context), index, index.source_context));
+                target.indexes.expressions[position] = new ident(name, index.source_context);
+            }
         }
 
         public override void visit(assign_tuple asstup)
@@ -30,9 +70,10 @@ namespace SyntaxVisitors.SugarVisitors
             var sl = new List<statement>();
             sl.Add(new semantic_check_sugared_statement_node(typeof(assign_tuple), new List<syntax_tree_node> { asstup.vars, asstup.expr }, asstup.source_context)); // Это нужно для проверок на этапе преобразования в семантику
 
-            var tname = "#temp_var" + UniqueNumStr();
+            var tname = generatedNamesManager.GenerateName("#temp_var");
             var tt = new var_statement(new ident(tname, asstup.expr.source_context), asstup.expr, asstup.expr.source_context);
             sl.Add(tt);
+            SaveDependentIndices(FindDependentIndices(asstup.vars), sl);
 
             var n = asstup.vars.variables.Count();
             for (var i = 0; i < n; i++)
@@ -73,7 +114,7 @@ namespace SyntaxVisitors.SugarVisitors
         }
         public override void visit(assign_var_tuple assvartup)
         {
-            var tname = "#temp_var" + UniqueNumStr();
+            var tname = generatedNamesManager.GenerateName("#temp_var");
             if (assvartup.Parent is declarations ds) // А когда это происходит??? 
             {
                 var ld = new List<declaration>();
@@ -127,7 +168,7 @@ namespace SyntaxVisitors.SugarVisitors
             // Их надо найти и сделать несколько секций variable_definitions - без семантических проверок.
             // Каждую var_tuple_def_statement надо заменить на assign_var_tuple - одну на секцию variable_definitions
             // А потом оставшаяся часть визитора сделает семантические проверки 
-            var tname = "#temp_var" + UniqueNumStr();
+            var tname = generatedNamesManager.GenerateName("#temp_var");
             var vd = new List<var_def_statement>();
             //vd.Add(new semantic_check_sugared_var_def_statement_node(typeof(assign_var_tuple), new List<syntax_tree_node> { vtd.vars, vtd.inital_value }, vtd.source_context)); // Это нужно для проверок на этапе преобразования в семантику
             var tt1 = new var_def_statement(new ident(tname, vtd.inital_value.source_context), vtd.inital_value, vtd.inital_value.source_context);

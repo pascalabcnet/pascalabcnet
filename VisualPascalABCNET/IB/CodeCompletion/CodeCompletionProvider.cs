@@ -3,7 +3,8 @@
 using ICSharpCode.TextEditor;
 using ICSharpCode.TextEditor.Gui.CompletionWindow;
 using Languages.Facade;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -98,13 +99,16 @@ namespace VisualPascalABC
             return data.InsertAction(textArea, key);
         }
 
-        public PascalABCCompiler.Parsers.KeywordKind keyword;
+        public KeywordKind keyword;
 
-        public List<PascalABCCompiler.Parsers.Position> GetDefinition(string expr, string fileName, int line, int column, bool only_check)
+        public List<Position> GetDefinition(string expr, string fileName, int line, int column, bool only_check) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GetDefinitionCore(expr, fileName, line, column, only_check));
+
+        private List<Position> GetDefinitionCore(string expr, string fileName, int line, int column, bool only_check)
         {
             List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
             PascalABCCompiler.SyntaxTree.expression e = null;
-            List<PascalABCCompiler.Parsers.Position> loc = null;
+            List<Position> loc = null;
 
             ILanguage language = LanguageProvider.Instance.SelectLanguageByExtension(fileName);
 
@@ -112,7 +116,8 @@ namespace VisualPascalABC
                 return null;
 
             if (VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.compilerLoaded)
-                e = language.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
+                lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
+                    e = language.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
             if (e == null)
                 return loc;
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
@@ -140,7 +145,7 @@ namespace VisualPascalABC
             return dconv.FindScopeByLocation(line, col);
         }
 
-        public string GetMethodImplementationTextToAdd(string fileName, int line, int col, ref PascalABCCompiler.Parsers.Position pos, TextArea textArea)
+        public string GetMethodImplementationTextToAdd(string fileName, int line, int col, ref Position pos, TextArea textArea)
         {
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
             if (dconv == null) return null;
@@ -156,7 +161,7 @@ namespace VisualPascalABC
             return sb.ToString();
         }
 
-        public string GetRealizationTextToAdd(string fileName, int line, int col, ref PascalABCCompiler.Parsers.Position pos, TextArea textArea)
+        public string GetRealizationTextToAdd(string fileName, int line, int col, ref Position pos, TextArea textArea)
         {
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
             if (dconv == null) return null;
@@ -182,13 +187,17 @@ namespace VisualPascalABC
             return sb.ToString();
         }
 
-        public List<PascalABCCompiler.Parsers.Position> GetRealization(string expr, string fileName, int line, int column)
+        public List<Position> GetRealization(string expr, string fileName, int line, int column) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GetRealizationCore(expr, fileName, line, column));
+
+        private List<Position> GetRealizationCore(string expr, string fileName, int line, int column)
         {
             List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
             PascalABCCompiler.SyntaxTree.expression e = null;
-            List<PascalABCCompiler.Parsers.Position> loc = null;
+            List<Position> loc = null;
             if (VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.compilerLoaded)
-                e = LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName)?.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
+                lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
+                    e = LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName)?.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
             if (e == null /*|| Errors.Count > 0*/) return loc;
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
             if (dconv == null) return loc;
@@ -230,7 +239,8 @@ namespace VisualPascalABC
             List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
             PascalABCCompiler.SyntaxTree.expression e = null;
             if (VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.compilerLoaded)
-                e = LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName)?.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
+                lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
+                    e = LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName)?.Parser.GetExpression("test" + System.IO.Path.GetExtension(fileName), expr, Errors, new List<PascalABCCompiler.Errors.CompilerWarning>());
             if (e == null) return new List<SymbolsViewerSymbol>();
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
             if (dconv == null) return new List<SymbolsViewerSymbol>();
@@ -242,7 +252,7 @@ namespace VisualPascalABC
 
         private List<SymbolsViewerSymbol> InternalFindReferences(string fname, PascalABCCompiler.SyntaxTree.expression expr, int line, int col, bool for_refact)
         {
-            List<PascalABCCompiler.Parsers.Position> lst = new List<PascalABCCompiler.Parsers.Position>();
+            List<Position> lst = new List<Position>();
             List<SymbolsViewerSymbol> svs_lst = new List<SymbolsViewerSymbol>();
             try
             {
@@ -259,7 +269,7 @@ namespace VisualPascalABC
                     foreach (string FileName in CodeCompletionParserController.filesToParse.Keys)
                     {
                         CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-                        string text = VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.SourceFilesProvider(FileName, PascalABCCompiler.SourceFileOperation.GetText) as string;
+                        string text = VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.SourceFilesProvider(FileName, PascalABCCompiler.CoreUtils.SourceFileOperation.GetText) as string;
                         PascalABCCompiler.SyntaxTree.compilation_unit cu = controller.ParseOnlySyntaxTree(FileName, text);
                         if (cu != null)
                         {
@@ -272,11 +282,11 @@ namespace VisualPascalABC
                             }
                         }
                     }
-                    PascalABCCompiler.Parsers.Position p = fnd_scope.GetPosition();
+                    Position p = fnd_scope.GetPosition();
                     bool need_add_def = !for_refact; // true
                     if (p.file_name != null && need_add_def)       
                         svs_lst.Add(new SymbolsViewerSymbol(new PascalABCCompiler.SourceLocation(p.file_name, p.line, p.column, p.end_line, p.end_column), ImagesProvider.GetPictureNum(fnd_scope.SymbolInfo)));
-                    foreach (PascalABCCompiler.Parsers.Position pos in lst)
+                    foreach (Position pos in lst)
                     {
                         if (pos.file_name != null)
                             svs_lst.Add(new SymbolsViewerSymbol(new PascalABCCompiler.SourceLocation(pos.file_name, pos.line, pos.column, pos.end_line, pos.end_column), ImagesProvider.IconNumberGotoText));
@@ -326,7 +336,7 @@ namespace VisualPascalABC
 
                 ILanguage currentLanguage = CodeCompletion.CodeCompletionController.CurrentLanguage;
 
-                List<string> keywords;
+                IList<string> keywords;
 
                 bool isTypeAfterKeyword = false;
 
@@ -431,62 +441,22 @@ namespace VisualPascalABC
         private SymInfo[] GetSymInfosForCompletionDataByFirst(int line, int col, bool isTypeAfterKeyword, bool isNamespaceAfterKeyword, string pattern)
         {
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[FileName];
-            /*if (dconv == null && CodeCompletion.CodeCompletionNameHelper.system_unit_file_full_name != null
-                && (keyw == CodeCompletion.KeywordKind.kw_colon || keyw == CodeCompletion.KeywordKind.kw_of))
-            {
-                dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[CodeCompletion.CodeCompletionNameHelper.system_unit_file_full_name];
-                special_module = true;
-            }*/
 
-            SymInfo[] symInfos = null;
-
-            if (dconv == null)
-            {
-                if (isNamespaceAfterKeyword)
-                {
-                    symInfos = CodeCompletion.DomConverter.standard_units;
-                }
-            }
-            else
-            {
-                //if (keyw == PascalABCCompiler.Parsers.KeywordKind.Colon || keyw == PascalABCCompiler.Parsers.KeywordKind.Of || keyw == PascalABCCompiler.Parsers.KeywordKind.TypeDecl)
-                if (isTypeAfterKeyword)
-                {
-                    symInfos = dconv.GetTypeByPattern(pattern, line, col, true, VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
-                }
-                else if (isNamespaceAfterKeyword)
-                {
-                    if (WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense)
-                        symInfos = dconv.GetNamespaces();
-                    else
-                        symInfos = CodeCompletion.DomConverter.standard_units;
-                }
-                else
-                {
-                    // интересно, что передается pattern = null  EVA
-                    symInfos = dconv.GetNameByPattern(null, line, col, true, VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
-                }
-            }
-
-            return symInfos;
-        }
-
-        /// <summary>
-        /// Вспомогательная струтура для метода GetCompletionData, хранит информацию о действиях пользователя
-        /// </summary>
-        private struct ActionContext
-        {
-            public bool dotPressed;
-            public bool ctrlSpace;
-            public bool shiftSpace;
-            public bool spaceAfterNew;
-            public bool spaceAfterUses;
+            return CodeCompletion.CompletionSymbolService.GetSymbolsByFirstCharacter(
+                dconv,
+                line,
+                col,
+                isTypeAfterKeyword,
+                isNamespaceAfterKeyword,
+                pattern,
+                WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense,
+                VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
         }
 
         /// <summary>
         /// Возвращает массив подсказок для случая нажатия пользователем "триггерной" клавиши
         /// </summary>
-        public ICompletionData[] GetCompletionData(int off, string text, int line, int col, char charTyped, KeywordKind keywordKind)
+        public ICompletionData[] GetCompletionData(int off, string text, int line, int col, char charTyped, KeywordKind keywordKind, string documentText = null)
         {
             List<ICompletionData> resultList = new List<ICompletionData>();
             try
@@ -494,20 +464,25 @@ namespace VisualPascalABC
                 // поменять на обращение к CodeCompletionController.CurrentLanguage
                 ILanguage currentLanguage = LanguageProvider.Instance.SelectLanguageByExtension(FileName);
 
-                var context = new ActionContext()
+                var context = new CodeCompletion.CompletionTriggerContext
                 {
-                    dotPressed = charTyped == '.',
-                    ctrlSpace = charTyped == '_',
-                    shiftSpace = charTyped == '\0',
-                    spaceAfterNew = keywordKind == KeywordKind.New,
-                    spaceAfterUses = keywordKind == KeywordKind.Uses
+                    DotPressed = charTyped == '.',
+                    CtrlSpace = charTyped == '_',
+                    ShiftSpace = charTyped == '\0',
+                    SpaceAfterNew = keywordKind == KeywordKind.New,
+                    SpaceAfterUses = keywordKind == KeywordKind.Uses
                 };
 
-                string expressionText = GetExpressionTextForCompletionData(off, text, line, col,
-                    currentLanguage.LanguageIntellisenseSupport, in context, out var insidePatternWithDots, out var ctrlOrShiftSpaceAfterDot, out var pattern);
+                var expressionInfo = CodeCompletion.CompletionExpressionService.Analyze(
+                    off, text, line, col, currentLanguage.LanguageIntellisenseSupport, context, keyword);
+                keyword = expressionInfo.Keyword;
+                string expressionText = expressionInfo.ExpressionText;
+                bool insidePatternWithDots = expressionInfo.InsidePatternWithDots;
+                bool ctrlOrShiftSpaceAfterDot = expressionInfo.CtrlOrShiftSpaceAfterDot;
+                string pattern = expressionInfo.Pattern;
 
                 // добавляем ключевые слова в случае "ctrl + space", нажатых в "пустом" месте
-                if (!ctrlOrShiftSpaceAfterDot && context.ctrlSpace && string.IsNullOrEmpty(pattern))
+                if (!ctrlOrShiftSpaceAfterDot && context.CtrlSpace && string.IsNullOrEmpty(pattern))
                 {
                     var keywords = CodeCompletion.CodeCompletionNameHelper.Helper.GetKeywords();
 
@@ -518,17 +493,19 @@ namespace VisualPascalABC
                 PascalABCCompiler.SyntaxTree.expression expr = null;
                 
                 // для "ctrl + space" и "shift + space" дерево expression не требуется (кроме случая insidePatternWithDots)
-                if ((context.dotPressed || context.spaceAfterNew || context.spaceAfterUses || insidePatternWithDots) && expressionText != null)
+                if ((context.DotPressed || context.SpaceAfterNew || context.SpaceAfterUses || insidePatternWithDots) && expressionText != null)
                 {
-                    expr = GetExpressionForCompletionData(currentLanguage.Parser,
-                        in context, expressionText, insidePatternWithDots, out var shouldReturnNull);
+                    var parseResult = CodeCompletion.CompletionExpressionService.Parse(
+                        currentLanguage.Parser, FileName, expressionText, context);
+                    expr = parseResult.Expression;
 
-                    if (shouldReturnNull)
+                    if (parseResult.ShouldAbortCompletion)
                         return null;
                 }
 
-                SymInfo[] symInfos = GetSymInfosForCompletionData(line, col, in context, currentLanguage.CaseSensitive,
-                    expressionText, ctrlOrShiftSpaceAfterDot, insidePatternWithDots, pattern, expr, out var selectedSymInfo, out var lastUsedMember, out var shouldReturnNull2);
+                SymInfo[] symInfos = GetSymInfosForCompletionData(line, col, context, currentLanguage.CaseSensitive,
+                    expressionText, ctrlOrShiftSpaceAfterDot, insidePatternWithDots, pattern, expr, documentText, off,
+                    out var selectedSymInfo, out var lastUsedMember, out var shouldReturnNull2);
 
                 if (shouldReturnNull2)
                     return null;
@@ -593,137 +570,48 @@ namespace VisualPascalABC
         /// Формирует массив данных из таблицы символов для подсказок в случае нажатия пользователем "триггерной" клавиши 
         /// (в зависимости от введенного выражения и другого контекста)
         /// </summary>
-        private SymInfo[] GetSymInfosForCompletionData(int line, int col, in ActionContext context, bool languageCaseSensitive, string expressionText, bool ctrlOrShiftSpaceAfterDot, bool insidePatternWithDots, string pattern, PascalABCCompiler.SyntaxTree.expression expr, out SymInfo selectedSymInfo, out string lastUsedMember, out bool shouldReturnNull)
+        private SymInfo[] GetSymInfosForCompletionData(int line, int col, CodeCompletion.CompletionTriggerContext context, bool languageCaseSensitive, string expressionText, bool ctrlOrShiftSpaceAfterDot, bool insidePatternWithDots, string pattern, PascalABCCompiler.SyntaxTree.expression expr, string documentText, int receiverEnd, out SymInfo selectedSymInfo, out string lastUsedMember, out bool shouldReturnNull)
         {
-            SymInfo[] symInfos = null;
-
-            shouldReturnNull = false;
-
-            selectedSymInfo = null;
             lastUsedMember = null;
-
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[FileName];
+            var smartIntellisense = WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense;
+            Func<CodeCompletion.DomConverter, CodeCompletion.CompletionSymbolResult> getSymbols = converter =>
+                CodeCompletion.CompletionSymbolService.GetSymbols(
+                converter,
+                line,
+                col,
+                context,
+                languageCaseSensitive,
+                expressionText,
+                ctrlOrShiftSpaceAfterDot,
+                insidePatternWithDots,
+                pattern,
+                expr,
+                keyword,
+                smartIntellisense,
+                VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
 
-            if (dconv == null)
+            var result = getSymbols(dconv);
+            if ((context.DotPressed || ctrlOrShiftSpaceAfterDot) && expr != null && documentText != null &&
+                (result.Symbols == null || result.Symbols.Length == 0))
             {
-                // в данном случае возвращаем пустой массив ICompletionData
-                if (!context.spaceAfterUses && !context.ctrlSpace)
-                    shouldReturnNull = true;
-
-                if (context.spaceAfterUses)
-                    symInfos = CodeCompletion.DomConverter.standard_units;
-            }
-            else
-            {
-                if (context.spaceAfterNew)
-                {
-                    symInfos = dconv.GetTypes(expr, line, col, out selectedSymInfo);
-                }
-                else if (context.spaceAfterUses)
-                {
-                    if (WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense)
-                        symInfos = dconv.GetNamespaces();
-                    else
-                        symInfos = CodeCompletion.DomConverter.standard_units;
-                }
-                // нажатие ctrl + space и shift + space сразу после точки приравнивается к нажатию точки
-                else if (context.dotPressed || ctrlOrShiftSpaceAfterDot)
-                {
-                    CodeCompletion.SymScope dotScope = null;
-                    symInfos = dconv.GetName(expr, expressionText, line, col, keyword, ref dotScope);
-
-                    if (dotScope != null && VisualPABCSingleton.MainForm.UserOptions.EnableSmartIntellisense)
-                    {
-                        CompletionDataDispatcher.AddMemberBeforeDot(dotScope);
-                        lastUsedMember = CompletionDataDispatcher.GetRecentUsedMember(dotScope);
-                    }
-                }
-                // ctrl + space или shift + space
-                else if (context.ctrlSpace || context.shiftSpace)
-                {
-                    CodeCompletion.SymScope dotScope = null;
-
-                    // если мы в цепочечном выражении с точками
-                    if (insidePatternWithDots)
-                    {
-
-                        symInfos = dconv.GetName(expr, expressionText, line, col, keyword, ref dotScope)
-                            .Where(symInfo => symInfo.name.StartsWith(pattern,
-                            languageCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
-                            .ToArray();
-                    }
-                    else
-                        symInfos = dconv.GetNameByPattern(pattern, line, col, context.ctrlSpace, VisualPABCSingleton.MainForm.UserOptions.CodeCompletionNamespaceVisibleRange);
-                }
-
+                int dotOffset = context.DotPressed ? receiverEnd : receiverEnd - 1;
+                var recovered = controller.CompileForDotCompletion(FileName, documentText, dotOffset, tryWholeFile: true);
+                if (recovered?.is_compiled == true)
+                    result = getSymbols(recovered);
             }
 
-            return symInfos;
-        }
+            selectedSymInfo = result.SelectedSymbol;
+            shouldReturnNull = result.ShouldAbortCompletion;
 
-        /// <summary>
-        /// Возвращает дерево выражения, введенного пользователем перед нажатием "триггерной" клавиши
-        /// </summary>
-        private PascalABCCompiler.SyntaxTree.expression GetExpressionForCompletionData(IParser parser, in ActionContext context, string expressionText, bool insidePatternWithDots, out bool shouldReturnNull)
-        {
-            shouldReturnNull = false;
-
-            List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
-            List<PascalABCCompiler.Errors.CompilerWarning> Warnings = new List<PascalABCCompiler.Errors.CompilerWarning>();
-
-            var expr = parser.GetTypeAsExpression("test" + System.IO.Path.GetExtension(FileName), expressionText, Errors, Warnings);
-            if (expr == null)
+            if ((context.DotPressed || ctrlOrShiftSpaceAfterDot) &&
+                result.DotScope != null && smartIntellisense)
             {
-                Errors.Clear();
-                expr = parser.GetExpression("test" + System.IO.Path.GetExtension(FileName), expressionText, Errors, Warnings);
+                CompletionDataDispatcher.AddMemberBeforeDot(result.DotScope);
+                lastUsedMember = CompletionDataDispatcher.GetRecentUsedMember(result.DotScope);
             }
 
-            if ((expr == null || Errors.Count > 0) && !context.spaceAfterNew)
-                shouldReturnNull = true;
-
-            return expr;
-        }
-
-        /// <summary>
-        /// Получение текста выражения, введенного пользователем перед нажатием "триггерной" клавиши
-        /// </summary>
-        private string GetExpressionTextForCompletionData(int off, string text, int line, int col, ILanguageIntellisenseSupport languageIntellisenseSupport, in ActionContext context, out bool insidePatternWithDots, out bool ctrlOrShiftSpaceAfterDot, out string pattern)
-        {
-
-            string expressionText = null;
-            pattern = null;
-            insidePatternWithDots = false;
-            ctrlOrShiftSpaceAfterDot = false;
-
-            if (context.ctrlSpace || context.shiftSpace)
-            {
-
-                pattern = languageIntellisenseSupport.FindPattern(off, text, out var isPattern);
-
-                // в конце выражения точка
-                if (!isPattern && text[off - 1] == '.')
-                {
-                    ctrlOrShiftSpaceAfterDot = true;
-                }
-                
-                // если нужно подсказать все варианты после точки, то поведение как в случае context.dotPressed
-                if (isPattern && text[off - pattern.Length - 1] == '.' || ctrlOrShiftSpaceAfterDot)
-                {
-                    insidePatternWithDots = true;
-                    expressionText = FindExpression(off - (pattern?.Length ?? 0) - 1, text, line, col);
-                }
-
-            }
-            else if (context.spaceAfterNew)
-            {
-                expressionText = languageIntellisenseSupport.SkipNew(off - 1, text, ref keyword);
-            }
-            else if (context.dotPressed) // keywordKind != KeywordKind.Uses
-            {
-                expressionText = FindExpression(off, text, line, col);
-            }
-
-            return expressionText;
+            return result.Symbols;
         }
 
         private CodeCompletion.CodeCompletionController controller;
@@ -737,14 +625,18 @@ namespace VisualPascalABC
 
         public ICompletionData[] ddata;
 
-        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, PascalABCCompiler.Parsers.KeywordKind keyw)
+        public ICompletionData[] GenerateCompletionDataWithKeyword(string fileName, TextArea textArea, char charTyped, KeywordKind keyw) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataWithKeywordCore(fileName, textArea, charTyped, keyw));
+
+        private ICompletionData[] GenerateCompletionDataWithKeywordCore(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
         {
             controller = new CodeCompletion.CodeCompletionController();
             int off = textArea.Caret.Offset;
-            string text = textArea.Document.TextContent.Substring(0, textArea.Caret.Offset);
+            string documentText = textArea.Document.TextContent;
+            string text = documentText.Substring(0, off);
             //controller.Compile(file_name, text /*+ ")))));end."*/);
             FileName = fileName; Text = text;
-            ICompletionData[] data = GetCompletionData(off, text, textArea.Caret.Line, textArea.Caret.Column, charTyped, keyw);
+            ICompletionData[] data = GetCompletionData(off, text, textArea.Caret.Line, textArea.Caret.Column, charTyped, keyw, documentText);
             CodeCompletion.AssemblyDocCache.CompleteDocumentation();
             CodeCompletion.UnitDocCache.CompleteDocumentation();
             controller = null;
@@ -757,7 +649,10 @@ namespace VisualPascalABC
             return null;
         }
 
-        public ICompletionData[] GenerateCompletionDataForOverridableMethods(string fileName, TextArea textArea)
+        public ICompletionData[] GenerateCompletionDataForOverridableMethods(string fileName, TextArea textArea) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataForOverridableMethodsCore(fileName, textArea));
+
+        private ICompletionData[] GenerateCompletionDataForOverridableMethodsCore(string fileName, TextArea textArea)
         {
             controller = new CodeCompletion.CodeCompletionController();
             List<ICompletionData> lst = new List<ICompletionData>();
@@ -791,7 +686,10 @@ namespace VisualPascalABC
             return res_arr;
         }
 
-        public ICompletionData[] GenerateCompletionDataByFirstChar(string fileName, TextArea textArea, char charTyped, PascalABCCompiler.Parsers.KeywordKind keyw)
+        public ICompletionData[] GenerateCompletionDataByFirstChar(string fileName, TextArea textArea, char charTyped, KeywordKind keyw) =>
+            CodeCompletion.CodeCompletionController.TryEditorQuery(() => GenerateCompletionDataByFirstCharCore(fileName, textArea, charTyped, keyw));
+
+        private ICompletionData[] GenerateCompletionDataByFirstCharCore(string fileName, TextArea textArea, char charTyped, KeywordKind keyw)
         {
             controller = new CodeCompletion.CodeCompletionController();
             // int off = textArea.Caret.Offset;

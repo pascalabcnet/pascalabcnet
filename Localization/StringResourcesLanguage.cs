@@ -2,6 +2,7 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 
 namespace PascalABCCompiler
@@ -111,18 +112,39 @@ namespace PascalABCCompiler
                 }
         }
 
+        public static void SetCurrentLanguageByIso(string languageIso)
+        {
+            if (ConfigDirectory == null)
+                LoadDefaultConfig();
+
+            foreach (var language in AccessibleTwoLetterISOHashtable)
+            {
+                if (!string.Equals(language.Value, languageIso, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!string.Equals(CurrentLanguageName, language.Key, StringComparison.OrdinalIgnoreCase))
+                    CurrentLanguageName = language.Key;
+                break;
+            }
+
+            CurrentTwoLetterISO = languageIso;
+        }
+
         private static string currentLanguageName = null;
+        public static event Action LanguageChanged;
         public static string CurrentLanguageName
         {
             get{return currentLanguageName;}
             set
             {
                 if (!AccessibleLanguagesHashtable.ContainsKey(value)) return;
+                bool changed = currentLanguageName != value;
                 currentLanguageName = value;
                 currentTwoLetterISO = AccessibleTwoLetterISOHashtable[value];
                 currentLCID = AccessibleLCIDHashtable[currentTwoLetterISO];
                 StringResources.ResDirectoryName = AccessibleLanguagesHashtable[currentLanguageName];
                 StringResources.UpdateObjectsText();
+                if (changed) LanguageChanged?.Invoke();
             }
         }
 
@@ -135,7 +157,23 @@ namespace PascalABCCompiler
         private static string currentTwoLetterISO = null;
         public static string CurrentTwoLetterISO
         {
-            get{return currentTwoLetterISO;}
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(currentTwoLetterISO))
+                    return currentTwoLetterISO;
+
+                try
+                {
+                    string cultureIso = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+                    if (!string.IsNullOrWhiteSpace(cultureIso))
+                        return cultureIso.ToLowerInvariant();
+                }
+                catch (CultureNotFoundException)
+                {
+                }
+
+                return "en";
+            }
             set
             {
                 currentTwoLetterISO = value;

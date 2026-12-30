@@ -8,7 +8,7 @@ using Debugger;
 using VisualPascalABCPlugins;
 using System.Runtime.ExceptionServices;
 using Languages.Facade;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.Parsers;
 
 namespace VisualPascalABC
 {
@@ -101,6 +101,14 @@ namespace VisualPascalABC
         public override string ToString()
         {
             return string.Format(PascalABCCompiler.StringResources.Get("EXPR_VALUE_NO_SUITABLE_METHOD"));
+        }
+    }
+
+    internal sealed class ObjectMethodCallInWatch : WatchEvaluationError
+    {
+        public override string ToString()
+        {
+            return PascalABCCompiler.StringResources.Get("EXPR_VALUE_OBJECT_METHOD_CALL_IN_WATCH");
         }
     }
 
@@ -6567,7 +6575,15 @@ namespace VisualPascalABC
                     {
                         res.obj_val = rv.obj_val.GetMember(id.name);
                         if (res.obj_val == null)
+                        {
+                            if (!for_immediate)
+                            {
+                                foreach (MemberInfo member in rv.obj_val.Type.GetMember(id.name, BindingFlags.All))
+                                    if (member is MethodInfo)
+                                        throw new ObjectMethodCallInWatch();
+                            }
                             throw new UnknownName(id.name);
+                        }
                         if (res.obj_val is MemberValue && (res.obj_val as MemberValue).MemberInfo is PropertyInfo)
                             last_obj = rv.obj_val;
                     }
@@ -6693,6 +6709,9 @@ namespace VisualPascalABC
             RetValue res = new RetValue();
             if (!for_immediate)
             {
+                if (_method_call.dereferencing_value is dot_node)
+                    throw new ObjectMethodCallInWatch();
+
                 ident id = _method_call.dereferencing_value as ident;
                 List<object> args = new List<object>();
                 if (id != null)

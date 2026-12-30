@@ -13,7 +13,8 @@ namespace VisualPascalABC
 {
     public class TooltipServiceManager
     {
-        static DeclarationViewWindow dvw;
+        static DeclarationWindow dvw;
+        private static object externalOwner;
 
         private static string GetPopupHintText(TextArea textArea, ToolTipRequestEventArgs e)
         {
@@ -26,59 +27,17 @@ namespace VisualPascalABC
             if (logicPos.X > lineSegment.Length - 1)
                 return null;
 
-            //string expr = FindFullExpression(doc.TextContent, seg.Offset + logicPos.X,e.LogicalPosition.Line,e.LogicalPosition.Column);
-
             var currentLanguage = CodeCompletion.CodeCompletionController.CurrentLanguage;
-
-            string expr = currentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(
-                lineSegment.Offset + logicPos.X, doc.TextContent, e.LogicalPosition.Line, e.LogicalPosition.Column, out var keyw, out var exprWithoutBrackets);
-            
-            // пока непонятно, когда такое может быть  EVA
-            if (expr == null)
-                expr = exprWithoutBrackets;
-
-            if (expr == null)
-                return null;
-
-            List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
-            List<PascalABCCompiler.Errors.CompilerWarning> Warnings = new List<PascalABCCompiler.Errors.CompilerWarning>();
-
-            PascalABCCompiler.SyntaxTree.expression expressionTree = currentLanguage.Parser.GetExpression("test" + Path.GetExtension(fileName), 
-                expr, Errors, Warnings);
-
-            // Пока добавили проверку, что анализируем Паскаль  EVA
-            if (Errors.Count > 0 && currentLanguage == Languages.Facade.LanguageProvider.Instance.MainLanguage)
-            {
-                string s = expr.TrimStart();
-                if (s.Length > 0 && s[0] == '^')
-                {
-                    Errors.Clear();
-                    exprWithoutBrackets = exprWithoutBrackets.TrimStart().Substring(1);
-                    expressionTree = currentLanguage.Parser.GetExpression("test" + Path.GetExtension(fileName), s.Substring(1), Errors, Warnings);
-                }
-            }
-
-            List<PascalABCCompiler.Errors.Error> Errors2 = new List<PascalABCCompiler.Errors.Error>();
-            
-            // проверка для выражения без скобок
-            PascalABCCompiler.SyntaxTree.expression expressionTree2 = currentLanguage.Parser.GetExpression("test" + Path.GetExtension(fileName), exprWithoutBrackets, Errors2, Warnings);
-
-            // если не получается, то сразу возврат
-            if (expressionTree2 == null || Errors2.Count > 0)
-                return null;
-
-            bool header = false;
-            if (expressionTree == null || Errors.Count > 0)
-            {
-                header = true;
-                expressionTree = expressionTree2;
-            }
-            
             CodeCompletion.DomConverter domConverter = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[fileName];
-            
-            if (domConverter == null) return null;
-            
-            return domConverter.GetDescription(expressionTree, fileName, exprWithoutBrackets, e.LogicalPosition.Line, e.LogicalPosition.Column, keyw, header);
+
+            return CodeCompletion.HoverService.GetDescription(
+                currentLanguage,
+                domConverter,
+                fileName,
+                doc.TextContent,
+                lineSegment.Offset + logicPos.X,
+                e.LogicalPosition.Line,
+                e.LogicalPosition.Column);
         }
 
         static int _mouse_hint_x = 0, _mouse_hint_y = 0;
@@ -106,11 +65,52 @@ namespace VisualPascalABC
 
         public static void hideToolTip()
         {
+            externalOwner = null;
             if (dvw != null)
             {
                 dvw.Description = null;
                 toolTipVisible = false;
             }
+        }
+
+        // External language services supply descriptions, not legacy semantic models.
+        public static void ShowExternalHint(TextArea textArea, Point mousePosition, TextLocation position, string description)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return;
+            ShowHint(textArea, mousePosition, position, description);
+            // The asynchronous provider owns invalidation (including movement within the token).
+            toolTipVisible = false;
+        }
+
+        internal static void ShowOwnedExternalHint(object owner, TextArea area, Point mouse, TextLocation position, string description)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return;
+            ShowExternalHint(area, mouse, position, description);
+            externalOwner = owner;
+        }
+
+        internal static void HideOwnedExternalHint(object owner)
+        {
+            if (ReferenceEquals(externalOwner, owner)) hideToolTip();
+        }
+
+        private static void ShowHint(TextArea textArea, Point mousePosition, TextLocation position, string description)
+        {
+            externalOwner = null;
+            if (dvw == null || dvw.IsDisposed)
+            {
+                dvw = new DeclarationWindow(textArea.FindForm());
+                dvw.Font = new Font(Constants.CompletionWindowDeclarationViewWindowFontName, dvw.Font.Size);
+                dvw.HideOnClick = true;
+            }
+            int ypos = (textArea.Document.GetVisibleLine(position.Y) + 1) * textArea.TextView.FontHeight - textArea.VirtualTop.Y;
+            dvw.HoverAnchor = textArea.PointToScreen(mousePosition);
+            dvw.Location = textArea.PointToScreen(new Point(mousePosition.X + 3, ypos + 5));
+            dvw.Description = description;
+            _hint_hide_d = dvw.Font.Height / 2;
+            _mouse_hint_x = mousePosition.X;
+            _mouse_hint_y = mousePosition.Y;
+            toolTipVisible = true;
         }
 
         public static void ToolTipService_TextAreaToolTipRequest(object sender, ToolTipRequestEventArgs e)
@@ -135,27 +135,8 @@ namespace VisualPascalABC
                 if (e.InDocument)
                 {
 
-                    if (dvw == null)
-                    {
-                        dvw = new DeclarationWindow(VisualPABCSingleton.MainForm);
-                        dvw.Font = new System.Drawing.Font(Constants.CompletionWindowDeclarationViewWindowFontName, dvw.Font.Size);
-
-                        dvw.HideOnClick = true;
-                        //dvw.ShowDeclarationViewWindow();
-                    }
-                    int ypos = (textArea.Document.GetVisibleLine(e.LogicalPosition.Y) + 1) * textArea.TextView.FontHeight - textArea.VirtualTop.Y;
-                    System.Drawing.Point p = new System.Drawing.Point(0, ypos);
-                    p = textArea.PointToScreen(p);
-                    p.X = Control.MousePosition.X + 3;
-                    p.Y += 5;
                     string txt = GetPopupHintText(textArea, e);
-                    dvw.Location = choose_location(p, txt);
-                    dvw.Description = txt;
-
-                    _hint_hide_d = dvw.Font.Height / 2;
-                    _mouse_hint_x = e.MousePosition.X;
-                    _mouse_hint_y = e.MousePosition.Y;
-                    toolTipVisible = true;
+                    ShowHint(textArea, e.MousePosition, e.LogicalPosition, txt);
                 }
             }
             catch (System.Exception ex)
@@ -168,15 +149,5 @@ namespace VisualPascalABC
             }
         }
 
-        private static System.Drawing.Point choose_location(System.Drawing.Point p, string desc)
-        {
-            Graphics g = Graphics.FromHwnd(dvw.Handle);
-            Size sz = Size.Ceiling(g.MeasureString(desc, dvw.Font, Screen.PrimaryScreen.WorkingArea.Width));
-            if (p.X + sz.Width > Screen.PrimaryScreen.WorkingArea.Width)
-            {
-                p.X -= sz.Width - Screen.PrimaryScreen.WorkingArea.Width + p.X;
-            }
-            return p;
-        }
     }
 }

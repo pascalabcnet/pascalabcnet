@@ -28,6 +28,7 @@ using TreeConverter.LambdaExpressions;
 using PascalABCCompiler.TreeConverter.TreeConversion;
 using System.Reflection;
 using PascalABCCompiler.SemanticTree;
+using PascalABCCompiler.CoreUtils;
 
 namespace PascalABCCompiler.TreeConverter
 {
@@ -94,6 +95,9 @@ namespace PascalABCCompiler.TreeConverter
 		internal bool debug=true;
 		public bool debugging=false;
         public bool for_intellisense = false;
+        private bool collectIntellisenseStatements;
+        private List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> intellisenseTypeReferences;
+        private bool disableStandardUnits;
         private List<var_definition_node> compiledVariables = new List<var_definition_node>();
         internal List<Errors.Error> ErrorsList;
         internal List<Errors.CompilerWarning> WarningsList;
@@ -108,7 +112,10 @@ namespace PascalABCCompiler.TreeConverter
         public ParallelPosition CurrentParallelPosition = ParallelPosition.Outside;
         #endregion
 
-        private int num = 0;
+        private GeneratedNamesManager generatedNamesManager;
+        private bool useFileNameForAssert;
+
+        public GeneratedNamesManager GeneratedNamesManager => generatedNamesManager;
 
         public void InitializeForCompilingInterface(InitializationDataForCompilingInterface initializationData)
         {
@@ -156,11 +163,13 @@ namespace PascalABCCompiler.TreeConverter
             ErrorsList = initializationData.errorsList;
             WarningsList = initializationData.warningsList;
 
-            SymbolTable.CaseSensitive = SemanticRulesConstants.SymbolTableCaseSensitive;
-
             this.debug = initializationData.debug;
             this.debugging = initializationData.debugging;
             this.for_intellisense = initializationData.forIntellisense;
+            collectIntellisenseStatements = initializationData.CollectIntellisenseStatements;
+            intellisenseTypeReferences = initializationData.IntellisenseTypeReferences;
+            disableStandardUnits = initializationData.DisableStandardUnits;
+            useFileNameForAssert = initializationData.UseFileNameForAssert;
             
             // Возможно, это тоже вызывает ошибки, если присваивается не паскалевский визитор, пока непонятно EVA
             SystemLibrary.SystemLibrary.syn_visitor = this;
@@ -169,15 +178,25 @@ namespace PascalABCCompiler.TreeConverter
             convertion_data_and_alghoritms.syntax_tree_visitor = this;
             ret.syntax_tree_visitor = this;
             context.syntax_tree_visitor = this;
+
+            // Счетчики для сгенерированных переменных
+            generatedNamesManager = initializationData.generatedNamesManager;
         }
+
+        /// <summary>
+        /// Можно переопределять для добавления действий перед конвертацией интерфейсной и имплементационной частей
+        /// </summary>
+        public virtual void BeforeCompilationActions()
+        {
+            ResetBeforeModuleCompilation();
+        }
+
+        /// <summary>
+        /// Можно переопределять для добавления действий после конвертации интерфейсной и имплементационной частей
+        /// </summary>
+        public virtual void PostCompilationActions() { }
 
         public List<TreeRealization.var_definition_node> CompiledVariables => compiledVariables;
-
-        public string UniqueNumStr()
-        {
-            num++;
-            return num.ToString();
-        }
 
         internal Errors.Error LastError()
         {
@@ -264,7 +283,6 @@ namespace PascalABCCompiler.TreeConverter
             #region MikhailoMMX, реинициализация класса OpenMP
             OpenMP.InternalReset();
             #endregion
-            CapturedVariablesSubstitutionClassGenerator.Reset();
 
             ResetSelfFields();
         }
@@ -312,6 +330,8 @@ namespace PascalABCCompiler.TreeConverter
             SystemLibrary.SystemLibInitializer.read_procedure = null;
             SystemLibrary.SystemLibInitializer.write_procedure = null;
             SystemLibrary.SystemLibInitializer.writeln_procedure = null;
+            SystemLibrary.SystemLibInitializer.print_procedure = null;
+            SystemLibrary.SystemLibInitializer.println_procedure = null;
             SystemLibrary.SystemLibInitializer.readln_procedure = null;
             SystemLibrary.SystemLibInitializer.TextFileType = null;
             SystemLibrary.SystemLibInitializer.TextFileInitProcedure = null;
@@ -652,9 +672,18 @@ namespace PascalABCCompiler.TreeConverter
             }
         }
 
+        /// <summary>
+        /// Очистка переменных перед компиляцией интерфейсной или имплементационной части модуля
+        /// </summary>
+        private void ResetBeforeModuleCompilation()
+        {
+            context.ResetBeforeModuleCompilation();
+        }
+
         public void Reset()
         {
             _system_unit = null;
+            intellisenseTypeReferences = null;
             SystemLibrary.SystemLibrary.system_unit = null;
             //SystemLibrary.SystemLibrary.Reset();
             SystemUnitAssigned = false;
@@ -699,7 +728,7 @@ namespace PascalABCCompiler.TreeConverter
                 convertion_data_and_alghoritms.parser_error = value;
             }
         }
-        public System.Collections.Hashtable BadNodesInSyntaxTree
+        public HashSet<SyntaxTree.syntax_tree_node> BadNodesInSyntaxTree
         {
             get
             {
@@ -1181,11 +1210,15 @@ namespace PascalABCCompiler.TreeConverter
                 throw new CompilerInternalError("Invalid operator name");
             }
 #endif
+            // В обратном порядке тип литерала не меняем, но проверяем параметр T так же.
+            if (left is null_const_node && right.type.is_generic_parameter && !type_table.is_with_nil_allowed(right.type))
+                AddError(left.location ?? loc, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
+
             // Видимо, это сделано для присваивания, т.к. несимметрично. Но странно - f = nil должно возвращать boolean !
             if (right.semantic_node_type == semantic_node_type.null_const_node)
             {
             	if ( !type_table.is_with_nil_allowed(left.type) && !left.type.IsPointer)
-                    AddError(right.location, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
+                    AddError(right.location ?? loc, "NIL_WITH_VALUE_TYPES_NOT_ALLOWED");
                 if (right.conversion_type == null)
                     right = null_const_node.get_const_node_with_type(left.type, (null_const_node)right);
             }
@@ -1828,7 +1861,34 @@ namespace PascalABCCompiler.TreeConverter
             di = context.check_name_node_type(lastname.name, sil?.FirstOrDefault(), get_location(lastname), general_node_type.type_node);
             if (di == null)
                 return new undefined_type(lastname.name, loc);
-            return (type_node)di;
+            return RecordIntellisenseTypeReference(names, (type_node)di);
+        }
+
+        private type_node RecordIntellisenseTypeReference(SyntaxTree.named_type_reference reference, type_node type)
+        {
+            if (intellisenseTypeReferences != null && type != null && reference?.names.Count > 0)
+            {
+                var loc = get_location(reference.names[reference.names.Count - 1]);
+                if (loc != null) intellisenseTypeReferences.Add((loc, reference, type));
+            }
+            return type;
+        }
+
+        private void RecordIntellisenseTypeQualifier(SyntaxTree.addressed_value expression, type_node type)
+        {
+            if (intellisenseTypeReferences == null) return;
+            var names = new List<SyntaxTree.ident>();
+            while (expression is SyntaxTree.dot_node dot && dot.right is SyntaxTree.ident right)
+            {
+                names.Add(new SyntaxTree.ident(right.name, right.source_context));
+                expression = dot.left;
+            }
+            if (expression is SyntaxTree.ident_with_templateparams generic)
+                expression = generic.name;
+            if (!(expression is SyntaxTree.ident first)) return;
+            names.Add(new SyntaxTree.ident(first.name, first.source_context));
+            names.Reverse();
+            RecordIntellisenseTypeReference(new SyntaxTree.named_type_reference(names), type);
         }
 
         public void check_possible_generic_names(SyntaxTree.named_type_reference names, location loc)
@@ -1863,7 +1923,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 return null;
             }
-            if (context.cycle_stack.Empty)
+            if (context.cycle_stack.Count == 0)
             {
                 AddError(new BreakStatementWithoutComprehensiveCycle(call_location));
             }
@@ -1871,7 +1931,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 AddError(call_location, "EXIT_BREAK_CONTINUE_IN_FINALLY_BLOCK");
             }
-            statement_node sn = context.cycle_stack.top();
+            statement_node sn = context.cycle_stack.Peek();
             switch (sn.semantic_node_type)
             {
                 case semantic_node_type.while_node:
@@ -1904,7 +1964,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 return null;
             }
-            if (context.cycle_stack.Empty)
+            if (context.cycle_stack.Count == 0)
             {
                 AddError(new ContinueStatementWithoutComprehensiveCycle(call_location));
             }
@@ -1912,7 +1972,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 AddError(call_location, "EXIT_BREAK_CONTINUE_IN_FINALLY_BLOCK");
             }
-            statement_node sn = context.cycle_stack.top();
+            statement_node sn = context.cycle_stack.Peek();
             switch (sn.semantic_node_type)
             {
                 case semantic_node_type.while_node:
@@ -2007,7 +2067,7 @@ namespace PascalABCCompiler.TreeConverter
                         }
                         statement_node stm = convert_strong(eh.statements);
                         context.leave_code_block();
-                        sl = convertion_data_and_alghoritms.statement_list_stack.pop();
+                        sl = convertion_data_and_alghoritms.statement_list_stack.Pop();
                         if (sl.statements.Count > 0 || sl.local_variables.Count > 0)
                         {
                             sl.statements.AddElement(stm);
@@ -2041,7 +2101,7 @@ namespace PascalABCCompiler.TreeConverter
             	type_node filter_type = compiled_type_node.get_type_node(NetHelper.NetHelper.FindType(StringConstants.ExceptionName));
             	expression_node current_catch_excep = create_constructor_call(filter_type, new expressions_list(), null);
                 local_block_variable_reference lvr = null;
-                local_block_variable tmp_var = context.add_var_definition(context.BuildName("$try_temp" + UniqueNumStr()), null, SystemLibrary.SystemLibrary.bool_type, null) as local_block_variable;
+                local_block_variable tmp_var = context.add_var_definition(context.BuildName(generatedNamesManager.GenerateName("$try_temp"), generatedNamesManager), null, SystemLibrary.SystemLibrary.bool_type, null) as local_block_variable;
                 statements_list stm = new statements_list(null);
                 SyntaxTree.try_handler_finally try_hndlr_finally = _try_stmt.handler as SyntaxTree.try_handler_finally;
                 context.enter_code_block_without_bind();
@@ -2790,7 +2850,7 @@ namespace PascalABCCompiler.TreeConverter
                     }
                 }
             }
-            if (context.converting_block() == block_type.function_block && context.converted_func_stack.size == 1)
+            if (context.converting_block() == block_type.function_block && context.converted_func_stack.Count == 1)
             {
                 if (_block.defs != null)
                     foreach (declaration decl in _block.defs.defs)
@@ -2803,7 +2863,7 @@ namespace PascalABCCompiler.TreeConverter
                     }
             }
             weak_node_test_and_visit(_block.defs);
-            if (context.converting_block() == block_type.function_block && context.converted_func_stack.size == 1)
+            if (context.converting_block() == block_type.function_block && context.converted_func_stack.Count == 1)
                 context.has_nested_functions = false;
             //ssyy добавил генерацию вызова конструктора предка без параметров
             if (context.converting_block() == block_type.function_block)
@@ -2923,7 +2983,7 @@ namespace PascalABCCompiler.TreeConverter
                 {
                     if (context.converting_block() == block_type.function_block)
                     {
-                        if (context.func_stack.top().functions_nodes_list.Count > 0)
+                        if (context.func_stack.Peek().functions_nodes_list.Count > 0)
                         {
                             AddError(new LambdasNotAllowedWhenNestedSubprogrammesAreUsed(get_location(lambdaSearcher.FoundLambda)));
                         }
@@ -2938,9 +2998,9 @@ namespace PascalABCCompiler.TreeConverter
                         l.goto_statements.Clear();
                         l.comprehensive_code_block = null;
                     }
-                    if (context.func_stack.size > 0)
+                    if (context.func_stack.Count > 0)
                     {
-                        var fun = context.func_stack.top();
+                        var fun = context.func_stack.Peek();
                         foreach (var l in fun.label_nodes_list)
                         {
                             l.goto_statements.Clear();
@@ -2960,7 +3020,7 @@ namespace PascalABCCompiler.TreeConverter
                     }
 
                     lambdaProcessingState = LambdaProcessingState.ClosuresProcessingPhase;
-                    CapturedVariablesSubstitutionsManager.Substitute(this, _block.defs, _block.program_code);
+                    CapturedVariablesSubstitutionsManager.Substitute(this, _block.defs, _block.program_code, generatedNamesManager);
                     
                     lambdaProcessingState = LambdaProcessingState.FinishPhase;
 
@@ -3232,6 +3292,40 @@ namespace PascalABCCompiler.TreeConverter
             }
 
             weak_node_test_and_visit(_interface_node.interface_definitions);
+            if (_interface_node.interface_definitions == null)
+                return;
+
+            foreach (var reexport in _interface_node.interface_definitions.defs.OfType<SyntaxTree.unit_reexport>())
+            {
+                string unitName = reexport.source_unit.name;
+                string sourceName = reexport.source_name.name;
+                var publicIdent = reexport.export_name ?? reexport.source_name;
+
+                // Only a Pascal unit explicitly named in this interface uses can be re-exported.
+                var explicitlyUsed = _interface_node.uses_modules?.units.Any(u =>
+                    u.name.idents.Count == 1 &&
+                    string.Equals(u.name.idents[0].name, unitName, StringComparison.OrdinalIgnoreCase)) == true;
+                var sourceUnit = explicitlyUsed ? ReferencedUnits.OfType<common_unit_node>().FirstOrDefault(u =>
+                    string.Equals(u.unit_name, unitName, StringComparison.OrdinalIgnoreCase)) : null;
+                if (sourceUnit == null || sourceUnit == _compiled_unit)
+                {
+                    AddError(get_location(reexport.source_unit), "REEXPORT_UNIT_MUST_BE_IN_INTERFACE_USES{0}", unitName);
+                    continue;
+                }
+                var binding = new UnitReexport(sourceUnit, sourceName, publicIdent.name);
+                if (binding.ConflictsWith(_compiled_unit))
+                {
+                    AddError(get_location(publicIdent), "REEXPORT_NAME_ALREADY_DECLARED{0}", publicIdent.name);
+                    continue;
+                }
+                if (!binding.TryPublish(_compiled_unit))
+                    AddError(get_location(reexport.source_name), "REEXPORT_REQUIRES_PUBLIC_SYMBOL{0}{1}", unitName, sourceName);
+            }
+        }
+
+        public override void visit(SyntaxTree.unit_reexport node)
+        {
+            // Published after ordinary interface declarations, so conflicts are reported at the export.
         }
 
 
@@ -3500,6 +3594,16 @@ namespace PascalABCCompiler.TreeConverter
             if (sn is base_function_call bfc && bfc.IsExplicitConversion)
                 AddError(get_location(_procedure_call), "STATEMENT_EXPECTED");
 
+            // Для многострочной цепочки вызовов отладочная позиция оператора
+            // начинается с выражения слева от точки, а не с последнего метода.
+            if (sn is base_function_call && mc.dereferencing_value is SyntaxTree.dot_node && sn.location != null)
+            {
+                var statementLocation = get_location(_procedure_call);
+                if (statementLocation != null && statementLocation.file_name == sn.location.file_name &&
+                    statementLocation.begin_line_num > 0 && statementLocation.begin_line_num < sn.location.begin_line_num)
+                    sn.location = statementLocation;
+            }
+
             return_value(sn);
             //_procedure_call.func_name.visit(this);
         }
@@ -3658,10 +3762,10 @@ namespace PascalABCCompiler.TreeConverter
 
                 var l = new List<ident>();
                 l.Add(new ident("?System")); // System не должно быть найдено в пользовательском коде
-                l.Add(new ident("Tuple"));
+                l.Add(new ident(SemanticRulesConstants.TupleTypeName));
 
                 var tp = new template_param_list(lt);
-                // значит, это Tuple - создать его, обойти и выйти
+                // Построить тип кортежа, выбранный для текущего языка.
                 var ttr = new SyntaxTree.template_type_reference(new named_type_reference(l), tp, _enum_type_definition.source_context);
                 visit(ttr);
                 return;
@@ -3695,7 +3799,7 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 cnsts.Add(cdn);
             }
-            common_type_node ctn = context.create_enum_type(null, get_location(_enum_type_definition)); //_enum_type_definition.values
+            common_type_node ctn = context.create_enum_type(null, get_location(_enum_type_definition), generatedNamesManager); //_enum_type_definition.values
             num = 0;
             foreach (constant_definition_node cdn in cnsts)
             {
@@ -3897,7 +4001,7 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 else
                 {
-                    converted_type = context.create_record_type(get_location(_class_definition), record_type_name);
+                    converted_type = context.create_record_type(get_location(_class_definition), record_type_name, generatedNamesManager);
                     if (record_is_generic)
                     {
                         context.create_generic_indicator(converted_type);
@@ -5551,6 +5655,23 @@ namespace PascalABCCompiler.TreeConverter
                         return_semantic_value(expr_node);
                         return;
                     }
+                case motivation.address_receiving:
+                    {
+#if PABCNET_MODERN
+                        var functionCall = expr_node as base_function_call;
+                        var compiledFunction = functionCall?.simple_function_node as compiled_function_node;
+                        var method = compiledFunction?.method_info;
+                        if (method != null && method.ReturnType.IsByRef &&
+                            !IsReadOnlyCompiledRefReturn(method))
+                        {
+                            functionCall.ret_type = new ref_type_node(expr_node.type);
+                            return_addressed_value(new dereference_node(functionCall, loc));
+                            return;
+                        }
+#endif
+                        AddError(loc, msg);
+                        return;
+                    }
                 default:
                     {
                         AddError(loc, msg);
@@ -6052,7 +6173,7 @@ namespace PascalABCCompiler.TreeConverter
                                                                     realrestype = restype.real_type;
                                                                 LambdaHelper.InferTypesFromVarStmt(fnn.parameters[exprCounter].type, fld, this);
                                                                 fld.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing; //lroman
-                                                                fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
+                                                                fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName, generatedNamesManager); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
 
                                                                 //contextChanger.SaveContextAndUpToNearestDefSect();
                                                                 try
@@ -6282,42 +6403,24 @@ namespace PascalABCCompiler.TreeConverter
                             case general_node_type.namespace_node:
                                 {
                                     namespace_node nsn = (namespace_node)sn;
-                                    if (templ_args_count != 0)
+                                    if (id_right is SyntaxTree.operator_name_ident oni_right)
                                     {
-                                        //Ищем generics
-                                        sil = context.find(id_right.name + StringConstants.generic_params_infix + templ_args_count.ToString());
-                                        if (sil != null)
-                                        {
-                                            sil = new List<SymbolInfo> { new SymbolInfo(get_generic_instance(sil?.FirstOrDefault(), iwt.template_params.params_list)) };
-                                            iwt = null;
-                                        }
+                                        sil = nsn.find(name_reflector.get_name(oni_right.operator_type));
                                     }
-                                    if (sil == null)
+                                    else
                                     {
-                                        SyntaxTree.operator_name_ident oni_right = id_right as SyntaxTree.operator_name_ident;
-                                        if (oni_right != null)
+                                        if (templ_args_count != 0)
                                         {
-                                            sil = nsn.find(name_reflector.get_name(oni_right.operator_type));
-                                        }
-                                        else
-                                        {
-                                            sil = nsn.findOnlyInNamespace(id_right.name);
-                                            if (templ_args_count != 0)
+                                            sil = nsn.findOnlyInNamespace(id_right.name + StringConstants.generic_params_infix + templ_args_count.ToString());
+                                            if (sil != null)
                                             {
-                                                sil = nsn.find(id_right.name + StringConstants.generic_params_infix + templ_args_count.ToString());
-                                                if (sil != null)
-                                                {
-                                                    sil = new List<SymbolInfo> { new SymbolInfo(get_generic_instance(sil?.FirstOrDefault(), iwt.template_params.params_list)) };
-                                                    iwt = null;
-                                                }
-                                                /*SymbolInfo conv = ConvertTypeToInstance(sil?.FirstOrDefault(), iwt.template_params.params_list, get_location(id_right));
-                                                if (conv != null)
-                                                {
-                                                    sil = new List<SymbolInfo> { conv };
-                                                    iwt = null;
-                                                }*/
+                                                sil = new List<SymbolInfo> { new SymbolInfo(get_generic_instance(sil.FirstOrDefault(), iwt.template_params.params_list)) };
+                                                iwt = null;
                                             }
                                         }
+                                        // Generic functions use the ordinary name. The overload resolver applies their explicit type arguments.
+                                        if (sil == null)
+                                            sil = nsn.findOnlyInNamespace(id_right.name);
                                     }
                                     id = id_right;
                                     break;
@@ -6340,7 +6443,7 @@ namespace PascalABCCompiler.TreeConverter
                             case general_node_type.type_node:
                                 {
                                     type_node tn = (type_node)sn;
-                                    
+                                    RecordIntellisenseTypeQualifier(_dot_node.left, tn);
                                     check_for_type_allowed(tn, get_location(id_right));
                                     SyntaxTree.operator_name_ident oni_right = id_right as SyntaxTree.operator_name_ident;
                                     if (oni_right != null)
@@ -6542,7 +6645,7 @@ namespace PascalABCCompiler.TreeConverter
                                                                     realrestype = restype.real_type;
                                                                 LambdaHelper.InferTypesFromVarStmt(fnn.parameters[exprCounter].type, fld, this);
                                                                 fld.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing; //lroman
-                                                                fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
+                                                                fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName, generatedNamesManager); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
 
                                                                 //contextChanger.SaveContextAndUpToNearestDefSect();
                                                                 try
@@ -6804,7 +6907,7 @@ namespace PascalABCCompiler.TreeConverter
                                                         realrestype = restype.real_type;
                                                     LambdaHelper.InferTypesFromVarStmt(fnn.parameters[exprCounter].type, fld, this);
                                                     fld.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing; //lroman
-                                                    fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
+                                                    fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName, generatedNamesManager); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
 
                                                     //contextChanger.SaveContextAndUpToNearestDefSect();
                                                     try
@@ -7616,7 +7719,10 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 if (SystemLibrary.SystemLibInitializer.AssertProcedure != null && SystemLibrary.SystemLibInitializer.AssertProcedure.Equal(sil) && _method_call.source_context != null)
                 {
-                    exprs.AddElement(new string_const_node(_method_call.source_context.FileName, null));
+                    string sourceFile = _method_call.source_context.FileName;
+                    if (useFileNameForAssert)
+                        sourceFile = System.IO.Path.GetFileName(sourceFile);
+                    exprs.AddElement(new string_const_node(sourceFile, null));
                     exprs.AddElement(new int_const_node(_method_call.source_context.begin_position.line_num, null));
                 }
             }
@@ -7757,7 +7863,7 @@ namespace PascalABCCompiler.TreeConverter
                                                 AddError(err);
                                         }
                                         fld.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing; //lroman
-                                        fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
+                                        fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName, generatedNamesManager); // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
 
                                         //contextChanger.SaveContextAndUpToNearestDefSect();
                                         try
@@ -9124,8 +9230,8 @@ namespace PascalABCCompiler.TreeConverter
                         first_iteration = false;
                         continue;
                     }
-                    if (last_call != null && convertion_data_and_alghoritms.statement_list_stack.size > 0)
-                        convertion_data_and_alghoritms.statement_list_stack.top().statements.AddElement(last_call);
+                    if (last_call != null && convertion_data_and_alghoritms.statement_list_stack.Count > 0)
+                        convertion_data_and_alghoritms.statement_list_stack.Peek().statements.AddElement(last_call);
                     expression_node en = convert_strong(ex);
                     check_on_loop_variable(en);
                     //if (en.type == null)
@@ -9242,8 +9348,8 @@ namespace PascalABCCompiler.TreeConverter
             {
                 if (!readln_string_file)
                 {
-                    if (last_call != null && convertion_data_and_alghoritms.statement_list_stack.size > 0)
-                        convertion_data_and_alghoritms.statement_list_stack.top().statements.AddElement(last_call);
+                    if (last_call != null && convertion_data_and_alghoritms.statement_list_stack.Count > 0)
+                        convertion_data_and_alghoritms.statement_list_stack.Peek().statements.AddElement(last_call);
                     exl.Clear();
 
                     if (read_from_file)
@@ -9307,7 +9413,7 @@ namespace PascalABCCompiler.TreeConverter
 				case semantic_node_type.compiled_constructor_call:
 				case semantic_node_type.common_constructor_call:
 				case semantic_node_type.compiled_static_method_call:
-					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(StringConstants.GetTempVariableName(), sl, expr.type, expr), sl);
+					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(GetTempVariableName(), sl, expr.type, expr), sl);
 				case semantic_node_type.class_field_reference:
 					(expr as class_field_reference).obj = create_with_expression((expr as class_field_reference).obj);
 					return expr;
@@ -9323,14 +9429,20 @@ namespace PascalABCCompiler.TreeConverter
 					(expr as dereference_node).deref_expr = create_with_expression((expr as dereference_node).deref_expr);
 					return expr;
 				case semantic_node_type.basic_function_call:
-					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(StringConstants.GetTempVariableName(), sl, expr.type, expr), sl);
+					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(GetTempVariableName(), sl, expr.type, expr), sl);
 				case semantic_node_type.as_node:
-					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(StringConstants.GetTempVariableName(), sl, expr.type, expr), sl);
+					return convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(GetTempVariableName(), sl, expr.type, expr), sl);
 			}
 			return expr;
 		}
 		
-		public override void visit(SyntaxTree.with_statement _with_statement)
+        private string GetTempVariableName()
+        {
+            return generatedNamesManager.GenerateName("$TV", "$");
+        }
+
+
+        public override void visit(SyntaxTree.with_statement _with_statement)
         {
             context.WithSection = true;
             List<SymbolTable.Scope> Withs = new List<SymbolTable.Scope>();
@@ -9364,7 +9476,7 @@ namespace PascalABCCompiler.TreeConverter
                 	{
                     	location sl = get_location(s_expr);
                     	if (expr.type.type_special_kind != SemanticTree.type_special_kind.record)
-                    	vr = convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(StringConstants.GetTempVariableName(), sl, expr.type, expr), sl);
+                    	vr = convertion_data_and_alghoritms.CreateVariableReference(context.add_var_definition(GetTempVariableName(), sl, expr.type, expr), sl);
                     	else
                     		expr = create_with_expression(expr);
                 	}
@@ -9952,6 +10064,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10003,6 +10116,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = dn as type_node;
+                        RecordIntellisenseTypeQualifier(id_left, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10488,6 +10602,9 @@ namespace PascalABCCompiler.TreeConverter
             {
                 case motivation.address_receiving:
                     {
+                        // TEST-REGRESSION: an extension method must not hide a property on assignment.
+                        if (sil.FirstOrDefault().sym_info is function_node function && function.is_extension_method)
+                            has_property(ref sil);
                         return_addressed_value(address_expression_reciving(id_right, sil?.FirstOrDefault(), en));
                         return;
                     }
@@ -10544,6 +10661,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10577,6 +10695,7 @@ namespace PascalABCCompiler.TreeConverter
                 case general_node_type.type_node:
                     {
                         type_node tn = (type_node)sn;
+                        RecordIntellisenseTypeQualifier(left_dot, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -10669,6 +10788,7 @@ namespace PascalABCCompiler.TreeConverter
                     if (ret_node is type_node)
                     {
                         type_node tn = ret.visit((SyntaxTree.syntax_tree_node)iwt) as type_node;
+                        RecordIntellisenseTypeQualifier(iwt, tn);
                         dot_node_as_type_ident(tn, id_right, mot);
                         return;
                     }
@@ -11553,12 +11673,14 @@ namespace PascalABCCompiler.TreeConverter
 		
         private bool check_for_dll_entry_module(List<compiler_directive> directives)
         {
-        	foreach (compiler_directive cd in directives)
-        	{
-        		if (string.Compare(cd.name,"apptype",true)==0 && string.Compare(cd.directive,"dll",true)==0)
-        			return true;
-        	}
-        	return false;
+            foreach (compiler_directive cd in directives)
+            {
+                if (string.Equals(cd.name, StringConstants.compiler_directive_apptype,
+                        StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(cd.directive, "dll", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
         }
         
         
@@ -11966,7 +12088,7 @@ namespace PascalABCCompiler.TreeConverter
             assign_doc_info(cdn,_typed_const_definition);
             check_for_type_allowed(tn,get_location(_typed_const_definition.const_type));
             check_using_static_class(tn, get_location(_typed_const_definition.const_type));
-            if (context.converted_type != null && context.converted_func_stack.Empty)
+            if (context.converted_type != null && context.converted_func_stack.Count == 0)
             	if (!constant_in_class_valid(tn))//proverka na primitivnost konstanty v klasse
                     AddError(get_location(_typed_const_definition), "CLASS_CONSTANT_CAN_HAVE_ONLY_PRIMITIVE_VALUE");
             if (tn is common_type_node)
@@ -12031,7 +12153,7 @@ namespace PascalABCCompiler.TreeConverter
             cdn.const_value = convert_strong_to_constant_node(_simple_const_definition.const_value);
             cdn.const_value.SetType(DeduceType(cdn.const_value.type, cdn.const_value.location));
             assign_doc_info(cdn,_simple_const_definition);
-            if (context.converted_type != null && context.converted_func_stack.Empty)
+            if (context.converted_type != null && context.converted_func_stack.Count == 0)
             	if (!constant_in_class_valid(cdn.const_value.type))
                     AddError(get_location(_simple_const_definition), "CLASS_CONSTANT_CAN_HAVE_ONLY_PRIMITIVE_VALUE");
 
@@ -12412,7 +12534,7 @@ namespace PascalABCCompiler.TreeConverter
                     tn.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.array_kind)// ||
                     /*tn.type_special_kind == PascalABCCompiler.SemanticTree.type_special_kind.set_type*/
                 {
-                	if (context.converted_func_stack.Empty)
+                	if (context.converted_func_stack.Count == 0)
                 	{
                 		type_synonym ts = new type_synonym(name, tn, loc);
                 		assign_doc_info(ts,_type_declaration);
@@ -12421,7 +12543,7 @@ namespace PascalABCCompiler.TreeConverter
                 }
                 else
                 {
-                    tn.SetName(context.BuildName(name));
+                    tn.SetName(context.BuildName(name, generatedNamesManager));
                 }
                 if (_type_declaration.attributes != null)
                 if (_type_declaration.type_def is SyntaxTree.enum_type_definition)
@@ -12566,7 +12688,7 @@ namespace PascalABCCompiler.TreeConverter
                 is_direct_type_decl = false;
                 record_type_name = null;
                 record_is_generic = false;
-                tn.SetName(context.BuildName(name));
+                tn.SetName(context.BuildName(name, generatedNamesManager));
                 return;
             }
 
@@ -13561,7 +13683,7 @@ namespace PascalABCCompiler.TreeConverter
             var proc_name = _procedure_definition.proc_header != null && _procedure_definition.proc_header.name != null
                                 ? _procedure_definition.proc_header.name.meth_name
                                 : null;
-            if (_procedure_definition.proc_header.attributes != null && context.converted_func_stack.size >= 1)
+            if (_procedure_definition.proc_header.attributes != null && context.converted_func_stack.Count >= 1)
                 AddError(get_location(_procedure_definition.proc_header), "ATTRIBUTES_FOR_NESTED_FUNCTIONS_NOT_ALLOWED");
             if (context.top_function != null && context.top_function.generic_params != null && !LambdaHelper.IsLambdaName(proc_name) && !(_procedure_definition.proc_header is SyntaxTree.constructor))
                 AddError(get_location(_procedure_definition.proc_header), "NESTED_FUNCTIONS_IN_GENERIC_FUNCTIONS_NOT_ALLOWED");
@@ -13627,7 +13749,7 @@ namespace PascalABCCompiler.TreeConverter
                 }
             }
             //\ssyy
-            if (context.converted_type != null && context.converted_type.IsStatic && !_procedure_definition.proc_header.class_keyword && context.func_stack.Empty)
+            if (context.converted_type != null && context.converted_type.IsStatic && !_procedure_definition.proc_header.class_keyword && context.func_stack.Count == 0)
                 AddError(get_location(_procedure_definition), "STATIC_CLASSES_CANNOT_NON_STATIC_MEMBERS");
             if (_procedure_definition.proc_body == null)
             {
@@ -15228,7 +15350,7 @@ namespace PascalABCCompiler.TreeConverter
                 internal_interface ii = ind_types[i].get_internal_interface(internal_interface_kind.ordinal_interface);
                 ordinal_type_interface oti_ind = (ordinal_type_interface)ii;
                 elem_type = convertion_data_and_alghoritms.type_constructor.get_array_type(oti_ind, elem_type,
-                    context.converted_namespace, get_location(_array_type));
+                    context.converted_namespace, get_location(_array_type), generatedNamesManager);
             }
             return_value(elem_type);
         }
@@ -16181,6 +16303,13 @@ namespace PascalABCCompiler.TreeConverter
                 {
                     if (SemanticRulesConstants.AllowPointersForGenericParameters)
                     {
+                        if (disableStandardUnits)
+                        {
+                            AddError(get_location(_ref_type), "GENERIC_POINTER_NOT_ALLOWED_WITHOUT_STANDARD_UNITS{0}",
+                                "{$DisableStandardUnits}");
+                            return_value(tn.ref_type ?? (type_node)SystemLibrary.SystemLibrary.pointer_type);
+                            return;
+                        }
                         get_type_abilities(tn).useful_for_pointers = true;
                     }
                     else
@@ -16217,7 +16346,12 @@ namespace PascalABCCompiler.TreeConverter
             __findBadTypeNodeForPointersPreparedTypes.Clear();
             if (ttn != null)
             {
-                AddErrorCheckPointersTypeForDotNetFramework(tn, ttn, loc);
+                if (ttn.is_generic_parameter && SemanticRulesConstants.AllowPointersForGenericParameters &&
+                    disableStandardUnits)
+                    AddError(loc, "GENERIC_POINTER_NOT_ALLOWED_WITHOUT_STANDARD_UNITS{0}",
+                        "{$DisableStandardUnits}");
+                else
+                    AddErrorCheckPointersTypeForDotNetFramework(tn, ttn, loc);
                 return false;
             }
             return true;
@@ -16242,7 +16376,7 @@ namespace PascalABCCompiler.TreeConverter
             }
             if (tn.is_generic_parameter)
             {
-                if (SemanticRulesConstants.AllowPointersForGenericParameters)
+                if (SemanticRulesConstants.AllowPointersForGenericParameters && !disableStandardUnits)
                 {
                     get_type_abilities(tn).useful_for_pointers = true;
                     return null;
@@ -16365,15 +16499,19 @@ namespace PascalABCCompiler.TreeConverter
                 AddError(get_location(st), "EMBEDDED_SATATEMENT_CANNOT_BE_A_DECLARATION");
         }
 
+        private expression_node ConvertCondition(SyntaxTree.expression condition)
+        {
+            expression_node expr = convert_strong(condition);
+            expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
+            try_convert_typed_expression_to_function_call(ref expr, true);
+            return expr;
+        }
+
         public override void visit(SyntaxTree.if_node _if_node)
         {
-            expression_node condition = null;
+            expression_node condition = ConvertCondition(_if_node.condition);
             if (!for_intellisense)
             {
-                condition = convert_strong(_if_node.condition);
-                condition = convertion_data_and_alghoritms.convert_type(condition, SystemLibrary.SystemLibrary.bool_type);
-                try_convert_typed_expression_to_function_call(ref condition, true);
-
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.then_body);
                 CheckToEmbeddedStatementCannotBeADeclaration(_if_node.else_body);
             }
@@ -16386,7 +16524,7 @@ namespace PascalABCCompiler.TreeConverter
             statement_node then_st = convert_strong(_if_node.then_body);
             context.leave_code_block();
 
-            sl = convertion_data_and_alghoritms.statement_list_stack.pop();
+            sl = convertion_data_and_alghoritms.statement_list_stack.Pop();
             if (sl.statements.Count > 0 || sl.local_variables.Count > 0)
             {
                 sl.statements.AddElement(then_st);
@@ -16405,7 +16543,7 @@ namespace PascalABCCompiler.TreeConverter
 
             if (_if_node.else_body != null)
             {
-                sl = convertion_data_and_alghoritms.statement_list_stack.pop();
+                sl = convertion_data_and_alghoritms.statement_list_stack.Pop();
                 if (sl.statements.Count > 0 || sl.local_variables.Count > 0)
                 {
                     sl.statements.AddElement(else_st);
@@ -16419,14 +16557,9 @@ namespace PascalABCCompiler.TreeConverter
 
         public override void visit(SyntaxTree.while_node _while_node)
         {
-            expression_node expr = null;
+            expression_node expr = ConvertCondition(_while_node.expr);
             if (!for_intellisense)
-            {
-                expr = convert_strong(_while_node.expr);
-                expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
-                try_convert_typed_expression_to_function_call(ref expr, true);
                 CheckToEmbeddedStatementCannotBeADeclaration(_while_node.statements);
-            }
 
             while_node wn = new while_node(expr, get_location(_while_node));
             context.enter_in_cycle(wn);
@@ -16438,7 +16571,7 @@ namespace PascalABCCompiler.TreeConverter
             statement_node st = convert_strong(_while_node.statements);
             context.leave_code_block();
 
-            sl = convertion_data_and_alghoritms.statement_list_stack.pop();
+            sl = convertion_data_and_alghoritms.statement_list_stack.Pop();
             if (sl.statements.Count > 0 || sl.local_variables.Count > 0)
             {
                 sl.statements.AddElement(st);
@@ -16462,7 +16595,7 @@ namespace PascalABCCompiler.TreeConverter
 
             statement_node st = convert_strong(_repeat_node.statements);
 
-            sl = convertion_data_and_alghoritms.statement_list_stack.pop();
+            sl = convertion_data_and_alghoritms.statement_list_stack.Pop();
             //if (!(st is statements_list))
             if (sl.statements.Count > 0 || sl.local_variables.Count > 0)
             {
@@ -16471,14 +16604,7 @@ namespace PascalABCCompiler.TreeConverter
             }
 
             rep.body = st;
-            expression_node expr = null;
-            if (!for_intellisense)
-            {
-                expr = convert_strong(_repeat_node.expr);
-                expr = convertion_data_and_alghoritms.convert_type(expr, SystemLibrary.SystemLibrary.bool_type);
-                try_convert_typed_expression_to_function_call(ref expr, true);
-                rep.condition = expr;
-            }
+            rep.condition = ConvertCondition(_repeat_node.expr);
             context.leave_cycle();
             return_value(rep);
         }
@@ -16491,6 +16617,78 @@ namespace PascalABCCompiler.TreeConverter
             return convertion_data_and_alghoritms.convert_type(ind_expr, SystemLibrary.SystemLibrary.integer_type);
         }
 
+#if PABCNET_MODERN
+        private bool TryProcessOverloadedCompiledIndexer(expression_node expr,
+            SyntaxTree.expression_list parameters, motivation mot, location loc)
+        {
+            compiled_type_node compiledType = expr.type as compiled_type_node;
+            if (compiledType == null)
+                return false;
+
+            System.Reflection.MemberInfo[] defaultMembers = compiledType.compiled_type.GetDefaultMembers();
+            List<compiled_property_node> properties = new List<compiled_property_node>();
+            List<SymbolInfo> getters = new List<SymbolInfo>();
+
+            foreach (System.Reflection.MemberInfo member in defaultMembers)
+            {
+                System.Reflection.PropertyInfo propertyInfo = member as System.Reflection.PropertyInfo;
+                if (propertyInfo == null)
+                    continue;
+
+                System.Reflection.MethodInfo getter = propertyInfo.GetGetMethod();
+                if (getter == null || !getter.IsPublic)
+                    continue;
+
+                compiled_property_node property =
+                    PascalABCCompiler.NetHelper.NetHelper.GetPropertyNode(propertyInfo);
+                properties.Add(property);
+                getters.Add(new SymbolInfo(property.get_function));
+            }
+
+            if (properties.Count <= 1)
+                return false;
+
+            expressions_list actualParameters = new expressions_list();
+            foreach (SyntaxTree.expression parameter in parameters.expressions)
+                actualParameters.AddElement(convert_strong(parameter));
+
+            function_node selectedGetter = convertion_data_and_alghoritms.select_function(
+                actualParameters, getters, loc, parameters.expressions);
+
+            compiled_property_node selectedProperty = null;
+            for (int i = 0; i < getters.Count; i++)
+                if (getters[i].sym_info == selectedGetter)
+                {
+                    selectedProperty = properties[i];
+                    break;
+                }
+
+            if (selectedProperty == null)
+                return false;
+
+            non_static_property_reference propertyReference =
+                new non_static_property_reference(selectedProperty, expr, loc);
+            for (int i = 0; i < actualParameters.Count; i++)
+                propertyReference.fact_parametres.AddElement(
+                    convertion_data_and_alghoritms.convert_type(
+                        actualParameters[i], selectedProperty.parameters[i].type));
+
+            if (mot == motivation.address_receiving)
+            {
+                return_addressed_value(propertyReference);
+                return true;
+            }
+
+            base_function_call getterCall = create_not_static_method_call(
+                selectedProperty.get_function, expr, loc, false);
+            getterCall.parameters.AddRange(propertyReference.fact_parametres);
+            if (mot == motivation.semantic_node_reciving)
+                return_semantic_value(getterCall);
+            else
+                return_value(getterCall);
+            return true;
+        }
+#endif
         private void indexer_as_expression_index(expression_node expr, SyntaxTree.expression_list parameters,
             motivation mot, location loc)
         {
@@ -16690,6 +16888,13 @@ namespace PascalABCCompiler.TreeConverter
                                 }
                             }
             }*/
+#if PABCNET_MODERN
+            // NET10-TESTFIX [JsonObject string/int Item]: CLR permits several default
+            // properties with different index parameter types. Select the matching getter
+            // as an ordinary overload instead of using the first default member returned.
+            if (TryProcessOverloadedCompiledIndexer(expr, parameters, mot, loc))
+                return;
+#endif
             if (expr.type.default_property_node == null && expr.type is generic_instance_type_node && (expr.type as generic_instance_type_node).original_generic.default_property_node != null)
             {
                 generic_convertions.instance_default_property(expr.type as generic_instance_type_node);
@@ -17291,11 +17496,14 @@ namespace PascalABCCompiler.TreeConverter
             {
                 if (tn == null)
                     return expr;
-                if (expr is SyntaxTree.array_const && tn.BaseFullName != null && tn.BaseFullName.StartsWith("System.Tuple") && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
+                if (expr is SyntaxTree.array_const && StringConstants.IsTupleTypeName(tn.BaseFullName) && tn.type_special_kind != SemanticTree.type_special_kind.array_kind)
                 {
                     method_call mc = new method_call();
                     mc.parameters = (expr as SyntaxTree.array_const).elements;
-                    mc.dereferencing_value = new dot_node(new ident("Tuple", expr.source_context), new ident("Create", expr.source_context), expr.source_context);
+                    var tupleTypeName = tn.BaseFullName.StartsWith(StringConstants.tuple_full_type_name, StringComparison.Ordinal)
+                        ? StringConstants.tuple_type_name : StringConstants.reference_tuple_type_name;
+                    mc.dereferencing_value = new dot_node(new dot_node(new ident("?System", expr.source_context),
+                        new ident(tupleTypeName, expr.source_context)), new ident("Create", expr.source_context), expr.source_context);
                     return mc;
                 }
                 else if (expr is SyntaxTree.bracket_expr && (tn.type_special_kind == SemanticTree.type_special_kind.array_kind || tn.type_special_kind == SemanticTree.type_special_kind.array_wrapper))
@@ -17406,14 +17614,14 @@ namespace PascalABCCompiler.TreeConverter
 
                 if (tn.type_special_kind != SemanticTree.type_special_kind.array_kind &&
                     tn.type_special_kind != SemanticTree.type_special_kind.array_wrapper && 
-                    !tn.BaseFullName.StartsWith("System.Tuple") &&
+                    !StringConstants.IsTupleTypeName(tn.BaseFullName) &&
                     _var_def_statement.inital_value is SyntaxTree.array_const ac)
                 {
                     AddError(get_location(_var_def_statement), "IMPOSSIBLE_TO_CONVERT_ARRAY_CONST_TO_{0}", tn);
                 }
 
                 //LambdaHelper.InferTypesFromVarStmt(tn, _var_def_statement.inital_value as SyntaxTree.function_lambda_definition, this);  //lroman//
-                if (tn.IsStatic && _var_def_statement.vars.idents[0].name != YieldHelpers.YieldConsts.Self) // SSM 10/07/19 fix #1639 в статическом классе можно только фиктивное поле с именем YieldHelpers.YieldConsts.Self описать - для того чтобы посмотреть на семантике его тип!!! 
+                if (tn.IsStatic && _var_def_statement.vars.idents[0].name != yieldSelf) // SSM 10/07/19 fix #1639 в статическом классе можно только фиктивное поле с именем StringConstants.yieldSelf описать - для того чтобы посмотреть на семантике его тип!!! 
                     AddError(get_location(_var_def_statement), "VARIABLES_OF_STATIC_CLASS_NOT_ALLOWED");
                 var fld1 = _var_def_statement.inital_value as SyntaxTree.function_lambda_definition;
                 if (fld1 != null)
@@ -17864,7 +18072,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 AddError(get_location(ident), "NO_BASE_CLASS_DEFINED_BUT_INHERITED_MEET");
             }
-            common_method_node cmn = context.converted_func_stack.first() as common_method_node;
+            common_method_node cmn = context.converted_func_stack.Last() as common_method_node;
             if (cmn == null)
             {
                 AddError(get_location(ident), "NAME_IN_BASE_CLASS_MUST_BE_METHOD");
@@ -17921,7 +18129,7 @@ namespace PascalABCCompiler.TreeConverter
             }
             string name = ident.name;
             if (string.IsNullOrEmpty(name))
-                name = context.converted_func_stack.first().name;
+                name = context.converted_func_stack.Last().name;
             List<SymbolInfo> sil = context.converted_type.base_type.find_in_type(name, context.CurrentScope);
             if (sil == null)
             {
@@ -18057,8 +18265,8 @@ namespace PascalABCCompiler.TreeConverter
             location loc = get_location(_ident);
             function_node fn = sil.FirstOrDefault().sym_info as function_node;
             base_function_call bfc = null;
-            common_function_node cfn = context.converted_func_stack.first();
-            int depth = context.converted_func_stack.size-1;
+            common_function_node cfn = context.converted_func_stack.Last();
+            int depth = context.converted_func_stack.Count-1;
             if (!constr)
             {
             	if (fn.polymorphic_state != SemanticTree.polymorphic_state.ps_static)
@@ -18394,7 +18602,18 @@ namespace PascalABCCompiler.TreeConverter
                     {
                         if ((left as static_event_reference).en is compiled_event)
                             AddError(left.location, "EVENT_{0}_MUST_BE_IN_LEFT_PART", (left as static_event_reference).en.name);
-                        if (context.converted_type != null && context.converted_type != ((left as static_event_reference).en as common_event).cont_type && !context.converted_type.name.Contains("<>local_variables_class"))
+
+                        type_node eventContainingType = ((left as static_event_reference).en as common_event).cont_type;
+
+                        // context.converted_type содержит generic definition, если это generic тип
+                        // поэтому берём original_generic при необходимости
+                        if (eventContainingType.is_generic_type_instance)
+                            eventContainingType = eventContainingType.original_generic;
+
+                        if (context.converted_type != null
+                            && context.converted_type != eventContainingType
+                            && !context.converted_type.name.Contains("<>local_variables_class")
+                        )
                             AddError(left.location, "EVENT_{0}_MUST_BE_IN_LEFT_PART", (left as static_event_reference).en.name);
                     }
                     else if (right is static_event_reference)
@@ -18523,7 +18742,7 @@ namespace PascalABCCompiler.TreeConverter
                         {
                             base_function_call bfc = stl.statements[0] as basic_function_call;
                             if (bfc.type != null && bfc.type.name.Contains("<>local_variables_class") && (semantic_statement is compiled_constructor_call || semantic_statement is common_constructor_call)
-                                && !context.converted_func_stack.Empty && context.converted_func_stack.top() is common_method_node && (context.converted_func_stack.top() as common_method_node).is_constructor)
+                                && context.converted_func_stack.Count > 0 && context.converted_func_stack.Peek() is common_method_node && (context.converted_func_stack.Peek() as common_method_node).is_constructor)
                                 stl.statements.AddElementFirst(semantic_statement);
                             else
                                 stl.statements.AddElement(semantic_statement);
@@ -18590,9 +18809,9 @@ namespace PascalABCCompiler.TreeConverter
                 statement syntax_statement = _statement_list.subnodes[i];
                 try
                 {
-                    if (for_intellisense)
+                    if (for_intellisense && !collectIntellisenseStatements)
                     {
-                        if (syntax_statement is assign && !(context.converted_func_stack.top() != null && context.converted_func_stack.top().return_value_type is undefined_type) 
+                        if (syntax_statement is assign && !(context.converted_func_stack.FirstOrDefault() != null && context.converted_func_stack.Peek().return_value_type is undefined_type) 
                             || syntax_statement is procedure_call || syntax_statement is raise_statement)
                         {
                            
@@ -18608,7 +18827,7 @@ namespace PascalABCCompiler.TreeConverter
                             base_function_call bfc = stl.statements[0] as basic_function_call;
                             if (bfc.type != null && bfc.type.name.Contains("<>local_variables_class") && 
                                 (semantic_statement is compiled_constructor_call && !(semantic_statement as compiled_constructor_call).new_obj_awaited() || semantic_statement is common_constructor_call && !(semantic_statement as common_constructor_call).new_obj_awaited()) 
-                                && !context.converted_func_stack.Empty && context.converted_func_stack.top() is common_method_node && (context.converted_func_stack.top() as common_method_node).is_constructor)
+                                && context.converted_func_stack.Count > 0 && context.converted_func_stack.Peek() is common_method_node && (context.converted_func_stack.Peek() as common_method_node).is_constructor)
                                 stl.statements.AddElementFirst(semantic_statement);
                             else
                                 stl.statements.AddElement(semantic_statement);
@@ -18633,7 +18852,7 @@ namespace PascalABCCompiler.TreeConverter
                         throw ex;
                 }
             }
-            convertion_data_and_alghoritms.statement_list_stack.pop();
+            convertion_data_and_alghoritms.statement_list_stack.Pop();
 
             #region MikhailoMMX, обработка omp parallel sections
             //флаг был установлен только если это самый внешний parallel sections и нужно сгенерировать обе ветки
@@ -18693,13 +18912,13 @@ namespace PascalABCCompiler.TreeConverter
         {
             string module_name = "";
             string name = "";
-            if (context.converted_func_stack.size > 1)
+            if (context.converted_func_stack.Count > 1)
                 AddError(context.top_function.loc, "EXTERNAL_METHOD_CANNOT_BE_NESTED");
-            if (context.converted_func_stack.top() is common_method_node && (context.converted_func_stack.top() as common_method_node).polymorphic_state != SemanticTree.polymorphic_state.ps_static)
+            if (context.converted_func_stack.Peek() is common_method_node && (context.converted_func_stack.Peek() as common_method_node).polymorphic_state != SemanticTree.polymorphic_state.ps_static)
                 AddError(context.top_function.loc, "EXTERNAL_METHOD_SHOULD_BE_STATIC");
-            if (context.converted_func_stack.top().is_generic_function)
+            if (context.converted_func_stack.Peek().is_generic_function)
                 AddError(context.top_function.loc, "EXTERNAL_METHOD_CANNOT_BE_GENERIC");
-            if (context.converted_func_stack.top() is common_method_node && (context.converted_func_stack.top() as common_method_node).common_comprehensive_type.is_generic_type_definition)
+            if (context.converted_func_stack.Peek() is common_method_node && (context.converted_func_stack.Peek() as common_method_node).common_comprehensive_type.is_generic_type_definition)
                 AddError(context.top_function.loc, "EXTERNAL_METHOD_CANNOT_BE_DECLARED_IN_GENERIC_TYPE");
 
             if (_external_directive.modulename == null)
@@ -18745,7 +18964,7 @@ namespace PascalABCCompiler.TreeConverter
                 AddError(get_location(_external_directive.modulename), "DLLNAME_CANNOT_BE_EMPTY");
             if (_external_directive.name == null)
             {
-            	name = context.converted_func_stack.top().name;
+            	name = context.converted_func_stack.Peek().name;
             }
             else
             if (_external_directive.name is SyntaxTree.string_const)
@@ -19197,11 +19416,9 @@ namespace PascalABCCompiler.TreeConverter
             }
         }
 
-        private int GenIdNum = 0;
         public ident GenIdentName()
         {
-            GenIdNum++;
-            return new ident("$GenId" + GenIdNum.ToString());
+            return new ident(generatedNamesManager.GenerateName("$GenId"));
         }
 
         public override void visit(SyntaxTree.addressed_value_funcname _addressed_value_funcname)
@@ -19538,13 +19755,19 @@ namespace PascalABCCompiler.TreeConverter
             if (!_template_type_reference.name.names[last_num - 1].name.Contains(StringConstants.generic_params_infix)) // SSM 26.03.14
                 _template_type_reference.name.names[last_num - 1].name += StringConstants.generic_params_infix + tcount;
             sil = context.find_definition_node(_template_type_reference.name, loc);
+
+            // Временное исправление для однообразной записи синонимов типов в pcu, пока не реализована обработка
+            // объявления обобщенных синонимов типов в visit(type_declaration)    EVA 07.03.2026
+            if (type_synonym_instancing)
+                _template_type_reference.name.names[last_num - 1].name = temp_name;
+
             if (sil != null)
             {
                 type_node rez_type = sil?.FirstOrDefault().sym_info as type_node;
                 foreach (type_definition td in _template_type_reference.params_list.params_list)
                     if (td is named_type_reference && (td as named_type_reference).names.Count > 0 && (td as named_type_reference).names[0].name == "")
                     {
-                        return_value(rez_type);
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                         return;
                     }
                 rez_type = get_generic_instance(sil?.FirstOrDefault(), _template_type_reference.params_list.params_list);
@@ -19557,7 +19780,7 @@ namespace PascalABCCompiler.TreeConverter
                             new type_instance_and_location(gitn, loc));
                     }
                 }
-                return_value(rez_type);
+                return_value(RecordIntellisenseTypeReference(_template_type_reference.name, rez_type));
                 return;
             }
             _template_type_reference.name.names[last_num - 1].name = temp_name;
@@ -19587,12 +19810,12 @@ namespace PascalABCCompiler.TreeConverter
                         if (ttr.name.names.Count >= 1 && ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`') != -1)
                             ttr.name.names[ttr.name.names.Count - 1].name = ttr.name.names[ttr.name.names.Count - 1].name.Substring(0, ttr.name.names[ttr.name.names.Count - 1].name.IndexOf('`'));
 
-                        return_value(convert_strong(ttr));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(ttr)));
                         return;
                     }
                     else if (tclass.type_dec.type_def is named_type_reference)
                     {
-                        return_value(convert_strong(tclass.type_dec.type_def));
+                        return_value(RecordIntellisenseTypeReference(_template_type_reference.name, convert_strong(tclass.type_dec.type_def)));
                         return;
                     }
                 }
@@ -19600,7 +19823,7 @@ namespace PascalABCCompiler.TreeConverter
             tparams = visit_type_list(_template_type_reference.params_list.params_list);
 
             type_node t = instance_any(tclass, tparams, get_location(_template_type_reference), _template_type_reference);
-            return_value(t);
+            return_value(RecordIntellisenseTypeReference(_template_type_reference.name, t));
         }
 
         public type_node instance_any(template_class tc, List<type_node> template_params, location loc, template_type_reference ttr=null)
@@ -19702,8 +19925,8 @@ namespace PascalABCCompiler.TreeConverter
             SemanticTree.field_access_level curr_fal = context.get_field_access_level();
             List<var_definition_node> current_var_defs = context.var_defs;
             context.var_defs = new List<var_definition_node>();
-            Hashtable current_member_decls = context.member_decls;
-            context.member_decls = new Hashtable();
+            Dictionary<SyntaxTree.declaration, definition_node> current_member_decls = context.member_decls;
+            context.member_decls = new Dictionary<declaration, definition_node>();
             //подменяем using-список 
             using_namespace_list current_using_list = new using_namespace_list();
             foreach (using_namespace un in using_list)
@@ -19731,7 +19954,7 @@ namespace PascalABCCompiler.TreeConverter
             {
                 if (cl_def.keyword == SyntaxTree.class_keyword.Record)
                 {
-                    ctn = context.create_record_type(get_location(tc.type_dec.type_name), inst_name);
+                    ctn = context.create_record_type(get_location(tc.type_dec.type_name), inst_name, generatedNamesManager);
                 }
                 else
                 {
@@ -19989,7 +20212,7 @@ namespace PascalABCCompiler.TreeConverter
                                         LambdaHelper.InferTypesFromVarStmt(fn.parameters[exprCounter].type, fld, this);
                                         fld.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing;
                                             //lroman
-                                        fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName);
+                                        fld.lambda_name = LambdaHelper.GetAuxiliaryLambdaName(lambdaName, generatedNamesManager);
                                             // поправляю имя. Думаю, назад возвращать не надо. ПРОВЕРИТЬ!
 
                                         //contextChanger.SaveContextAndUpToNearestDefSect();
@@ -20101,7 +20324,9 @@ namespace PascalABCCompiler.TreeConverter
 
                 else
                 {
-                    fnn = convertion_data_and_alghoritms.select_function(exprs, sil, loc);
+                    List<SyntaxTree.expression> syntax_nodes_parameters = lambdas_info?.Item2;
+                    // SSM 23/02/26 - передаю в select_function чтобы можно было обработать именованные аргументы
+                    fnn = convertion_data_and_alghoritms.select_function(exprs, sil, loc, syntax_nodes_parameters);
                 }
             }
             catch (NoFunctionWithSameParametresNum e)
@@ -20368,51 +20593,60 @@ namespace PascalABCCompiler.TreeConverter
 
         public override void visit(SyntaxTree.compiler_directive node)
         {
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_faststrings)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_faststrings,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.FastStrings = true;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_zerobasedstrings)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_zerobasedstrings,
+                StringComparison.OrdinalIgnoreCase))
             {
-                var paramOnOff = node.Directive.text.ToLower();
-                if (paramOnOff == "on" || paramOnOff == "")
+                var paramOnOff = node.Directive.text;
+                if (string.Equals(paramOnOff, "on", StringComparison.OrdinalIgnoreCase) || paramOnOff == "")
                     SemanticRulesConstants.ZeroBasedStrings = true;
-                else if (paramOnOff == "off")
+                else if (string.Equals(paramOnOff, "off", StringComparison.OrdinalIgnoreCase))
                     SemanticRulesConstants.ZeroBasedStrings = false;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_zerobasedstrings_ON)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_zerobasedstrings_ON,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.ZeroBasedStrings = true;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_zerobasedstrings_OFF)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_zerobasedstrings_OFF,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.ZeroBasedStrings = false;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_nullbasedstrings_ON)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_nullbasedstrings_ON,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.ZeroBasedStrings = true;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_nullbasedstrings_OFF)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_nullbasedstrings_OFF,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.ZeroBasedStrings = false;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_initstring_as_empty_ON)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_initstring_as_empty_ON,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.InitStringAsEmptyString = true;
                 return;
             }
-            if (node.Name.text.ToLower() == StringConstants.compiler_directive_initstring_as_empty_OFF)
+            if (string.Equals(node.Name.text, StringConstants.compiler_directive_initstring_as_empty_OFF,
+                StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.InitStringAsEmptyString = false;
                 return;
             }
-            if (node.Name.text == StringConstants.compiler_directive_platformtarget && node.Directive.text.ToLower() == "native")
+            if (node.Name.text == StringConstants.compiler_directive_platformtarget
+                && string.Equals(node.Directive.text, "native", StringComparison.OrdinalIgnoreCase))
             {
                 SemanticRulesConstants.GenerateNativeCode = true;
                 return;
@@ -20879,7 +21113,7 @@ namespace PascalABCCompiler.TreeConverter
             fn.body = convert_strong(node.stmt);
             context.leave_code_block();
 
-            slst = convertion_data_and_alghoritms.statement_list_stack.pop();
+            slst = convertion_data_and_alghoritms.statement_list_stack.Pop();
             if (slst.statements.Count > 0 || slst.local_variables.Count > 0)
             {
                 slst.statements.AddElement(fn.body);
@@ -20888,7 +21122,7 @@ namespace PascalABCCompiler.TreeConverter
 
             context.leave_cycle();
 
-            head_stmts = convertion_data_and_alghoritms.statement_list_stack.pop();
+            head_stmts = convertion_data_and_alghoritms.statement_list_stack.Pop();
             head_stmts.statements.AddElement(fn);
             return_value(head_stmts);
 
@@ -21304,7 +21538,7 @@ namespace PascalABCCompiler.TreeConverter
                 procDecl.proc_header.where_defs = whereSection;
             }
 
-            if (!context.func_stack.Empty && context.func_stack.top().polymorphic_state == SemanticTree.polymorphic_state.ps_static
+            if (context.func_stack.Count > 0 && context.func_stack.Peek().polymorphic_state == SemanticTree.polymorphic_state.ps_static
             || context.converted_type != null && context.converted_type.IsStatic)
             {
                 procDecl.proc_header.class_keyword = true;
@@ -21699,27 +21933,66 @@ namespace PascalABCCompiler.TreeConverter
             }
 
             var semantic_types = semantic_exprs.Select(x => x.type).ToList();
-            var types = semantic_types.Select(x => SyntaxTreeBuilder.BuildSemanticType(x)).ToList();
-
+            // A global type cannot refer directly to type parameters of its enclosing method.
+            // Lift open field types to parameters of the generated type instead.
+            bool generic = semantic_types.Any(AnonymousFieldUsesGenericParameter);
+            common_type_node typ;
             contextChanger.SaveContextAndUpToGlobalLevel();
-
-            var tt = context._cmn.types.Where(t => t.name.StartsWith("AnonymousType#")); // найти все анонимные типы, полученные в текущей компиляции
-
-            var typ = tt.FirstOrDefault(t => SameTypeAutoClasses(strnames, semantic_types, t)); // найти структурно совпадающий уже существующий анонимный тип
-
-            // Генерация глобальных описаний - перенесена с синтаксического уровня
-            if (typ != null)
-                unn.set_name(typ.name); // если нашли, то просто меняем имя на имя этого класса
-            else
+            try
             {
-                var td = SyntaxTreeBuilder.BuildAutoClass(unn.name(), names, types, unn.is_class);
-                visit(td);
+                var candidates = context._cmn.types.Where(t =>
+                    t.name.StartsWith("AnonymousType#") && t.is_value_type != unn.is_class &&
+                    t.is_generic_type_definition == generic);
+                typ = generic
+                    ? candidates.FirstOrDefault(t => strnames.SequenceEqual(
+                        t.properties.Select(p => p.name), StringComparer.OrdinalIgnoreCase))
+                    : candidates.FirstOrDefault(t => SameTypeAutoClasses(strnames, semantic_types, t));
+                if (typ == null)
+                {
+                    string name = unn.name();
+                    string suffix = generic ? StringConstants.generic_params_infix + names.Count : "";
+                    // Overload resolution can visit the same syntax with different field types.
+                    for (int i = 1; context.find_only_in_namespace(name) != null ||
+                         (generic && context.find_only_in_namespace(name + suffix) != null); i++)
+                        name = unn.name() + "#" + i;
+                    var parameters = generic
+                        ? names.Select((n, i) => new ident("#Field" + i, n.source_context)).ToList()
+                        : null;
+                    var types = generic
+                        ? parameters.Select(p => (type_definition)new named_type_reference(p.name, p.source_context)).ToList()
+                        : semantic_types.Select(x => SyntaxTreeBuilder.BuildSemanticType(x)).ToList();
+                    var td = SyntaxTreeBuilder.BuildAutoClass(name, names, types, unn.is_class);
+                    td.source_context = unn.source_context;
+                    td.type_name = generic
+                        ? new template_type_name(name, new ident_list(parameters), unn.source_context)
+                        : new ident(name, unn.source_context);
+                    visit(td);
+                    typ = (common_type_node)context.find_only_in_namespace(name + suffix)[0].sym_info;
+                }
+            }
+            finally
+            {
+                contextChanger.RestoreCurrentContext();
             }
 
-            contextChanger.RestoreCurrentContext();
+            var originalType = unn.new_ex.type;
+            try
+            {
+                unn.new_ex.type = new semantic_type_node(generic ? typ.get_instance(semantic_types) : typ,
+                    unn.source_context);
+                visit(unn.new_ex);
+            }
+            finally
+            {
+                unn.new_ex.type = originalType;
+            }
+        }
 
-            // Сахарный узел. Переадресация дальнейшей генерации узлу new_ex
-            visit(unn.new_ex);
+        private static bool AnonymousFieldUsesGenericParameter(type_node type)
+        {
+            return type.is_generic_parameter ||
+                (type.is_generic_type_instance && type.instance_params.Any(AnonymousFieldUsesGenericParameter)) ||
+                (type.element_type != null && AnonymousFieldUsesGenericParameter(type.element_type));
         }
 
         public override void visit(SyntaxTree.short_func_definition def) // SSM 20.07.13
@@ -21926,7 +22199,7 @@ namespace PascalABCCompiler.TreeConverter
         private bool CheckUnknownIdentNeedsClassCapture(SyntaxTree.yield_unknown_ident _unk, out bool isStaticIdent)
         {
 
-            string Consts__Self = YieldHelpers.YieldConsts.Self;
+            string Consts__Self = yieldSelf;
 
             // Find semantic class containing iterator (yield-method) with unknown ident
             var iteratorContainingClass = context._ctn.fields.Where(f => f.name == Consts__Self).FirstOrDefault()?.type;
@@ -21992,9 +22265,8 @@ namespace PascalABCCompiler.TreeConverter
             {
                 return new dot_node(unk.ClassName, unk.UnknownID);
             }
-            string Consts__Self = YieldHelpers.YieldConsts.Self;
 
-            return new dot_node(new dot_node(new ident("self"), new ident(Consts__Self)), unk.UnknownID);
+            return new dot_node(new dot_node(new ident("self"), new ident(yieldSelf)), unk.UnknownID);
         }
 
         private SyntaxTree.addressed_value_funcname ProcessUnknownIdent(yield_unknown_ident unk)
@@ -22237,7 +22509,7 @@ namespace PascalABCCompiler.TreeConverter
 
         public bool IsTupleType(Type t)
         {
-            return !t.IsArray && (t.FullName.StartsWith("System.Tuple") || t.FullName.StartsWith("System.ValueTuple"));
+            return t.IsGenericType && StringConstants.IsTupleTypeName(t.GetGenericTypeDefinition().FullName);
         }
 
         public bool IsKeyValuePairType(Type t)

@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using System.Collections;
 using PascalABCCompiler.SyntaxTree;
+using PascalABCCompiler.CoreUtils;
 
 namespace PascalABCCompiler.TreeConverter.TreeConversion
 {
@@ -11,7 +12,7 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
     {
         public readonly Errors.SyntaxError parserError;
 
-        public readonly Hashtable badNodes;
+        public readonly HashSet<SyntaxTree.syntax_tree_node> badNodes;
 
         public readonly TreeRealization.unit_node_list usedUnits;
 
@@ -31,10 +32,19 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
         
         public readonly bool forIntellisense;
 
+        public bool CollectIntellisenseStatements { get; set; }
+        public List<(TreeRealization.location Location, named_type_reference Reference, TreeRealization.type_node Type)> IntellisenseTypeReferences { get; set; }
+
+        public bool DisableStandardUnits { get; set; }
+
+        public bool UseFileNameForAssert { get; set; }
+
+        public readonly GeneratedNamesManager generatedNamesManager;
+
         public InitializationDataForCompilingInterface(
             
             Errors.SyntaxError parserError, 
-            Hashtable badNodes, 
+            HashSet<SyntaxTree.syntax_tree_node> badNodes, 
             TreeRealization.unit_node_list usedUnits, 
             TreeRealization.using_namespace_list interfaceNamespaces, 
             compilation_unit syntaxUnit, 
@@ -43,7 +53,8 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
             Dictionary<syntax_tree_node, string> docs, 
             bool debug, 
             bool debugging, 
-            bool forIntellisense
+            bool forIntellisense,
+            GeneratedNamesManager generatedNamesManager
             
             )
         {
@@ -58,6 +69,7 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
             this.debug = debug;
             this.debugging = debugging;
             this.forIntellisense = forIntellisense;
+            this.generatedNamesManager = generatedNamesManager;
         }
     }
 
@@ -73,7 +85,7 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
         public InitializationDataForCompilingImplementation(
             
             Errors.SyntaxError parserError, 
-            Hashtable badNodes, 
+            HashSet<SyntaxTree.syntax_tree_node> badNodes, 
             TreeRealization.unit_node_list usedUnits, 
             TreeRealization.using_namespace_list interfaceNamespaces, 
             TreeRealization.using_namespace_list implementationNamespaces,
@@ -81,12 +93,13 @@ namespace PascalABCCompiler.TreeConverter.TreeConversion
             TreeRealization.common_unit_node semanticUnit,
             List<Errors.Error> errorsList, 
             List<Errors.CompilerWarning> warningsList, 
-            Dictionary<syntax_tree_node, string> docs, 
+            Dictionary<syntax_tree_node, string> docs,
             bool debug, 
             bool debugging, 
-            bool forIntellisense
+            bool forIntellisense,
+            GeneratedNamesManager generatedNamesManager
             
-            ) : base(parserError, badNodes, usedUnits, interfaceNamespaces, syntaxUnit, errorsList, warningsList, docs, debug, debugging, forIntellisense)
+            ) : base(parserError, badNodes, usedUnits, interfaceNamespaces, syntaxUnit, errorsList, warningsList, docs, debug, debugging, forIntellisense, generatedNamesManager)
         {
             this.implementationNamespaces = implementationNamespaces;
             this.semanticUnit = semanticUnit;

@@ -8,7 +8,6 @@ using System.Windows.Forms;
 using VisualPascalABCPlugins;
 using System.Net;
 using System.Reflection;
-using Microsoft.Win32;
 
 namespace VisualPascalABC
 {
@@ -19,37 +18,11 @@ namespace VisualPascalABC
 
         }
 
-        public bool IsDotnet71Installed()
-        {
-            if (Environment.OSVersion.Version.Major < 6)
-                return true;
-            try
-            {
-                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
-                {
-                    return key != null && ((key.GetValue("Version") as string).StartsWith("4.7") || (key.GetValue("Version") as string).StartsWith("4.8"));
-                }
-            }
-            catch (Exception ex)
-            {
-                return true;
-            }
-        }
-            
         public void CheckForUpdates()
         {
             int status = 1;//1 - up to date, 0 - not up to date, -1 error
             string newVersion = null;
             string curVersion = null;
-            if (!IsDotnet71Installed())
-            {
-                if (MessageBox.Show(PascalABCCompiler.StringResources.Get("VP_MF_DOTNET_AVAILABLE"),
-                        PascalABCCompiler.StringResources.Get("VP_MF_DOTNET_UPDATE_CHECK"),
-                        MessageBoxButtons.YesNo) == DialogResult.Yes)
-                {
-                    WorkbenchServiceFactory.OperationsService.AddTabWithUrl(".NET Framework", PascalABCCompiler.StringResources.Get("VP_MF_FRAMEWORK_DOWNLOAD_PAGE"));
-                }
-            }
             try
             {
                 WebClient client = new WebClient();
@@ -69,7 +42,7 @@ namespace VisualPascalABC
                     MessageBox.Show(PascalABCCompiler.StringResources.Get("VP_MF_VERSION_IS_UP_TO_DATE"), PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_CHECK"), MessageBoxButtons.OK);
                     break;
                 case 0:
-                    if (MessageBox.Show(PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_AVAILABLE") + Environment.NewLine + 
+                    if (ConfirmationDialog.Show(PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_AVAILABLE") + Environment.NewLine +
                         string.Format(PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_AVAILABLE_CURRENT_VESION{0}"), curVersion) + Environment.NewLine +
                         string.Format(PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_AVAILABLE_NEW_VESION{0}"), newVersion), 
                         PascalABCCompiler.StringResources.Get("VP_MF_UPDATE_CHECK"), 

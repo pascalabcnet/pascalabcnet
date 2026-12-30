@@ -1,9 +1,9 @@
 ﻿uses System.Runtime.CompilerServices;
 
-[MethodImpl{@sealed class System.Runtime.CompilerServices.MethodImplAttribute@}]
+[MethodImpl{@sealed class MethodImplAttribute@}]
 procedure p1 := exit;
 
-[MethodImplAttribute{@sealed class System.Runtime.CompilerServices.MethodImplAttribute@}]
+[MethodImplAttribute{@sealed class MethodImplAttribute@}]
 procedure p2 := exit;
 
 begin 

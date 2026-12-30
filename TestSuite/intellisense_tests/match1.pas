@@ -16,7 +16,7 @@ begin
   foreach var x in l do
     match x with
   Line(var ll): Println('Line S =',0);
-  Circle(var c): Println('Circle S =',c{@var c: Circle;@}.Radius*c.Radius*Pi);
-  Rectangle(var r{@var r: Rectangle;@}): Println('Rectangle S =',r.Width*r.Height);
+  Circle(var c): Println('Circle S =',c{@var c: Circle@}.Radius*c.Radius*Pi);
+  Rectangle(var r{@var r: Rectangle@}): Println('Rectangle S =',r.Width*r.Height);
     end;
 end.  

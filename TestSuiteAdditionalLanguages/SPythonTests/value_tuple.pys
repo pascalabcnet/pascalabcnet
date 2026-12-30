@@ -1,0 +1,11 @@
+from PABCSystem import Assert
+
+pair: tuple[int, int] = (1, 2)
+copy = pair
+copy.Item1 = 3
+
+Assert(pair.Item1 == 1)
+Assert(copy.Item1 == 3)
+a, b = copy
+Assert(a == 3)
+Assert(b == 2)

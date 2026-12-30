@@ -96,8 +96,7 @@ namespace WeifenLuo.WinFormsUI.Docking
         private const int _ToolWindowStripGapBottom = 1;
 		private const int _ToolWindowStripGapLeft = 0;
 		private const int _ToolWindowStripGapRight = 0;
-		private const int _ToolWindowImageHeight = 16;
-		private const int _ToolWindowImageWidth = 16;
+		private const int _ToolWindowImageSize = 16;
 		private const int _ToolWindowImageGapTop = 3;
 		private const int _ToolWindowImageGapBottom = 1;
 		private const int _ToolWindowImageGapLeft = 2;
@@ -108,7 +107,7 @@ namespace WeifenLuo.WinFormsUI.Docking
 
         private const int _DocumentStripGapTop = -1;
         private const int _DocumentStripGapBottom = 1;
-		private const int _DocumentTabMaxWidth = 300;
+		private const int _DocumentTabMaxWidth = 600;
 		private const int _DocumentButtonGapTop = 4;
 		private const int _DocumentButtonGapBottom = 4;
 		private const int _DocumentButtonGapBetween = 0;
@@ -149,7 +148,6 @@ namespace WeifenLuo.WinFormsUI.Docking
                 if (m_buttonClose == null)
                 {
                     m_buttonClose = new InertButton(ImageButtonClose, ImageButtonClose);
-                    m_toolTip.SetToolTip(m_buttonClose, ToolTipClose);
                     m_buttonClose.Click += new EventHandler(Close_Click);
                     Controls.Add(m_buttonClose);
                 }
@@ -197,7 +195,6 @@ namespace WeifenLuo.WinFormsUI.Docking
                 if (m_buttonWindowList == null)
                 {
                     m_buttonWindowList = new InertButton(ImageButtonWindowList, ImageButtonWindowListOverflow);
-                    m_toolTip.SetToolTip(m_buttonWindowList, ToolTipSelect);
                     m_buttonWindowList.Click += new EventHandler(WindowList_Click);
                     Controls.Add(m_buttonWindowList);
                 }
@@ -239,14 +236,16 @@ namespace WeifenLuo.WinFormsUI.Docking
 			get	{	return _ToolWindowStripGapRight;	}
 		}
 
-		private static int ToolWindowImageHeight
+		private int ToolWindowImageSize
 		{
-			get	{	return Convert.ToInt32(_ToolWindowImageHeight * ScreenScale.Calc());	}
-		}
+			get
+			{
+				int bottomSize = DockPane.DockPanel.BottomTabIconSize;
+				if (DockPane.DockState == DockState.DockBottom && bottomSize > 0)
+					return bottomSize;
 
-		private static int ToolWindowImageWidth
-		{
-			get	{	return Convert.ToInt32(_ToolWindowImageWidth * ScreenScale.Calc());	}
+				return Convert.ToInt32(_ToolWindowImageSize * ScreenScale.Calc());
+			}
 		}
 
 		private static int ToolWindowImageGapTop
@@ -282,28 +281,6 @@ namespace WeifenLuo.WinFormsUI.Docking
 		private static int ToolWindowTabSeperatorGapBottom
 		{
 			get	{	return _ToolWindowTabSeperatorGapBottom;	}
-		}
-
-		private static string _toolTipClose;
-		private static string ToolTipClose
-		{
-			get
-			{	
-				if (_toolTipClose == null)
-					_toolTipClose = Strings.DockPaneStrip_ToolTipClose;
-				return _toolTipClose;
-			}
-		}
-
-		private static string _toolTipSelect;
-		private static string ToolTipSelect
-		{
-			get
-			{	
-				if (_toolTipSelect == null)
-					_toolTipSelect = Strings.DockPaneStrip_ToolTipWindowList;
-				return _toolTipSelect;
-			}
 		}
 
 		private TextFormatFlags ToolWindowTextFormat
@@ -576,7 +553,7 @@ namespace WeifenLuo.WinFormsUI.Docking
 			if (DockPane.IsAutoHide || Tabs.Count <= 1)
 				return 0;
 
-            int height = Math.Max(TextFont.Height, ToolWindowImageHeight + ToolWindowImageGapTop + ToolWindowImageGapBottom)
+            int height = Math.Max(TextFont.Height, ToolWindowImageSize + ToolWindowImageGapTop + ToolWindowImageGapBottom)
                 + ToolWindowStripGapTop + ToolWindowStripGapBottom;
 
 			return height;
@@ -836,7 +813,7 @@ namespace WeifenLuo.WinFormsUI.Docking
 		{
 			IDockContent content = Tabs[index].Content;
 			Size sizeString = TextRenderer.MeasureText(content.DockHandler.TabText, TextFont);
-			return ToolWindowImageWidth + sizeString.Width + ToolWindowImageGapLeft
+			return ToolWindowImageSize + sizeString.Width + ToolWindowImageGapLeft
 				+ ToolWindowImageGapRight + ToolWindowTextGapRight;
 		}
 
@@ -1039,10 +1016,11 @@ namespace WeifenLuo.WinFormsUI.Docking
 
 		private void DrawTab_ToolWindow(Graphics g, TabVS2005 tab, Rectangle rect)
 		{
+			int iconSize = ToolWindowImageSize;
 			Rectangle rectIcon = new Rectangle(
 				rect.X + ToolWindowImageGapLeft,
-				rect.Y + rect.Height - 1 - ToolWindowImageGapBottom - ToolWindowImageHeight,
-				ToolWindowImageWidth, ToolWindowImageHeight);
+				rect.Y + rect.Height - 1 - ToolWindowImageGapBottom - iconSize,
+				iconSize, iconSize);
 			Rectangle rectText = rectIcon;
 			rectText.X += rectIcon.Width + ToolWindowImageGapRight;
 			rectText.Width = rect.Width - rectIcon.Width - ToolWindowImageGapLeft - 

@@ -11,7 +11,7 @@
   
   // Обязательно наследовать от t1
   t2 = class(t1<byte>)
-    function f1{@function t2.f1(): integer;@} := 5;
+    function f1{@function t2.f1: integer;@} := 5;
   end;
   
 begin 

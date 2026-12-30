@@ -232,14 +232,18 @@ namespace PascalABCCompiler.TreeRealization
         public static List<SemanticTree.IGenericFunctionInstance> all_function_instances =
             new List<SemanticTree.IGenericFunctionInstance>();
 
-        public static Hashtable generic_instances = new Hashtable();
+        public static Dictionary<definition_node, object> generic_instances =
+            new Dictionary<definition_node, object>();
 
         public static syntax_tree_visitor visitor;
 
         public static List<generic_type_instance_info> get_type_instances(type_node original_generic_type)
         {
-            List<generic_type_instance_info> instances = generic_instances[original_generic_type] as List<generic_type_instance_info>;
-            if (instances == null)
+            List<generic_type_instance_info> instances;
+            
+            if ( generic_instances.TryGetValue(original_generic_type, out var temp) )
+                instances = (List<generic_type_instance_info>)temp;
+            else
             {
                 instances = new List<generic_type_instance_info>();
                 generic_instances.Add(original_generic_type, instances);
@@ -249,14 +253,17 @@ namespace PascalABCCompiler.TreeRealization
 
         public static void remove_type_instances(type_node original_generic_type)
         {
-            if (generic_instances[original_generic_type] != null)
+            if (generic_instances.ContainsKey(original_generic_type))
                 generic_instances.Remove(original_generic_type);
         }
 
         public static List<generic_function_instance_info> get_function_instances(function_node original_generic_function)
         {
-            List<generic_function_instance_info> instances = generic_instances[original_generic_function] as List<generic_function_instance_info>;
-            if (instances == null)
+            List<generic_function_instance_info> instances;
+            
+            if ( generic_instances.TryGetValue(original_generic_function, out var temp) )
+                instances = (List<generic_function_instance_info>)temp;
+            else
             {
                 instances = new List<generic_function_instance_info>();
                 generic_instances.Add(original_generic_function, instances);
@@ -768,7 +775,7 @@ namespace PascalABCCompiler.TreeRealization
                 var lambdaName = lambda_syntax_node.lambda_name;
                 var fl = lambda_syntax_node.lambda_visit_mode;
                 lambda_syntax_node.lambda_visit_mode = LambdaVisitMode.VisitForAdvancedMethodCallProcessing;
-                var aux_name = LambdaHelper.GetAuxiliaryLambdaName(lambda_syntax_node.lambda_name);
+                var aux_name = LambdaHelper.GetAuxiliaryLambdaName(lambda_syntax_node.lambda_name, visitor.GeneratedNamesManager);
                 lambda_syntax_node.lambda_name = aux_name;
 
                 try
@@ -1901,6 +1908,12 @@ namespace PascalABCCompiler.TreeRealization
                 orig_event.is_static ? SemanticTree.polymorphic_state.ps_static : SemanticTree.polymorphic_state.ps_common,
                 loc
                 );
+            
+            if (orig_event is common_event commonEvent)
+            {
+                evnt.field = (class_field)ConvertMember(commonEvent.field);
+            }
+
             return evnt;
         }
 
@@ -2665,15 +2678,15 @@ namespace PascalABCCompiler.TreeRealization
                     generic_convertions.determine_type(par.type, _instance_params, true, orig_gen_params),
                     par.parameter_type, this,
                     (par.parameter_type == SemanticTree.parameter_type.var) ? concrete_parameter_type.cpt_var : concrete_parameter_type.cpt_none,
-                    par.default_value, null);
+                    par.default_value?.ShallowCopy(), null);
                 cpar.inital_value = par.inital_value;
-                cpar.default_value = par.default_value;
                 if (cpar.default_value is default_operator_node)
                     (cpar.default_value as default_operator_node).type = generic_convertions.determine_type(cpar.default_value.type, _instance_params, true, orig_gen_params);
-                else if (cpar.default_value is default_operator_node_as_constant)
+                else if (cpar.default_value is default_operator_node_as_constant def_oper_as_constant)
                 {
-                    (cpar.default_value as default_operator_node_as_constant).type = generic_convertions.determine_type(cpar.default_value.type, _instance_params, true, orig_gen_params);
-                    (cpar.default_value as default_operator_node_as_constant).default_operator.type = (cpar.default_value as default_operator_node_as_constant).type;
+                    def_oper_as_constant.type = generic_convertions.determine_type(cpar.default_value.type, _instance_params, true, orig_gen_params);
+                    def_oper_as_constant.default_operator = (default_operator_node)def_oper_as_constant.default_operator.ShallowCopy(); // ShallowCopy здесь и выше, чтобы не портить исходный тип шаблона EVA 26.03.2026
+                    def_oper_as_constant.default_operator.type = def_oper_as_constant.type;
                 }
                     
                 cpar.intrenal_is_params = par.is_params;

@@ -13,6 +13,7 @@ namespace VisualPascalABC
     {
         internal Form1 MainForm;
         internal QuickClassBrowserPanel quickClassBrowserPanel;
+        public QuickClassBrowserPanel NavigationPanel { get { return quickClassBrowserPanel; } }
         internal Panel TextAreaPanel
         {
             get { return textAreaPanel; }
@@ -118,7 +119,7 @@ namespace VisualPascalABC
 		public void UpdateFolding()
 		{
             if (Languages.Facade.LanguageProvider.Instance.HasLanguageForExtension(FileName))
-			    CodeCompletionParserController.filesToParse[FileName] = true;
+			    WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(FileName);
 		}
 		
         public void CollapseRegions()

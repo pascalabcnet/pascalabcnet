@@ -3,7 +3,8 @@
 using System;
 using System.Collections.Generic;
 using PascalABCCompiler;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.SyntaxTree;
 
 namespace CodeCompletion
 {
@@ -25,9 +26,73 @@ namespace CodeCompletion
         public static CompiledScope ptr_type;
         public static CompiledScope obj_type;
         public static CompiledScope void_type;
-        private static Dictionary<Type, CompiledScope> type_cache = new Dictionary<Type, CompiledScope>();
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, CompiledScope> type_cache =
+            new System.Collections.Concurrent.ConcurrentDictionary<Type, CompiledScope>();
 
         private static readonly CompiledScope[] standardTypes;
+
+        internal static bool IsTupleType(TypeScope scope)
+        {
+            var compiled = scope as ICompiledTypeScope ?? scope?.original_type as ICompiledTypeScope;
+            var type = compiled?.CompiledType;
+            return type != null && type.IsGenericType &&
+                   StringConstants.IsTupleTypeName(type.GetGenericTypeDefinition().FullName);
+        }
+
+        private static TypeScope ExpressionType(SymScope scope)
+        {
+            if (scope is ElementScope element) scope = element.sc;
+            if (scope is ProcScope procedure)
+            {
+                bool canCall = procedure.parameters != null && procedure.parameters.TrueForAll(parameter =>
+                    parameter.param_kind == parametr_kind.params_parametr || parameter.cnst_val != null);
+                scope = canCall && procedure.return_type != null ? procedure.return_type : new ProcType(procedure);
+            }
+            return scope as TypeScope;
+        }
+
+        internal static TypeScope CoalescingType(SymScope left, SymScope right)
+        {
+            var a = ExpressionType(left);
+            var b = ExpressionType(right);
+            if (a == null || a is NullTypeScope || a is UnknownScope) return b;
+            if (b == null || b is NullTypeScope || b is UnknownScope) return a;
+            // PascalABC.NET keeps Nullable<T> for nullableValue ?? fallbackOfTypeT.
+            if (a is CompiledScope nullable && nullable.ctn.IsGenericType &&
+                nullable.ctn.GetGenericTypeDefinition() == typeof(Nullable<>) &&
+                nullable.instances?.Count == 1 && nullable.instances[0].IsEqual(b))
+                return a;
+            return a.IsConvertable(b, true) && !b.IsConvertable(a, true) ? b : a;
+        }
+
+        internal static TypeScope PairType(SymScope key, SymScope value)
+        {
+            var k = ExpressionType(key);
+            var v = ExpressionType(value);
+            return k == null || v == null ? null :
+                CompiledScope.get_type_instance(typeof(KeyValuePair<,>), new List<TypeScope> { k, v });
+        }
+
+        internal static TypeScope GetTupleLiteralType(List<SymScope> elementScopes)
+        {
+            var elementTypes = new List<TypeScope>(elementScopes.Count);
+            foreach (var elementScope in elementScopes)
+            {
+                elementTypes.Add(ExpressionType(elementScope) ?? new UnknownScope(new SymInfo("", SymbolKind.Type, "")));
+            }
+            return GetTupleType(elementTypes);
+        }
+
+        internal static TypeScope GetTupleType(List<TypeScope> elementTypes)
+        {
+            // Синтаксис Pascal пока поддерживает кортежи не более чем из семи элементов.
+            if (elementTypes.Count < 2 || elementTypes.Count > 7)
+                return null;
+
+            var definition = typeof(ValueTuple).Assembly.GetType(
+                StringConstants.tuple_full_type_name + "`" + elementTypes.Count);
+            return definition == null ? null : CompiledScope.get_type_instance(definition, elementTypes);
+        }
 
         private static ProcScope int_plus;
         private static ProcScope int_minus;
@@ -1086,8 +1151,7 @@ namespace CodeCompletion
             if (si == null)
                 si = new SymInfo(t.Name, SymbolKind.Type, t.FullName);
             sc = new CompiledScope(si, t);
-        	type_cache[t] = sc;
-        	return sc;
+            return type_cache.GetOrAdd(t, sc);
         }
         
         // нужно, чтобы name у стандартных типов можно было задавать различное в зависимости от языка EVA

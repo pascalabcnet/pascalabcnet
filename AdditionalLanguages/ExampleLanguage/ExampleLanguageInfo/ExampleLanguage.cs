@@ -12,16 +12,20 @@ namespace Languages.Example
     /// </summary>
     public class ExampleLanguage : BaseLanguage
     {
-        public ExampleLanguage() : base(
+        public ExampleLanguage() : base(BuildLanguageComponents()) { }
 
-            languageInformation: new Frontend.Data.ExampleLanguageInformation(),
-            languageIntellisenseSupport: null,
-            parser: new Frontend.Wrapping.ExampleLanguageParser(),
-            docParser: null,
+        private static LanguageComponents BuildLanguageComponents()
+        {
+            var languageInformation = new Frontend.Data.ExampleLanguageInformation();
 
-            syntaxTreeConverters: new List<ISyntaxTreeConverter>() { new DefaultSyntaxTreeConverter() }
-            )
-        { }
+            var parser = new Frontend.Wrapping.ExampleLanguageParser(languageInformation);
+
+            return new LanguageBuilder()
+                .WithInfo(languageInformation)
+                .WithParser(parser)
+                .WithSyntaxConverters(new ISyntaxTreeConverter[] { new DefaultSyntaxTreeConverter() })
+                .Build();
+        }
 
         public override void SetSyntaxTreeToSemanticTreeConverter()
         {

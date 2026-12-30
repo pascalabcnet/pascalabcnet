@@ -1,9 +1,9 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net40</TargetFramework>
+    <TargetFrameworks Condition="'$(PABCNET_LEGACY_ONLY)' != 'true'">net472;net10.0</TargetFrameworks>
+    <TargetFramework Condition="'$(PABCNET_LEGACY_ONLY)' == 'true'">net472</TargetFramework>
     
-    <OutputPath>..\bin\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -11,6 +11,7 @@
   
   <ItemGroup>
     <ProjectReference Include="..\Compiler\Compiler.csproj" />
+    <ProjectReference Include="..\CodeCompletionContracts\CodeCompletionContracts.csproj" />
     <ProjectReference Include="..\Errors\Errors.csproj" />
     <ProjectReference Include="..\LanguageIntegrator\LanguageIntegrator.csproj" />
     <ProjectReference Include="..\ParserTools\ParserTools.csproj" />
@@ -18,5 +19,8 @@
     <ProjectReference Include="..\StringConstants\StringConstants.csproj" />
     <ProjectReference Include="..\SyntaxTree\SyntaxTree.csproj" />
     <ProjectReference Include="..\TreeConverter\TreeConverter.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <ProjectReference Include="..\NuGet\PascalABCNet.PackageServices\PascalABCNet.PackageServices.csproj" />
   </ItemGroup>
 </Project>

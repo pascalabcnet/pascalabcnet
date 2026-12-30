@@ -13,8 +13,8 @@
 
 begin
   var a: sequence of byte;
-  var b{@var b: array of byte;@} := a.ToArray;
+  var b{@var b: array of byte@} := a.ToArray;
   var o := new TClass;
-  var c{@var c: char;@} := o.f;
-  var i{@var i: integer;@} := o.f2;
+  var c{@var c: char@} := o.f;
+  var i{@var i: integer@} := o.f2;
 end.

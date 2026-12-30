@@ -1,12 +1,12 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net471</TargetFramework>
+    <TargetFramework>net472</TargetFramework>
     <OutputType>WinExe</OutputType>
     
     <RootNamespace>VisualPascalABC</RootNamespace>
     
-    <ApplicationIcon>_ABC13.ico</ApplicationIcon>
+    <ApplicationIcon>_ABC26.ico</ApplicationIcon>
     
     <EnableDefaultItems>false</EnableDefaultItems>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -86,12 +86,6 @@
     </Compile>
     <Compile Include="DockContent\ImmediateWindow.Designer.cs">
       <DependentUpon>ImmediateWindow.cs</DependentUpon>
-    </Compile>
-    <Compile Include="DockContent\WebBrowserControl.cs">
-      <SubType>Form</SubType>
-    </Compile>
-    <Compile Include="DockContent\WebBrowserControl.Designer.cs">
-      <DependentUpon>WebBrowserControl.cs</DependentUpon>
     </Compile>
     <Compile Include="DS\CodeCompletionVisual\DeclarationWindow.cs">
       <SubType>Form</SubType>
@@ -241,6 +235,8 @@
     <Compile Include="IB\Debugger\Immediate.cs" />
     <Compile Include="IB\Debugger\LocalVars.cs">
     </Compile>
+    <Compile Include="IB\Debugger\CollectionValueView.cs" />
+    <Compile Include="IB\Debugger\SetValueView.cs" />
     <Compile Include="IB\Debugger\Utility.cs" />
     <Compile Include="IB\FormExtensions.cs" />
     <Compile Include="DockContent\OutputWindowForm.cs">
@@ -296,6 +292,7 @@
     <Compile Include="Config\AssemblyInfo.cs" />
     <Compile Include="Projects\NuGetTasks.cs" />
     <Compile Include="Workbench\BuildService.cs" />
+    <Compile Include="Workbench\DocumentEvents.cs" />
     <Compile Include="Workbench\DesignerService.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -323,9 +320,11 @@
     <Compile Include="Workbench\VisibilityService.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Workbench\ColoredOutput.cs" />
     <Compile Include="Workbench\WindowOperations.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="Workbench\ExternalIntelliSense.cs" />
     <Compile Include="Workbench\WorkbenchServiceFactory.cs" />
     <EmbeddedResource Include="ABCHealth.resx">
       <DependentUpon>ABCHealth.cs</DependentUpon>
@@ -342,9 +341,6 @@
     <EmbeddedResource Include="DockContent\ImmediateWindow.resx">
       <DependentUpon>ImmediateWindow.cs</DependentUpon>
       <SubType>Designer</SubType>
-    </EmbeddedResource>
-    <EmbeddedResource Include="DockContent\WebBrowserControl.resx">
-      <DependentUpon>WebBrowserControl.cs</DependentUpon>
     </EmbeddedResource>
     <EmbeddedResource Include="Form1.resx">
       <DependentUpon>Form1.cs</DependentUpon>
@@ -562,7 +558,7 @@
     <None Include="Resources\format1.png" />
     <None Include="Resources\format2.png" />
     <None Include="Resources\Image1.bmp" />
-    <Content Include="_ABC13.ico" />
+    <Content Include="_ABC26.ico" />
     <None Include="Resources\AlignObjectsBottomHS.png" />
     <None Include="Resources\AlignObjectsCenteredHorizontalHS.png" />
     <None Include="Resources\AlignObjectsCenteredVerticalHS.png" />
@@ -654,6 +650,15 @@
     <EmbeddedResource Include="Resources\Icons.16x16.GotoText.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.InternalField.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.UnitNamespace.png" />
+    <EmbeddedResource Include="Resources\IntelliSense128\*.png">
+      <LogicalName>VisualPascalABC.Resources.IntelliSense128.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\CommandIcons\32\*.png">
+      <LogicalName>VisualPascalABC.Resources.CommandIcons.32.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\CommandIcons\128\*.png">
+      <LogicalName>VisualPascalABC.Resources.CommandIcons.128.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.Break.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.Continue.png" />
     <EmbeddedResource Include="Resources\Icons.16x16.Debug.StepInto.png" />
@@ -680,12 +685,12 @@
     <ProjectReference Include="../Errors/Errors.csproj" />
     <ProjectReference Include="../Localization/Localization.csproj" />
     <ProjectReference Include="../LanguageIntegrator/LanguageIntegrator.csproj" />
-    <ProjectReference Include="../ParserTools/ParserTools.csproj" />
     <ProjectReference Include="../PluginsSupport/PluginsSupport.csproj" />
     <ProjectReference Include="../StringConstants/StringConstants.csproj" />
     <ProjectReference Include="../SyntaxTree/SyntaxTree.csproj" />
     <ProjectReference Include="../TreeConverter/TreeConverter.csproj" />
     <ProjectReference Include="../SyntaxVisitors/SyntaxVisitors.csproj" />
+    <ProjectReference Include="..\CoreUtils\PABCCoreUtils.csproj" />
     <ProjectReference Include="FormsDesignerBinding/Dependecies/src/Main/Base/Project/ICSharpCode.SharpDevelop.csproj" />
     <ProjectReference Include="FormsDesignerBinding/Dependecies/src/Main/Core/Project/ICSharpCode.Core.csproj" />
     <ProjectReference Include="FormsDesignerBinding/Dependecies/src/Main/ICSharpCode.Core.Presentation/ICSharpCode.Core.Presentation.csproj" />
@@ -712,9 +717,7 @@
       <SpecificVersion>False</SpecificVersion>
       <HintPath>FormsDesignerBinding\Libs\ICSharpCode.SharpDevelop.Widgets.dll</HintPath>
     </Reference>
-    <Reference Include="ICSharpCode.TextEditor">
-      <HintPath>..\Libraries\ICSharpCode.TextEditor.dll</HintPath>
-    </Reference>
+    <ProjectReference Include="..\ICSharpCode.TextEditor\ICSharpCode.TextEditor.csproj" />
     <Reference Include="Microsoft.Build.Engine" />
     <Reference Include="Microsoft.Build.Framework" />
     <Reference Include="PresentationCore" />
@@ -727,10 +730,10 @@
     <Reference Include="System.Windows.Forms.DataVisualization" />
     <Reference Include="System.Xaml" />
     <Reference Include="UIAutomationProvider" />
-    <Reference Include="WeifenLuo.WinFormsUI.Docking">
-      <HintPath>..\Libraries\WeifenLuo.WinFormsUI.Docking.dll</HintPath>
-    </Reference>
     <Reference Include="WindowsBase" />
     <Reference Include="WindowsFormsIntegration" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Libraries\WeifenLuo\WinFormsUI\WinFormsUI.csproj" />
   </ItemGroup>
 </Project>

@@ -328,13 +328,65 @@ namespace PascalABCCompiler.Errors
         }
     }
 
+#if PABCNET_MODERN
+    public class TargetFrameworkDirectiveRequiresFramework : CompilerThrownError
+    {
+        public TargetFrameworkDirectiveRequiresFramework(string frameworkName, string fileName, SourceContext sc)
+            : base(string.Format(StringResources.Get("COMPILATIONERROR_TARGETFRAMEWORK_DIRECTIVE_REQUIRES_FRAMEWORK{0}"),
+                frameworkName), fileName)
+        {
+            source_context = sc;
+        }
+    }
+#endif
+
     /// <summary>
-    /// Бросается, если пользователь указывает неподдерживаемую целевую платформу
+    /// Для запрошенной графической платформы не найден Windows Desktop Runtime.
     /// </summary>
+    public class WindowsDesktopRequired : CompilerThrownError
+    {
+        public WindowsDesktopRequired(string platform, string fileName, SourceContext sc)
+            : base(string.Format(StringResources.Get("COMPILATIONERROR_WINDOWS_DESKTOP_REQUIRED{0}"), platform), fileName)
+        {
+            source_context = sc;
+        }
+    }
+
+    /// <summary>Пользователь указал неподдерживаемую целевую платформу.</summary>
     public class UnsupportedTargetPlatform : CompilerThrownError
     {
         public UnsupportedTargetPlatform(string platformName, SourceContext sc)
             : base(string.Format(StringResources.Get("COMPILATIONERROR_UNSUPPORTED_TARGET_PLATFORM{0}"), platformName))
+        {
+            source_context = sc;
+        }
+
+        public UnsupportedTargetPlatform(string platformName, string fileName, SourceContext sc)
+            : base(string.Format(StringResources.Get("COMPILATIONERROR_UNSUPPORTED_TARGET_PLATFORM{0}"), platformName), fileName)
+        {
+            source_context = sc;
+        }
+    }
+
+    /// <summary>
+    /// Бросается, если разные модули требуют разные точные версии одного NuGet-пакета.
+    /// </summary>
+    public class ConflictingPackageVersions : CompilerThrownError
+    {
+        public ConflictingPackageVersions(string packageId, string firstVersion,
+            string secondVersion, string fileName, SourceContext sc)
+            : base(string.Format(StringResources.Get("COMPILATIONERROR_CONFLICTING_PACKAGE_VERSIONS{0}{1}{2}"),
+                packageId, firstVersion, secondVersion), fileName)
+        {
+            source_context = sc;
+        }
+    }
+
+    /// <summary>NuGet restore failed for a package directive.</summary>
+    public class PackageRestoreFailed : CompilerThrownError
+    {
+        public PackageRestoreFailed(string message, string fileName, SourceContext sc)
+            : base(message, fileName)
         {
             source_context = sc;
         }

@@ -9,7 +9,6 @@ namespace VisualPascalABCPlugins
         public static string StringsPrefix = "VPP_IER_";
         IVisualEnvironmentCompiler VisualEnvironmentCompiler;
         private CompilerInternalErrorReport CompilerInternalErrorReport = new CompilerInternalErrorReport();
-        private ErrorReport ErrorReport = new ErrorReport();
         private List<string> FileNames = new List<string>();
         private string ReportText=null;
         private string States = "";
@@ -98,16 +97,8 @@ namespace VisualPascalABCPlugins
         }
 
 
-        void Execute()
-        {
-            ErrorReport.VersionInfo.Text = GetInfo();
-            ErrorReport.ShowDialog();
-        }
-
         public void GetGUI(List<IPluginGUIItem> MenuItems, List<IPluginGUIItem> ToolBarItems)
         {
-            PluginGUIItem Item = new PluginGUIItem(StringsPrefix + "NAME", StringsPrefix + "DESCRIPTION", ErrorReport.PluginImage.Image,  ErrorReport.PluginImage.BackColor, Execute);
-            MenuItems.Add(Item);
         }
 
     }

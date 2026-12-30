@@ -10,6 +10,9 @@ SectionGroup $(DESC_Envr) Envr
   !include sect_VisualPABCNET.nsh
   SectionGroup $(DESC_Plugins) Plugins 
     !include sect_PluginInternalErrorReport.nsh
+    !ifdef PABC_WITH_NET10
+      !include sect_Net10.nsh
+    !endif
 	;!include sect_HelpBuilder.nsh
 ;    !include sect_PluginSTV.nsh  
   SectionGroupEnd
@@ -24,7 +27,6 @@ SectionGroupEnd
 SectionGroup $(DESC_Localization) Localization
   !include sect_LocRus.nsh
   !include sect_LocEng.nsh
-  !include sect_LocUkr.nsh
 SectionGroupEnd
 
 

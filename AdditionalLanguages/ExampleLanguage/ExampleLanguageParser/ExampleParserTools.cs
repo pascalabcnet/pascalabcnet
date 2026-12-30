@@ -1,6 +1,6 @@
-﻿using PascalABCCompiler.Errors;
+﻿using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Errors;
 using PascalABCCompiler.ParserTools;
-using PascalABCCompiler.ParserTools.Directives;
 using PascalABCCompiler.SyntaxTree;
 using System;
 using System.Collections.Generic;
@@ -17,7 +17,7 @@ namespace Languages.Example.Frontend.Core
         }
 
         public ExampleParserTools(List<Error> errors, List<CompilerWarning> warnings,
-            Dictionary<string, DirectiveInfo> validDirectives, bool buildTreeForFormatter = false, bool buildTreeForFormatterStrings = false,
+            IReadOnlyDictionary<string, IDirectiveInfo> validDirectives, bool buildTreeForFormatter = false, bool buildTreeForFormatterStrings = false,
             string currentFileName = null, List<compiler_directive> compilerDirectives = null)
             : base(errors, warnings, validDirectives, buildTreeForFormatter, buildTreeForFormatterStrings, currentFileName, compilerDirectives)
         {

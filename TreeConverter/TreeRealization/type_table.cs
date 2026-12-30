@@ -293,14 +293,7 @@ namespace PascalABCCompiler.TreeRealization
                         return false;
                     }
                     if (tn.is_generic_parameter)
-                    {
-                        if (tn.is_class)
-                            return true;
-                        if (tn.base_type.is_value || tn.is_value_type)
-                            return false;
-                        return true;
-                        //return (tn.is_class || tn.base_type != SystemLibrary.SystemLibrary.object_type && tn.base_type.is_class);
-                    }
+                        return has_reference_type_constraint(tn);
                     else if (tn is ref_type_node)
                     {
                         return true;
@@ -314,6 +307,31 @@ namespace PascalABCCompiler.TreeRealization
                         return !tn.is_value || tn is null_type_node;
                     }
             }
+        }
+
+        private static bool has_reference_type_constraint(type_node parameter)
+        {
+            // Отсутствие ограничения record не означает, что T всегда ссылочный.
+            var baseType = parameter.base_type;
+            if (baseType != null && baseType.is_generic_parameter)
+                return has_reference_type_constraint(baseType);
+
+            var systemLibraryValueType = SystemLibrary.SystemLibrary.value_type;
+            if (parameter.is_value_type || baseType == systemLibraryValueType)
+                return false;
+
+            if (parameter is compiled_type_node compiled)
+            {
+                if ((compiled.compiled_type.GenericParameterAttributes &
+                     System.Reflection.GenericParameterAttributes.ReferenceTypeConstraint) != 0)
+                    return true;
+            }
+            else if (parameter.is_class)
+                return true;
+
+            return baseType != null && baseType.is_class &&
+                   baseType != SystemLibrary.SystemLibrary.object_type &&
+                   baseType != SystemLibrary.SystemLibrary.enum_base_type;
         }
 
         public static bool original_types_equals(type_node tn1, type_node tn2)
@@ -824,9 +842,10 @@ namespace PascalABCCompiler.TreeRealization
             var ctnl = left as compiled_type_node;
             var ctnr = right as compiled_type_node;
             if (ctnl != null && ctnr != null && ctnl.original_generic == ctnr.original_generic
-                && ctnl.compiled_type.IsInterface && ctnl.generic_params != null && ctnl.generic_params.Count == 1)
+                && ctnr.original_generic is compiled_type_node genericInterface
+                && ctnl.compiled_type.IsInterface && ctnl.generic_params?.Count == 1 && ctnr.generic_params?.Count == 1)
             {
-                var interf_compiled_type = (ctnr.original_generic as compiled_type_node).compiled_type;
+                var interf_compiled_type = genericInterface.compiled_type;
                 if ((interf_compiled_type.GetGenericArguments()[0].GenericParameterAttributes & System.Reflection.GenericParameterAttributes.Covariant) != 0)
                     return compare_types(ctnl.generic_params[0], ctnr.generic_params[0]);
             }
@@ -1020,7 +1039,15 @@ namespace PascalABCCompiler.TreeRealization
             if (left is ref_type_node && right is ref_type_node)
                 return is_type_or_original_generics_equal((left as ref_type_node).pointed_type, (right as ref_type_node).pointed_type);
             if (left.type_special_kind == SemanticTree.type_special_kind.array_kind && right.type_special_kind == SemanticTree.type_special_kind.array_kind)
-                return is_type_or_original_generics_equal(left.element_type, right.element_type);
+            {
+                var lctn = left as compiled_type_node;
+                var rctn = right as compiled_type_node;
+                if (lctn == null || rctn == null)
+                    return is_type_or_original_generics_equal(left.element_type, right.element_type);
+                if (lctn != null && rctn != null && lctn.rank == rctn.rank)
+                    return is_type_or_original_generics_equal(left.element_type, right.element_type);
+            }
+                
             return left == right;
         }
 
@@ -1035,6 +1062,10 @@ namespace PascalABCCompiler.TreeRealization
             {
                 return ret;
             }
+
+            // Не искать обходное преобразование литерала nil к параметру типа.
+            if (from is null_type_node && to.is_generic_parameter && !is_with_nil_allowed(to))
+                return ret;
 
             type_intersection_node tin_from = from.get_type_intersection(to);
             type_intersection_node tin_to = to.get_type_intersection(from);

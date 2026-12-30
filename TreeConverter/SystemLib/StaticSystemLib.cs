@@ -92,7 +92,17 @@ namespace PascalABCCompiler.SystemLibrary
         //\ssyy
 
 		private static SymbolTable.TreeConverterSymbolTable _symtab;
+#if PABCNET_MODERN
+        // Initialization writes the permanent base; all later registration is
+        // local to the current reference generation and cannot overwrite it.
+        private static readonly Dictionary<SemanticTree.basic_function_type, basic_function_node> permanentOperators =
+            new Dictionary<SemanticTree.basic_function_type, basic_function_node>();
+        private static readonly Dictionary<SemanticTree.basic_function_type, basic_function_node> generationOperators =
+            new Dictionary<SemanticTree.basic_function_type, basic_function_node>();
+        private static bool initializingOperators = true;
+#else
         private static System.Collections.Generic.Dictionary<SemanticTree.basic_function_type, basic_function_node> ht = new System.Collections.Generic.Dictionary<SemanticTree.basic_function_type, basic_function_node>();
+#endif
 
         private static HashSet<compiled_type_node> writable_in_typed_files_types = new HashSet<compiled_type_node>();
 
@@ -1190,10 +1200,6 @@ namespace PascalABCCompiler.SystemLibrary
             _icollection1_interface = compiled_type_node.get_type_node(typeof(ICollection<>));
             _ienumerable1_interface = compiled_type_node.get_type_node(typeof(IEnumerable<>));
             _assert_method = compiled_function_node.get_compiled_method(typeof(System.Diagnostics.Debug).GetMethod("Assert",new Type[1]{typeof(bool)}));
-            _decimal_type = compiled_type_node.get_type_node(typeof(decimal), symtab);
-            //_decimal_type.SetName(StringConstants.decimal_type_name);
-            make_assign_operator(_decimal_type, SemanticTree.basic_function_type.objassign);
-
             _bool_type = compiled_type_node.get_type_node(typeof(bool), symtab);
             _bool_type.SetName(StringConstants.bool_type_name);
 
@@ -2048,6 +2054,11 @@ namespace PascalABCCompiler.SystemLibrary
             mark_type_as_ordinal(_bool_type, SemanticTree.basic_function_type.boolinc, SemanticTree.basic_function_type.booldec,
                 SemanticTree.basic_function_type.boolsinc, SemanticTree.basic_function_type.boolsdec,
                 new bool_const_node(false, null), new bool_const_node(true, null), _bool_to_int, bool_to_int);
+
+            // NET10-TESTFIX [decimal tests]: Decimal operators refer to other primitive types. Register decimal only
+            // after those types and their conversions have been fully initialized.
+            _decimal_type = compiled_type_node.get_type_node(typeof(decimal), symtab);
+            make_assign_operator(_decimal_type, SemanticTree.basic_function_type.objassign);
             
             _empty_string = new string_const_node(string.Empty, null);
             _dllimport_type = compiled_type_node.get_type_node(typeof(System.Runtime.InteropServices.DllImportAttribute));
@@ -2274,14 +2285,33 @@ namespace PascalABCCompiler.SystemLibrary
             }
         }
 
+#if PABCNET_MODERN
+        // Discard the whole generation, independent of operator names, types or
+        // the implementation that registered them. The permanent base is intact.
+        internal static void ResetDynamicReferenceTypeOperators()
+        {
+            generationOperators.Clear();
+        }
+
+#endif
+
         public static basic_function_node find_operator(SemanticTree.basic_function_type bft)
         {
+#if PABCNET_MODERN
+            basic_function_node function;
+            return generationOperators.TryGetValue(bft, out function) ? function : permanentOperators[bft];
+#else
             return ht[bft];
+#endif
         }
 
         private static void add_stand_type(SemanticTree.basic_function_type bft, basic_function_node bfn)
         {
+#if PABCNET_MODERN
+            (initializingOperators ? permanentOperators : generationOperators)[bft] = bfn;
+#else
             ht[bft] = bfn;
+#endif
         }
 
         private static void initialize()
@@ -2301,6 +2331,9 @@ namespace PascalABCCompiler.SystemLibrary
             //TODO: Запихнуть этот вызов куда-нибудь в другое место. В принципе должен быть класс, характеризующий язык, в котором делаются все такие вызовы.
             InitSystemLib(System.StringComparer.OrdinalIgnoreCase);
             initialize();
+#if PABCNET_MODERN
+            initializingOperators = false;
+#endif
         }
 
 		public static compiled_type_node attribute_type

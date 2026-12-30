@@ -15,7 +15,7 @@
 begin
   var p := new Person;
   if p is Person(var name, var age) then
-    Print(name{@var name: string;@}, ' ', 
-          age{@var age: integer;@});
+    Print(name{@var name: string@}, ' ',
+          age{@var age: integer@});
   
 end.

@@ -2,6 +2,7 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -225,32 +226,12 @@ namespace VisualPascalABC
             return FindTab(FileName) != null;
         }
 
-        public void CloseBrowserTab(string text)
-        {
-            if (OpenBrowserDocuments.ContainsKey(text))
-                OpenBrowserDocuments.Remove(text);
-        }
-
         public void AddTabWithUrl(string title, string url)
         {
-            AddTabWithUrl(MainDockPanel, title, url);
+            Process.Start(url);
         }
 
-        public void AddTabWithUrl(DockPanel tabControl, string title, string url)
-        {
-            WebBrowserControl tp = null;//new WebBrowserControl();
-            if (!OpenBrowserDocuments.TryGetValue(title, out tp))
-            {
-                tp = new WebBrowserControl();
-                tp.OpenPage(title, url);
-                AddWindowToDockPanel(tp, tabControl, tp.Dock, DockState.Document, tp.IsFloat, null, 0);
-                OpenBrowserDocuments.Add(title, tp);
-            }
-            else
-                tp.Activate();
-        }
-
-        private CodeFileDocumentControl AddNewProgramToTab(DockPanel tabControl, string FileName)
+        private CodeFileDocumentControl AddNewProgramToTab(DockPanel tabControl, string FileName, bool notifyOpened = true)
         {
             CodeFileDocumentControl edit = AddNewTab(tabControl);
 
@@ -274,6 +255,7 @@ namespace VisualPascalABC
             //HostCallbackImplementation.Register(this);
 
             //\ivan
+            if (notifyOpened) NotifyDocumentOpened(edit);
             return edit;
         }
 
@@ -403,15 +385,9 @@ namespace VisualPascalABC
         {
             if (HealthLabel.Text != "")
                 HealthLabel.Text = "";
-            if (BrowserTabSelected)
-            {
-                BottomTabsVisible = true;
-                BrowserTabSelected = false;
-                CurrentWebBrowserControl = null;
-                SetFocusToEditor();
-            }
-
-            CodeCompletion.CodeCompletionController.SetLanguage(CurrentCodeFileDocument.FileName);
+            // В Linux версии это в начале работы
+            if (CurrentCodeFileDocument != null)
+                CodeCompletion.CodeCompletionController.SetLanguage(CurrentCodeFileDocument.FileName);
 
             bool intellisenseAvailable = CodeCompletion.CodeCompletionController.IntellisenseAvailable();
 
@@ -457,7 +433,7 @@ namespace VisualPascalABC
                 if (!debug)
                 {
                     SetCompilingAndRunButtonsEnabled(!run && VisualEnvironmentCompiler.compilerLoaded);
-                    SetDebugButtonsEnabled(intellisenseAvailable && !run && VisualEnvironmentCompiler.compilerLoaded);
+                    SetDebugButtonsEnabled(!WorkbenchServiceFactory.ModernCompilationSelected && intellisenseAvailable && !run && VisualEnvironmentCompiler.compilerLoaded);
                 }
                 else
                 {
@@ -497,6 +473,7 @@ namespace VisualPascalABC
             WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(tabName + ".pas");
             //edit.file_name = file_name;
             //SetTabPageText(edit);
+            NotifyDocumentOpened(edit);
         }
 
         public ICodeFileDocument GetTabPageForMainFile()
@@ -522,7 +499,8 @@ namespace VisualPascalABC
                         tp.Text += string.Format(" [{0}]", PascalABCCompiler.StringResources.Get("VP_MF_MR_DEBUG"));
             }
             if (tp == ActiveCodeFileDocument && !tp.FromMetadata)
-                tp.Text = Convert.ToChar(0x25CF) + tp.Text;//25CF //2022
+                // The Linux tab renderer draws this prefix as a circle with a gap.
+                tp.Text = "\u00B7 " + tp.Text;
         }
 
         void AddTextToOutputWindow(string ExeFileName, string Text)
@@ -545,7 +523,8 @@ namespace VisualPascalABC
                 OutputWindow.Activate();
             }
             TextBoxBase textBox = OutputTextBoxs[WorkbenchServiceFactory.RunService.GetRunTab(ExeFileName) as CodeFileDocumentControl];
-            textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
+            AppendTextInternalAsync(textBox, Text); // SSM 25/12/26
+            //textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
             if (textBox == OutputWindow.outputTextBox)
                 OutputWindow.OutputTextBoxScrolToEnd();
             if (WorkbenchServiceFactory.DebuggerManager.IsRun(ExeFileName))
@@ -554,7 +533,8 @@ namespace VisualPascalABC
                 {
                     TextBoxBase tb = OutputTextBoxs[TabStack[i]];
                     if (textBox != tb)
-                        tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
+                        AppendTextInternalAsync(tb, Text);
+                        // tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
                 }
             }
             if (!WorkbenchServiceFactory.RunService.IsRun(ExeFileName))
@@ -565,8 +545,7 @@ namespace VisualPascalABC
 
         private void AppendTextInternalAsync(TextBoxBase textBox, string Text)
         {
-            //MessageBox.Show(string.Join(" ", Text.Select(c => ((int)c).ToString())));
-            textBox.AppendText(Text);
+            ColoredOutput.Append(textBox, Text);
         }
 
         delegate void InternalWriteToOutputBoxDel(string exc);
@@ -586,7 +565,11 @@ namespace VisualPascalABC
         public void AddTextToOutputWindowSync(string fileName, string text)
         {
             //BeginInvoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), file_name, text);
-            Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            // Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            if (InvokeRequired)
+                Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            else
+                AddTextToOutputWindow(fileName, text);
         }
 
         private void AppendTextToConsoleCompiler(object text)

@@ -219,6 +219,10 @@ namespace WeifenLuo.WinFormsUI.Docking
 		}
 
 		[Browsable(false)]
+		[DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+		public int BottomTabIconSize { get; set; }
+
+		[Browsable(false)]
 		public DockPanelExtender Extender
 		{
 			get	{	return m_extender;	}

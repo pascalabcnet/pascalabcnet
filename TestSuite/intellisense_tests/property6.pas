@@ -8,5 +8,5 @@
 
 begin
   var ac: AnimationClock;
-  ac.CurrentTime{@property Clock.CurrentTime: System.Nullable<TimeSpan>; readonly;@};
+  ac.CurrentTime{@property Clock.CurrentTime: Nullable<TimeSpan>; readonly;@};
 end.

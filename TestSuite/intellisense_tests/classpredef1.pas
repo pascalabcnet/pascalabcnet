@@ -11,5 +11,5 @@
 
 begin 
   var o: t2;
-  o.b.a{@var t1.a: integer;@} := 2;
+  o.b.a{@var t1.a: integer@} := 2;
 end.

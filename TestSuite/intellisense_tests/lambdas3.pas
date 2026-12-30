@@ -4,7 +4,7 @@ procedure p1;
 begin
   
   var a: array of byte;
-  a.ForEach((b, i{@parameter i: integer;@})-> begin end);
+  a.ForEach((b, i{@параметр i: integer@})-> begin end);
   a.FindAll(x,y->x<2);
 end;
 

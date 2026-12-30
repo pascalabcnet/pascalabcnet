@@ -194,6 +194,7 @@ AT_DLL=Динамическая библиотека
 RUN_DLL_WARNING_TEXT=Невозможно запустить динамическую библиотеку 
 
 RUN_PCU_WARNING_TEXT=Невозможно запустить откомпилированный модуль
+COMPILE_LIBRARY_SOURCE_WARNING_TEXT=Исходники из LibSource доступны для просмотра. Для компиляции выберите свою программу.
 
 SAVE_CHANGES_IN_FILE{0}=Сохранить изменения в файле '{0}' ?
 SAVE_CHANGES_IN_PROJECT{0}=Сохранить изменения в проекте '{0}' ?
@@ -217,7 +218,7 @@ FTS_LOADING=загрузка...
 FTS_KILLPROCESS=завершение программ...
 FTS_CANCELLOADING=отмена загрузки...
 
-ER_NUM=
+ER_NUM=№
 ER_LINE=Строка
 ER_FILE=Файл
 ER_DESCRIPTION=Описание
@@ -351,9 +352,9 @@ UPDATE_CHECK_ERROR=Ошибка при проверке обновлений
 UPDATE_CHECK=Проверка обновлений PascalABC.NET
 PABC_DOWNLOAD_PAGE=http://pascalabc.net/ssyilki-dlya-skachivaniya
 M_CHECKUPDATES=Проверить обновления
-FRAMEWORK_DOWNLOAD_PAGE=https://www.microsoft.com/ru-RU/download/details.aspx?id=56116
+FRAMEWORK_DOWNLOAD_PAGE=https://dotnet.microsoft.com/download/dotnet-framework/net472
 DOTNET_UPDATE_CHECK=Проверка обновлений .NET Framework
-DOTNET_AVAILABLE=Доступна новая версия .NET Framework (.NET Framework 4.7.1). Перейти на страницу скачивания?
+DOTNET_AVAILABLE=Доступна новая версия .NET Framework (.NET Framework 4.7.2). Перейти на страницу скачивания?
 
 //Options
 %PREFIX%=VP_OC_VIEWOPTIONS_
@@ -428,7 +429,7 @@ DEVELOPERS=Разработчики
 DEVELOPERS1=Иван Бондарев (ЮФУ, Германия)
 DEVELOPERS2=
 DEVELOPERS3=
-MADEIN=Россия, ЮФУ, мехмат; Германия
+MADEIN=Россия, Южный федеральный университет, мехмат
 CORE=Ядро:
 VISUAL=Oболочка:
 COMPONENTS=Компоненты
@@ -482,6 +483,7 @@ OPERATOR_{0}_NOT_IN_TYPE=Оператор '{0}' неприменим к данн
 WRONG_NUMBER_ARGUMENTS_IN_{0}=Неправильное число параметров в вызове '{0}'
 WRONG_TYPE_OF_ARGUMENT_IN_{0}=Недопустимый тип аргумента в вызове '{0}'
 UNKNOWN_NAME_{0}=Неизвестное имя '{0}'
+OBJECT_METHOD_CALL_IN_WATCH=Вызов методов не поддерживается
 WRONG_TYPE_IN_INDEXER=Неправильный тип выражения в индексаторе
 WRONG_INDEXERS_NUMBER=Неверное число индексаторов
 NO_INDEXER_PROPERTY=Выражение не имеет индексного свойства
@@ -492,6 +494,7 @@ INVALID_EXPRESSION_TYPE_IN_DIAPASON=Недопустимый тип для ди�
 NO_SUITABLE_METHOD=Нет подходящего метода для таких аргументов
 
 %PREFIX%=DEBUG_VIEW_
+MORE_ELEMENTS=Показать ещё…
 RAW_VIEW=Неформатированный вид
 BASE=Базовый класс
 MODULE=Глобальные переменные

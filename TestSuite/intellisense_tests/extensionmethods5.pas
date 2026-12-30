@@ -29,9 +29,9 @@ end;
 begin
   var o: TClass2;
   var o2: TClass;
-  o.Test{@(расширение) procedure TClass2.Test();@}();
-  o2.Test{@(расширение) procedure TClass2.Test();@}();
-  o.Test3{@(расширение) function TClass2.Test3(): integer;@}();
+  o.Test{@(расширение) procedure TClass2.Test;@}();
+  o2.Test{@(расширение) procedure TClass2.Test;@}();
+  o.Test3{@(расширение) function TClass2.Test3: integer;@}();
   var arr1 := new integer[10];
-  arr1.MyProc{@(расширение) procedure myarr.MyProc();@}();
+  arr1.MyProc{@(расширение) procedure myarr.MyProc;@}();
 end.

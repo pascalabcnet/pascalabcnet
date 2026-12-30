@@ -3,6 +3,8 @@
 using System.Collections.Generic;
 using PascalABCCompiler.Errors;
 using PascalABCCompiler.SyntaxTree;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Contracts.Languages;
 
 namespace PascalABCCompiler.Parsers
 {
@@ -14,7 +16,12 @@ namespace PascalABCCompiler.Parsers
 
         protected List<compiler_directive> CompilerDirectives = new List<compiler_directive>();
 
-        public ILanguageInformation LanguageInformation { get; set; }
+        protected ILanguageInformation languageInformation;
+
+        public BaseParser(ILanguageInformation languageInformation)
+        {
+            this.languageInformation = languageInformation;
+        }
 
         /// <summary>
         /// Возвращеает синтаксическое дерево модуля
@@ -99,6 +106,9 @@ namespace PascalABCCompiler.Parsers
                 case ParseMode.Special:
                     root = BuildTreeInSpecialMode(FileName, Text, compilingNotMainProgram);
                     break;
+                case ParseMode.CompletionPrefix:
+                    root = BuildTreeFromCompletionPrefix(FileName, Text, DefinesList);
+                    break;
                 case ParseMode.ForFormatter:
                     root = BuildTreeInFormatterMode(FileName, Text);
                     break;
@@ -111,7 +121,7 @@ namespace PascalABCCompiler.Parsers
 
             if (root != null && root is compilation_unit compilationUnit)
             {
-                compilationUnit.Language = LanguageInformation.Name;
+                compilationUnit.Language = languageInformation.Name;
                 compilationUnit.file_name = FileName;
                 compilationUnit.compiler_directives = CompilerDirectives;
 
@@ -132,6 +142,8 @@ namespace PascalABCCompiler.Parsers
         protected abstract syntax_tree_node BuildTreeInExprMode(string FileName, string Text);
 
         protected abstract syntax_tree_node BuildTreeInSpecialMode(string FileName, string Text, bool compilingNotMainProgram);
+
+        protected virtual syntax_tree_node BuildTreeFromCompletionPrefix(string fileName, string text, List<string> defines) => null;
 
         protected abstract syntax_tree_node BuildTreeInFormatterMode(string FileName, string Text);
 

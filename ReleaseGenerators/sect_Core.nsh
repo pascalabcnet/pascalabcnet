@@ -4,6 +4,9 @@
     File ExecHide.exe
     File "..\bin\Compiler.dll"
     File "..\bin\CompilerTools.dll"
+    File "..\bin\CodeCompletionContracts.dll"
+    File "..\bin\ParserContracts.dll"
+    File "..\bin\LanguageContracts.dll"
     File "..\bin\Errors.dll"
     File "..\bin\Localization.dll"
     File "..\bin\NETGenerator.dll"
@@ -14,7 +17,7 @@
     File "..\bin\SyntaxTree.dll"
     File "..\bin\SyntaxTreeConverters.dll"
     File "..\bin\SyntaxVisitors.dll"
-    File "..\bin\YieldHelpers.dll"
+    File "..\bin\PABCCoreUtils.dll"
     File "..\bin\ICSharpCode.NRefactory.dll"
     File "..\bin\TreeConverter.dll"
     File "..\bin\OptimizerConversion.dll"
@@ -57,8 +60,8 @@
     File "..\bin\pabcnetcclear.exe.config"
 
 
-; main config - only .NET 4.7.1 and above
-    DotNetChecker::IsDotNet471Installed
+; main config - only .NET 4.7.2 and above
+    DotNetChecker::IsDotNet472Installed
     Pop $0
 
     ${If} $0 == "false"
@@ -72,6 +75,9 @@
     ;dobavljaem fajly v uninst.log
     ${AddFile} "Compiler.dll"
     ${AddFile} "CompilerTools.dll"
+    ${AddFile} "CodeCompletionContracts.dll"
+    ${AddFile} "ParserContracts.dll"
+    ${AddFile} "LanguageContracts.dll"
     ${AddFile} "Errors.dll"
     ${AddFile} "Localization.dll"
     ${AddFile} "NETGenerator.dll"
@@ -81,7 +87,7 @@
     ${AddFile} "SemanticTree.dll"
     ${AddFile} "SyntaxTree.dll"
     ${AddFile} "SyntaxTreeConverters.dll"
-    ${AddFile} "YieldHelpers.dll"
+    ${AddFile} "PABCCoreUtils.dll"
     ${AddFile} "SyntaxVisitors.dll"
     ${AddFile} "ICSharpCode.NRefactory.dll"
     ${AddFile} "TreeConverter.dll"
@@ -144,10 +150,8 @@
     File ..\bin\Lib\Sockets.pcu
     File ..\bin\Lib\Timers.pcu
     File ..\bin\Lib\Utils.pcu
-    File ..\bin\Lib\VCL.pcu
     File ..\bin\Lib\RBDMUtils.pcu
     File ..\bin\Lib\Collections.pcu
-    File ..\bin\Lib\Core.pcu
     File ..\bin\Lib\MPI.pcu
     File ..\bin\Lib\ClientServer.pcu
     File ..\bin\Lib\OpenGL.pcu
@@ -170,6 +174,7 @@
     File ..\bin\Lib\NUnitABC.pcu
     File ..\bin\Lib\PlotWPF.pcu
     File ..\bin\Lib\XLSX.pcu
+    File ..\bin\Lib\ODS.pcu
     File ..\bin\Lib\Мозаика.pcu
     File ..\bin\Lib\TasksArr.pcu
     File ..\bin\Lib\TasksMatr.pcu
@@ -179,6 +184,23 @@
     File ..\bin\Lib\Tasks1Loops.pcu
     File ..\bin\Lib\Tasks1Arr.pcu
     File ..\bin\Lib\WPF.pcu
+    File ..\bin\Lib\DataFrameABC.pcu
+    File ..\bin\Lib\DataFrameABCCore.pcu
+    File ..\bin\Lib\LinearAlgebraML.pcu
+    File ..\bin\Lib\PreprocessorABC.pcu
+    File ..\bin\Lib\MetricsABC.pcu
+    File ..\bin\Lib\MLABC.pcu
+    File ..\bin\Lib\MLCoreABC.pcu
+    File ..\bin\Lib\MLModelsABC.pcu
+    File ..\bin\Lib\ValidationML.pcu
+    File ..\bin\Lib\MLExceptions.pcu
+    File ..\bin\Lib\InspectionML.pcu
+    File ..\bin\Lib\MLPipelineABC.pcu
+    File ..\bin\Lib\PlotML.pcu
+    File ..\bin\Lib\MLDatasets.pcu
+    File ..\bin\Lib\DataAdapters.pcu
+    File ..\bin\Lib\MLUtilsABC.pcu
+
 
     File ..\bin\Lib\PABCRtl.dll
     File ..\bin\Lib\HelixToolkit.Wpf.dll
@@ -237,10 +259,8 @@
     ${AddFile} "Sockets.pcu"
     ${AddFile} "Timers.pcu"
     ${AddFile} "Utils.pcu"
-    ${AddFile} "VCL.pcu"
     ${AddFile} "RBDMUtils.pcu"
     ${AddFile} "Collections.pcu"
-    ${AddFile} "Core.pcu"
     ${AddFile} "MPI.pcu"
     ${AddFile} "ClientServer.pcu"
     ${AddFile} "OpenGL.pcu"
@@ -263,6 +283,7 @@
     ${AddFile} "NUnitABC.pcu"
     ${AddFile} "PlotWPF.pcu"
     ${AddFile} "XLSX.pcu"
+    ${AddFile} "ODS.pcu"
     ${AddFile} "Мозаика.pcu"
     ${AddFile} "TasksArr.pcu"
     ${AddFile} "TasksMatr.pcu"
@@ -272,6 +293,23 @@
     ${AddFile} "Tasks1Loops.pcu"
     ${AddFile} "Tasks1Arr.pcu"
     ${AddFile} "WPF.pcu"
+    ${AddFile} "DataFrameABC.pcu"
+    ${AddFile} "DataFrameABCCore.pcu"
+    ${AddFile} "LinearAlgebraML.pcu"
+    ${AddFile} "PreprocessorABC.pcu"
+    ${AddFile} "MetricsABC.pcu"
+    ${AddFile} "MLABC.pcu"
+    ${AddFile} "MLCoreABC.pcu"
+    ${AddFile} "MLModelsABC.pcu"
+    ${AddFile} "ValidationML.pcu"
+    ${AddFile} "MLExceptions.pcu"
+    ${AddFile} "InspectionML.pcu"
+    ${AddFile} "MLPipelineABC.pcu"
+    ${AddFile} "PlotML.pcu"
+    ${AddFile} "MLDatasets.pcu"
+    ${AddFile} "DataAdapters.pcu"
+    ${AddFile} "MLUtilsABC.pcu"
+
 
     ${AddFile} "turtle.png"
 
@@ -324,86 +362,105 @@
     Call NGEN
     
     
+!ifdef PABC_WITH_NET10
+    !include "${PABC_NET10_PAYLOAD_DIR}\shared-library-payload.nsh"
+!else
     SetOutPath "$INSTDIR\LibSource"
-    File ..\bin\Lib\__RedirectIOMode.pas
-    File ..\bin\Lib\__RunMode.pas
-    File ..\bin\Lib\ABCButtons.pas
-    File ..\bin\Lib\ABCHouse.pas
-    File ..\bin\Lib\ABCObjects.pas
-    File ..\bin\Lib\ABCSprites.pas
-    File ..\bin\Lib\ABCDatabases.pas
-    File ..\bin\Lib\PT4Databases.pas
-    File ..\bin\Lib\Arrays.pas
-    ;File ..\bin\Lib\Colors.pas
-    File ..\bin\Lib\CRT.pas
-    File ..\bin\Lib\DMCollect.pas
-    File ..\bin\Lib\DMTaskMaker.pas
-;    File ..\bin\Lib\DMZadan.pas
-    File ..\bin\Lib\Drawman.pas
-    File ..\bin\Lib\DrawManField.pas
-    File ..\bin\Lib\Events.pas
-    File ..\bin\Lib\FilesOperations.pas
-    File ..\bin\Lib\FormsABC.pas
-    File ..\bin\Lib\GraphABC.pas
-    File ..\bin\Lib\NumLibABC.pas
-    File ..\bin\Lib\GraphWPFBase.pas
-    File ..\bin\Lib\GraphWPF.pas
-    File ..\bin\Lib\WPFObjects.pas
-    File ..\bin\Lib\Controls.pas
-    File ..\bin\Lib\Countries.pas
-    File ..\bin\Lib\Graph3D.pas
-    File ..\bin\Lib\GraphABCHelper.pas
-    File ..\bin\Lib\BBCMicroBit.pas
-    File ..\bin\Lib\IniFile.pas
-    File ..\bin\Lib\PABCSystem.pas
-    File ..\bin\Lib\PABCExtensions.pas
-    File ..\bin\Lib\PointerTools.pas
-    File ..\bin\Lib\PointRect.pas
-    File ..\bin\Lib\PT4.pas
-    File ..\bin\Lib\PT4_32.pas
-    File ..\bin\Lib\PT4Exam.pas
-    File ..\bin\Lib\PT4MakerNetX.pas
-    File ..\bin\Lib\xPT4MakerNetX.pas
-    File ..\bin\Lib\PT4TaskMakerNET.pas
-    File ..\bin\Lib\xPT4TaskMakerNET.pas
-    File ..\bin\Lib\Robot.pas
-    File ..\bin\Lib\RobotField.pas
-    File ..\bin\Lib\RobotTaskMaker.pas
-;    File ..\bin\Lib\RobotZadan.pas
-    File ..\bin\Lib\Sockets.pas
-    File ..\bin\Lib\Timers.pas
-    File ..\bin\Lib\Utils.pas
-    File ..\bin\Lib\VCL.pas
-    File ..\bin\Lib\RBDMUtils.pas
-    File ..\bin\Lib\Collections.pas
-    File ..\bin\Lib\Core.pas
-    File ..\bin\Lib\MPI.pas
-    File ..\bin\Lib\ClientServer.pas
-    File ..\bin\Lib\OpenGL.pas
-    File ..\bin\Lib\Speech.pas
-    File ..\bin\Lib\Sounds.pas
-    File ..\bin\Lib\BlockFileOfT.pas
-    File ..\bin\Lib\OpenCL.pas
-    File ..\bin\Lib\OpenCLABC.pas
-    File ..\bin\Lib\OpenGL.pas
-    File ..\bin\Lib\OpenGLABC.pas
-    File ..\bin\Lib\School.pas
-    File ..\bin\Lib\SF.pas
-    File ..\bin\Lib\Turtle.pas
-    File ..\bin\Lib\TurtleABC.pas
-    File ..\bin\Lib\Coords.pas
-    File ..\bin\Lib\TurtleWPF.pas
-    File ..\bin\Lib\LightPT.pas
-    File ..\bin\Lib\Tasks.pas
-    File ..\bin\Lib\TwoPanelsWindow.pas
-    File ..\bin\Lib\NUnitABC.pas
-    File ..\bin\Lib\PlotWPF.pas
-    File ..\bin\Lib\XLSX.pas
-    File ..\bin\Lib\Мозаика.pas
-    File ..\bin\Lib\WPF.pas
+    File ..\LibSource\__RedirectIOMode.pas
+    File ..\LibSource\__RunMode.pas
+    File ..\LibSource\ABCButtons.pas
+    File ..\LibSource\ABCHouse.pas
+    File ..\LibSource\ABCObjects.pas
+    File ..\LibSource\ABCSprites.pas
+    File ..\LibSource\ABCDatabases.pas
+    File ..\LibSource\PT4Databases.pas
+    File ..\LibSource\Arrays.pas
+    ;File ..\LibSource\Colors.pas
+    File ..\LibSource\CRT.pas
+    File ..\LibSource\DMCollect.pas
+    File ..\LibSource\DMTaskMaker.pas
+;    File ..\LibSource\DMZadan.pas
+    File ..\LibSource\Drawman.pas
+    File ..\LibSource\DrawManField.pas
+    File ..\LibSource\Events.pas
+    File ..\LibSource\FilesOperations.pas
+    File ..\LibSource\FormsABC.pas
+    File ..\LibSource\GraphABC.pas
+    File ..\LibSource\NumLibABC.pas
+    File ..\LibSource\GraphWPFBase.pas
+    File ..\LibSource\GraphWPF.pas
+    File ..\LibSource\WPFObjects.pas
+    File ..\LibSource\Controls.pas
+    File ..\LibSource\Countries.pas
+    File ..\LibSource\Graph3D.pas
+    File ..\LibSource\GraphABCHelper.pas
+    File ..\LibSource\BBCMicrobit.pas
+    File ..\LibSource\IniFile.pas
+    File ..\LibSource\PABCSystem.pas
+    File ..\LibSource\PABCExtensions.pas
+    File ..\LibSource\PointerTools.pas
+    File ..\LibSource\PointRect.pas
+    File ..\LibSource\PT4.pas
+    File ..\LibSource\PT4_32.pas
+    File ..\LibSource\PT4Exam.pas
+    File ..\LibSource\PT4MakerNetX.pas
+    File ..\LibSource\xPT4MakerNetX.pas
+    File ..\LibSource\PT4TaskMakerNET.pas
+    File ..\LibSource\xPT4TaskMakerNET.pas
+    File ..\LibSource\Robot.pas
+    File ..\LibSource\RobotField.pas
+    File ..\LibSource\RobotTaskMaker.pas
+;    File ..\LibSource\RobotZadan.pas
+    File ..\LibSource\Sockets.pas
+    File ..\LibSource\Timers.pas
+    File ..\LibSource\Utils.pas
+    File ..\LibSource\RBDMUtils.pas
+    File ..\LibSource\Collections.pas
+    File ..\LibSource\MPI.pas
+    File ..\LibSource\ClientServer.pas
+    File ..\LibSource\OpenGL.pas
+    File ..\LibSource\Speech.pas
+    File ..\LibSource\Sounds.pas
+    File ..\LibSource\BlockFileOfT.pas
+    File ..\LibSource\OpenCL.pas
+    File ..\LibSource\OpenCLABC.pas
+    File ..\LibSource\OpenGL.pas
+    File ..\LibSource\OpenGLABC.pas
+    File ..\LibSource\School.pas
+    File ..\LibSource\SF.pas
+    File ..\LibSource\Turtle.pas
+    File ..\LibSource\TurtleABC.pas
+    File ..\LibSource\Coords.pas
+    File ..\LibSource\TurtleWPF.pas
+    File ..\LibSource\LightPT.pas
+    File ..\LibSource\Tasks.pas
+    File ..\LibSource\TwoPanelsWindow.pas
+    File ..\LibSource\NUnitABC.pas
+    File ..\LibSource\PlotWPF.pas
+    File ..\LibSource\XLSX.pas
+    File ..\LibSource\ODS.pas
+    File ..\LibSource\Мозаика.pas
+    File ..\LibSource\WPF.pas
+    File ..\LibSource\DataFrameABC.pas
+    File ..\LibSource\DataFrameABCCore.pas
+    File ..\LibSource\LinearAlgebraML.pas
+    File ..\LibSource\PreprocessorABC.pas
+    File ..\LibSource\MetricsABC.pas
+    File ..\LibSource\MLABC.pas
+    File ..\LibSource\MLCoreABC.pas
+    File ..\LibSource\MLModelsABC.pas
+    File ..\LibSource\ValidationML.pas
+    File ..\LibSource\MLExceptions.pas
+    File ..\LibSource\InspectionML.pas
+    File ..\LibSource\MLPipelineABC.pas
+    File ..\LibSource\PlotML.pas
+    File ..\LibSource\MLDatasets.pas
+    File ..\LibSource\DataAdapters.pas
+    File ..\LibSource\MLUtilsABC.pas
 
-    File ..\bin\Lib\__RedirectIOMode.vb
-    File ..\bin\Lib\VBSystem.vb
+
+    File ..\LibSource\__RedirectIOMode.vb
+    File ..\LibSource\VBSystem.vb
     
     ;dobavljaem fajly v uninst.log
     ${AddFile} "__RedirectIOMode.pas"
@@ -419,7 +476,7 @@
     ${AddFile} "CRT.pas"
     ${AddFile} "DMCollect.pas"
     ${AddFile} "DMTaskMaker.pas"
-;    File ..\bin\Lib\DMZadan.pas
+;    File ..\LibSource\DMZadan.pas
     ${AddFile} "Drawman.pas"
     ${AddFile} "DrawManField.pas"
     ${AddFile} "Events.pas"
@@ -450,14 +507,12 @@
     ${AddFile} "Robot.pas"
     ${AddFile} "RobotField.pas"
     ${AddFile} "RobotTaskMaker.pas"
-;    File ..\bin\Lib\RobotZadan.pas
+;    File ..\LibSource\RobotZadan.pas
     ${AddFile} "Sockets.pas"
     ${AddFile} "Timers.pas"
     ${AddFile} "Utils.pas"
-    ${AddFile} "VCL.pas"
     ${AddFile} "RBDMUtils.pas"
     ${AddFile} "Collections.pas"
-    ${AddFile} "Core.pas"
     ${AddFile} "MPI.pas"
     ${AddFile} "ClientServer.pas"
     ${AddFile} "Speech.pas"
@@ -479,8 +534,26 @@
     ${AddFile} "NUnitABC.pas"
     ${AddFile} "PlotWPF.pas"
     ${AddFile} "XLSX.pas"
+    ${AddFile} "ODS.pas"
     ${AddFile} "Мозаика.pas"
     ${AddFile} "WPF.pas"
+    ${AddFile} "DataFrameABC.pas"
+    ${AddFile} "DataFrameABCCore.pas"
+    ${AddFile} "LinearAlgebraML.pas"
+    ${AddFile} "PreprocessorABC.pas"
+    ${AddFile} "MetricsABC.pas"
+    ${AddFile} "MLABC.pas"
+    ${AddFile} "MLCoreABC.pas"
+    ${AddFile} "MLModelsABC.pas"
+    ${AddFile} "ValidationML.pas"
+    ${AddFile} "MLExceptions.pas"
+    ${AddFile} "InspectionML.pas"
+    ${AddFile} "MLPipelineABC.pas"
+    ${AddFile} "PlotML.pas"
+    ${AddFile} "MLDatasets.pas"
+    ${AddFile} "DataAdapters.pas"
+    ${AddFile} "MLUtilsABC.pas"
+
 
     ${AddFile} "__RedirectIOMode.vb"
     ${AddFile} "VBSystem.vb"
@@ -489,14 +562,14 @@
     ;SPython
     SetOutPath "$INSTDIR\LibSource\SPython"
 
-    File ..\bin\Lib\SPython\SPythonHidden.pas
-    File ..\bin\Lib\SPython\SPythonSystem.pas
-    File ..\bin\Lib\SPython\time1.pas
+    File ..\LibSource\SPython\SPythonHidden.pas
+    File ..\LibSource\SPython\SPythonSystem.pas
+    File ..\LibSource\SPython\time1.pas
 
-    File ..\bin\Lib\SPython\SPythonSystemPys.pys
-    File ..\bin\Lib\SPython\random1.pys
-    File ..\bin\Lib\SPython\itertools.pys
-    File ..\bin\Lib\SPython\math.pys
+    File ..\LibSource\SPython\SPythonSystemPys.pys
+    File ..\LibSource\SPython\random1.pys
+    File ..\LibSource\SPython\itertools.pys
+    File ..\LibSource\SPython\math.pys
 
     ${AddFile} "SPythonHidden.pas"
     ${AddFile} "SPythonSystem.pas"
@@ -506,6 +579,7 @@
     ${AddFile} "random1.pys"
     ${AddFile} "itertools.pys"
     ${AddFile} "math.pys"
+!endif
 
     CreateDirectory "$COMMONSTARTMENU\PascalABC.NET"
     CreateDirectory "$SMPROGRAMS\PascalABC.NET"

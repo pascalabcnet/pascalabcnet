@@ -1,4 +1,5 @@
 ﻿using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.Languages;
 using PascalABCCompiler.SyntaxTree;
 using System.Collections.Generic;
 using System.IO;
@@ -8,6 +9,7 @@ namespace Languages.Example.Frontend.Wrapping
 {
     public class ExampleLanguageParser : SimpleParser
     {
+        public ExampleLanguageParser(ILanguageInformation languageInformation) : base(languageInformation) { }
 
         protected override syntax_tree_node BuildTreeInNormalMode(string FileName, string Text, bool compilingNotMainProgram, List<string> DefinesList = null)
         {
@@ -22,10 +24,10 @@ namespace Languages.Example.Frontend.Wrapping
         public syntax_tree_node Parse(string Text, string fileName, bool buildTreeForFormatter = false, bool compilingNotMainProgram = false, List<string> definesList = null)
         {
 
-            ExampleParserTools parserTools = new ExampleParserTools(Errors, Warnings, LanguageInformation.ValidDirectives, buildTreeForFormatter, false,
+            ExampleParserTools parserTools = new ExampleParserTools(Errors, Warnings, languageInformation.ValidDirectives, buildTreeForFormatter, false,
                 Path.GetFullPath(fileName), CompilerDirectives); // контекст сканера и парсера
 
-            var scanner = new Scanner(Text, parserTools, LanguageInformation.KeywordsStorage, definesList);
+            var scanner = new Scanner(Text, parserTools, languageInformation.KeywordsStorage, definesList);
 
             ExampleGPPGParser parser = new ExampleGPPGParser(scanner, parserTools);
 

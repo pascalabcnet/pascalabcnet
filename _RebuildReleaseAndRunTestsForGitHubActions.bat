@@ -1,11 +1,17 @@
-dotnet build -c Release PascalABCNET.sln
+dotnet build -c Release PascalABCNET.sln -p:PABCNET_LEGACY_ONLY=true
 
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
+call _BuildLegacyTestRunner.bat
+@IF %ERRORLEVEL% NEQ 0 GOTO ERROR
+
 cd ReleaseGenerators
-..\bin\pabcnetc RebuildStandartModules.pas /rebuild /noconsole
-rem /rebuild здесь пока нельзя
-..\bin\pabcnetc RebuildStandartModulesSPython.pas /noconsole
+..\bin\pabcnetc RebuildStandartModules.pas /rebuild /noconsole /pcuonly
+
+rem Удаляем pcu для SPython модулей, чтобы не применять /rebuild
+del "..\bin\Lib\SPython\*.pcu" /q
+..\bin\pabcnetc RebuildStandartModulesSPython.pas /noconsole /pcuonly
+
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 
@@ -21,9 +27,12 @@ cd ..
 ExecHide.exe gacutil.exe /u PABCRtl
 ExecHide.exe gacutil.exe /i ..\bin\Lib\PABCRtl.dll
 
-..\bin\pabcnetc RebuildStandartModules.pas /rebuild /noconsole
-rem /rebuild здесь пока нельзя
-..\bin\pabcnetc RebuildStandartModulesSPython.pas /noconsole
+..\bin\pabcnetc RebuildStandartModules.pas /rebuild /noconsole /pcuonly
+
+rem Удаляем pcu для SPython модулей, чтобы не применять /rebuild
+del "..\bin\Lib\SPython\*.pcu" /q
+..\bin\pabcnetc RebuildStandartModulesSPython.pas /noconsole /pcuonly
+
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 
@@ -56,11 +65,8 @@ cd ..\TestSuiteAdditionalLanguages\SPythonTests
 ..\..\bin\TestRunner.exe 6 1
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
-cd ..\..\bin
-pabcnetcclear GitIgnoreTester.pas
-GitIgnoreTester.exe NoWait
-@IF %ERRORLEVEL% NEQ 0 GOTO ERROR
-cd ..
+rem Repository-content validation is a separate GitHub Actions step.
+cd ..\..
 
 GOTO EXIT
 

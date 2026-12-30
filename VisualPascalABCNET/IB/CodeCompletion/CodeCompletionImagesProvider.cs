@@ -2,7 +2,10 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using PascalABCCompiler.Contracts.CodeCompletion;
 using System.Windows.Forms;
 
 namespace VisualPascalABC
@@ -10,6 +13,9 @@ namespace VisualPascalABC
     public class CodeCompletionImagesProvider
     {
         ImageList images = new ImageList();
+        private readonly List<string> resourceNames = new List<string>();
+        private static readonly Dictionary<string, Dictionary<Size, Bitmap>> scaledIcons =
+            new Dictionary<string, Dictionary<Size, Bitmap>>();
         public int IconNumberMethod = -1;
         public int IconNumberField = -1;
         public int IconNumberProperty = -1;
@@ -49,7 +55,54 @@ namespace VisualPascalABC
         int AddImageFromManifestResource(string ResName)
         {
             images.Images.Add(new System.Drawing.Bitmap(System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("VisualPascalABC.Resources." + ResName)));
+            resourceNames.Add(ResName);
             return images.Images.Count - 1;
+        }
+
+        internal void DrawIcon(Graphics graphics, int iconIndex, int x, int y, Size size)
+        {
+            if (iconIndex >= resourceNames.Count)
+            {
+                graphics.DrawImage(images.Images[iconIndex], new Rectangle(new Point(x, y), size));
+                return;
+            }
+
+            string name = resourceNames[iconIndex];
+            if (!scaledIcons.TryGetValue(name, out var sizes))
+            {
+                sizes = new Dictionary<Size, Bitmap>();
+                scaledIcons.Add(name, sizes);
+            }
+
+            if (!sizes.TryGetValue(size, out var bitmap))
+            {
+                using (var stream = typeof(CodeCompletionImagesProvider).Assembly
+                    .GetManifestResourceStream("VisualPascalABC.Resources.IntelliSense128." + name))
+                {
+                    if (stream != null)
+                    {
+                        using (var source = new Bitmap(stream))
+                        {
+                            bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+                            using (var resized = Graphics.FromImage(bitmap))
+                            using (var attributes = new ImageAttributes())
+                            {
+                                resized.CompositingMode = CompositingMode.SourceCopy;
+                            resized.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                                attributes.SetWrapMode(WrapMode.TileFlipXY);
+                                resized.DrawImage(source, new Rectangle(Point.Empty, size),
+                                    0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+                            }
+                        }
+                    }
+                }
+                sizes.Add(size, bitmap);
+            }
+
+            if (bitmap == null)
+                graphics.DrawImage(images.Images[iconIndex], new Rectangle(new Point(x, y), size));
+            else
+                graphics.DrawImageUnscaled(bitmap, x, y);
         }
 
         public ImageList ImageList
@@ -100,12 +153,12 @@ namespace VisualPascalABC
             IconNumberExtensionMethod = AddImageFromManifestResource("Icons.16x16.ExtensionMethod.png");
         }
 
-        public int GetPictureNum(PascalABCCompiler.Parsers.SymInfo si)
+        public int GetPictureNum(SymInfo si)
         {
             switch (si.kind)
             {
 
-                case PascalABCCompiler.Parsers.SymbolKind.Field:
+                case SymbolKind.Field:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:
@@ -117,7 +170,7 @@ namespace VisualPascalABC
                         default:
                             return IconNumberField;
                     }
-                case PascalABCCompiler.Parsers.SymbolKind.Method:
+                case SymbolKind.Method:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:
@@ -131,7 +184,7 @@ namespace VisualPascalABC
                                 return IconNumberExtensionMethod;
                             return IconNumberMethod;
                     }
-                case PascalABCCompiler.Parsers.SymbolKind.Property:
+                case SymbolKind.Property:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:
@@ -143,7 +196,7 @@ namespace VisualPascalABC
                         default:
                             return IconNumberProperty;
                     }
-                case PascalABCCompiler.Parsers.SymbolKind.Event:
+                case SymbolKind.Event:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:
@@ -155,7 +208,7 @@ namespace VisualPascalABC
                         default:
                             return IconNumberEvent;
                     }
-                case PascalABCCompiler.Parsers.SymbolKind.Delegate:
+                case SymbolKind.Delegate:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:
@@ -167,24 +220,24 @@ namespace VisualPascalABC
                         default:
                             return IconNumberDelegate;
                     }
-                case PascalABCCompiler.Parsers.SymbolKind.Variable:
-                case PascalABCCompiler.Parsers.SymbolKind.Parameter:
+                case SymbolKind.Variable:
+                case SymbolKind.Parameter:
                     return IconNumberLocal;
-                case PascalABCCompiler.Parsers.SymbolKind.Type:
-                case PascalABCCompiler.Parsers.SymbolKind.Class:
+                case SymbolKind.Type:
+                case SymbolKind.Class:
                     return IconNumberClass;
-                case PascalABCCompiler.Parsers.SymbolKind.Namespace:
+                case SymbolKind.Namespace:
                     if (si.IsUnitNamespace)
                         return IconNumberUnitNamespace;
                     else
                         return IconNumberNamespace;
-                case PascalABCCompiler.Parsers.SymbolKind.Interface:
+                case SymbolKind.Interface:
                     return IconNumberInterface;
-                case PascalABCCompiler.Parsers.SymbolKind.Struct:
+                case SymbolKind.Struct:
                     return IconNumberStruct;
-                case PascalABCCompiler.Parsers.SymbolKind.Enum:
+                case SymbolKind.Enum:
                     return IconNumberEnum;
-                case PascalABCCompiler.Parsers.SymbolKind.Constant:
+                case SymbolKind.Constant:
                     switch (si.acc_mod)
                     {
                         case PascalABCCompiler.SyntaxTree.access_modifer.private_modifer:

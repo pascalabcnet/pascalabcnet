@@ -1,4 +1,4 @@
-﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
+// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
@@ -21,7 +21,10 @@ namespace VisualPascalABC
 
         void RunnerManager_Started(string fileName)
         {
-            Workbench.BeginInvoke(new SetTextDelegate(RunnerManager_Started_Sync), fileName);
+            if (System.Threading.Thread.CurrentThread != WorkbenchStorage.MainProgramThread)
+                Workbench.BeginInvoke(new SetTextDelegate(RunnerManager_Started_Sync), fileName);
+            else
+                RunnerManager_Started_Sync(fileName);
         }
 
         void ButtonsEnableDisable_RunStart()
@@ -54,7 +57,8 @@ namespace VisualPascalABC
                         ButtonsEnableDisable_RunStart();
                     }
                     RunTabs[fileName].Run = true;
-                    WorkbenchServiceFactory.DocumentService.SetTabPageText(RunTabs[fileName]);
+                    if (ReferenceEquals(DocumentService.GetDocument(RunTabs[fileName].FileName), RunTabs[fileName]))
+                        WorkbenchServiceFactory.DocumentService.SetTabPageText(RunTabs[fileName]);
                 }
                 else
                 {
@@ -83,7 +87,9 @@ namespace VisualPascalABC
                     throw new Exception(s);
                 }
                 RunTabs[fileName].Run = false;
-                WorkbenchServiceFactory.DocumentService.SetTabPageText(RunTabs[fileName]);
+                // The debugger may already have cleared TabStack, while the document is still open.
+                if (ReferenceEquals(DocumentService.GetDocument(RunTabs[fileName].FileName), RunTabs[fileName]))
+                    WorkbenchServiceFactory.DocumentService.SetTabPageText(RunTabs[fileName]);
                 if (ReadRequests.ContainsKey(RunTabs[fileName]))
                     ReadRequests.Remove(RunTabs[fileName]);
                 UpdateReadRequest(false);
@@ -113,62 +119,57 @@ namespace VisualPascalABC
             WorkbenchServiceFactory.OperationsService.AddTextToOutputWindowSync(id, string.Format(Form1StringResources.Get("OW_RUNTIME_EXCEPTION{0}_MESSAGE{1}"), ExceptionType, localiseMsg) + Environment.NewLine);
             if (StackTraceData != null)
                 WorkbenchServiceFactory.OperationsService.AddTextToOutputWindowSync(id, string.Format(Form1StringResources.Get("OW_RUNTIME_EXCEPTION_STACKTRACE{0}"), StackTraceData) + Environment.NewLine);
-            RunManager.StackTraceItem ToSend = null;
-            foreach (RunManager.StackTraceItem StackTraceItem in StackTrace)
-            {
-                if (StackTraceItem.SourceFileName != null)
-                {
-                    if (ToSend == null && File.Exists(StackTraceItem.SourceFileName))
-                        ToSend = StackTraceItem;
-                    if (Workbench.UserOptions.SkipStakTraceItemIfSourceFileInSystemDirectory && 
-                        StackTraceItem.SourceFileName.StartsWith(WorkbenchServiceFactory.BuildService.CompilerOptions.SystemDirectory))
-                        continue;
-                    if (!(bool)Workbench.VisualEnvironmentCompiler.SourceFilesProvider(StackTraceItem.SourceFileName, PascalABCCompiler.SourceFileOperation.Exists))
-                    {
-                        string fn = Path.Combine(WorkbenchStorage.LibSourceDirectory, Path.GetFileName(StackTraceItem.SourceFileName));
-                        if (File.Exists(fn))
-                            StackTraceItem.SourceFileName = fn;
-                        else
-                            continue;
-                    }
-                    ToSend = StackTraceItem;
-                    break;
-                }
-            }
-            if (ToSend != null)
-            {
-                List<PascalABCCompiler.Errors.Error> list = new List<PascalABCCompiler.Errors.Error>();
-                list.Add(new RuntimeException(
-                    string.Format(
-                    Form1StringResources.Get("ERRORLIST_RUNTIME_EXCEPTION_MESSAGE{0}"),
+            var frame = RuntimeException.FindSource(StackTrace, Workbench);
+            var error = new RuntimeException(
+                string.Format(Form1StringResources.Get("ERRORLIST_RUNTIME_EXCEPTION_MESSAGE{0}"),
                     localiseMsg.Replace(Environment.NewLine, " ")),
-                    ToSend.SourceFileName,
-                    0,
-                    ToSend.LineNumber)
-                    );
-                Workbench.ErrorsListWindow.ShowErrorsSync(list, true);
-                if (RunnerManager.Count > 0)
-                {
-                    RunnerManager.KillAll();
-                }
-            }
+                frame?.SourceFileName, 0, frame?.LineNumber ?? 0);
+            Workbench.ErrorsListWindow.ShowErrorsSync(new List<PascalABCCompiler.Errors.Error> { error }, true);
+            if (frame != null && RunnerManager.Count > 0)
+                RunnerManager.KillAll();
         }
 
         void WaitCallback_DeleteEXEAndPDB(object state)
         {
-            //int i = 0;
             string fileName = (string)state;
-            //while (i < 20) // 20 раз пытаться удалять! Это сильно!
-            //{
-            try
+
+            if (Workbench.UserOptions.DeleteEXEAfterExecute)
             {
-                if (Workbench.UserOptions.DeleteEXEAfterExecute && File.Exists(fileName))
-                    File.Delete(fileName);
-            }
-            catch
-            {
-                WorkbenchServiceFactory.OperationsService.AddTextToCompilerMessagesSync("Не удалось удалить EXE-файл");
-            }
+                bool deleted = false;
+                for (int i = 0; i < 20; i++)
+                {
+                    try
+                    {
+                        // Пытаемся удалить файл - не проверяем, есть ли он
+                        File.Delete(fileName);
+                        deleted = true;
+                        break; // Файл удален - выходим из цикла
+                    }
+                    catch (FileNotFoundException)
+                    {
+                        // Файла уже нет - считаем успехом
+                        deleted = true;
+                        break;
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        // Директории нет - файла тоже нет
+                        deleted = true;
+                        break;
+                    }
+                    catch (Exception)
+                    {
+                        // Файл занят - ждем 10 мс и пробуем снова
+                        System.Threading.Thread.Sleep(10);
+                    }
+                }
+                if (!deleted)
+                {
+                    WorkbenchServiceFactory.OperationsService.AddTextToCompilerMessagesSync(
+                        "Не удалось удалить EXE-файл\n");
+                }
+            }    
+
             try
             {
                 if (Workbench.UserOptions.DeletePDBAfterExecute)

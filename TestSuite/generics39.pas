@@ -6,7 +6,7 @@
     function f1<T>: array of T; virtual := nil;
     function f2<T>: t0<T>; virtual := nil;
     function f3<T>: ^T; virtual := nil;
-    function f4<T1,T2>(a: T1; b: T2): (T1,T2); virtual := nil;
+    function f4<T1,T2>(a: T1; b: T2): (T1,T2); virtual := default(System.ValueTuple<T1,T2>);
   end;
   
   t2 = class(t1)
@@ -17,6 +17,10 @@
   end;
   
 begin 
+  var baseObject := new t1;
+  var basePair := baseObject.f4&<integer,integer>(2,3);
+  assert((basePair.Item1 = 0) and (basePair.Item2 = 0));
+
   var o: t1 := new t2;
   var a := o.f1&<integer>;
   assert(a.Length = 2);

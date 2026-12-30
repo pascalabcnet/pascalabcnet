@@ -62,10 +62,26 @@ namespace PascalABCCompiler.TreeConverter
 		{
 			symtab.Clear();
             _type_constructor.reset();
-            statement_list_stack.clear();
-            arr_nums = 0;
+            statement_list_stack.Clear();
             //_current_operation_kind = special_operation_kind.none;
 		}
+
+        private static void CollectGenericParameters(type_node type, List<type_node> parameters)
+        {
+            if (type == null)
+                return;
+
+            if (type.is_generic_parameter)
+            {
+                if (!parameters.Any(parameter => string.Equals(parameter.name, type.name, StringComparison.OrdinalIgnoreCase)))
+                    parameters.Add(type);
+                return;
+            }
+
+            if (type.instance_params != null)
+                foreach (var instanceParameter in type.instance_params)
+                    CollectGenericParameters(instanceParameter, parameters);
+        }
 
         /*
         public special_operation_kind current_operation_kind
@@ -84,7 +100,7 @@ namespace PascalABCCompiler.TreeConverter
         internal void statement_list_stack_push(statements_list sl)
         {
             sl.Scope = new SymbolTable.BlockScope(symbol_table, syntax_tree_visitor.context.CurrentScope);            
-            statement_list_stack.push(sl);
+            statement_list_stack.Push(sl);
         }
         
         internal SymbolTable.Scope create_block_scope()
@@ -95,17 +111,17 @@ namespace PascalABCCompiler.TreeConverter
         internal void statement_list_stack_push(statements_list sl, SymbolTable.Scope Scope)
         {
             sl.Scope = Scope;
-            statement_list_stack.push(sl);
+            statement_list_stack.Push(sl);
         }
 
         internal statements_list statement_list_stack_pop()
         {
-            return statement_list_stack.pop();
+            return statement_list_stack.Pop();
         }
         
         internal statements_list statement_list_stack_first()
         {
-        	return statement_list_stack.first();
+        	return statement_list_stack.Last();
         }
         
         public type_constructor type_constructor
@@ -127,7 +143,7 @@ namespace PascalABCCompiler.TreeConverter
                 _parser_error = value;
             }
 		}
-        public System.Collections.Hashtable bad_nodes_in_syntax_tree;
+        public HashSet<SyntaxTree.syntax_tree_node> bad_nodes_in_syntax_tree;
 
 		public SymbolTable.TreeConverterSymbolTable symbol_table
 		{
@@ -293,7 +309,7 @@ namespace PascalABCCompiler.TreeConverter
             ccc.parameters.AddRange(exprs);
             return ccc;
         }
-		//Метод только для внутнреннего использования.
+		//Метод только для внутреннего использования.
 		//НЕ ПРЕОБРАЗУЕТ ТИПЫ. Только создает узел вызова метода.
 		//Этот метод и используется для создания узлов преобразования типов.
         //TODO: Переименовать.
@@ -726,7 +742,7 @@ namespace PascalABCCompiler.TreeConverter
 
         public expression_node explicit_convert_type(expression_node from, type_node to)
         {
-            if (from is base_function_call bfc && bfc.function.name.StartsWith(LambdaHelper.lambdaPrefix))
+            if (from is base_function_call bfc && bfc.function.name.StartsWith(StringConstants.lambdaPrefix))
             {
                 AddError(from.location, "EXPLICIT_CASTS_FOR_LAMBDA_EXPRESSIONS_ARE_FORBIDDEN");
             }
@@ -747,6 +763,16 @@ namespace PascalABCCompiler.TreeConverter
             {
             	type_node conv_type = from.type;
                 expression_node ret = create_simple_function_call(ptc.first.convertion_method, from.location, from);
+                if (ReferenceEquals(ret, from) && from is simple_array_indexing &&
+                    conv_type.is_generic_parameter && to == SystemLibrary.SystemLibrary.object_type)
+                {
+                    // Оставляем тип элемента T и сохраняем явный узел упаковки, в том числе в PCU.
+                    var boxed = (basic_function_call)create_simple_function_call(
+                        SystemLibrary.SystemLibrary.obj_to_obj, from.location, from);
+                    boxed.IsExplicitConversion = true;
+                    return boxed;
+                }
+
                 if ((ret is base_function_call))
                     (ret as base_function_call).IsExplicitConversion = true;
                 ret.type = to;
@@ -805,11 +831,9 @@ namespace PascalABCCompiler.TreeConverter
 
         }
 
-        private int arr_nums = 0;
         private string get_temp_arr_name()
         {
-            arr_nums++;
-            return ("$intarr"+arr_nums);
+            return syntax_tree_visitor.GeneratedNamesManager.GenerateName("$intarr");
         }
 
         //проверки на константные параметры
@@ -978,13 +1002,17 @@ namespace PascalABCCompiler.TreeConverter
                     if (factparams.Count > 0) loc = factparams[factparams.Count-1].location;
                     //var_definition_node vdn=syntax_tree_visitor.context.add_var_definition_in_entry_scope(get_temp_arr_name(),loc);
                     var_definition_node vdn = null;
-                    if (syntax_tree_visitor.context.converted_func_stack.size > 0)
+                    if (syntax_tree_visitor.context.converted_func_stack.Count > 0)
                     {
-                        common_function_node cfn = syntax_tree_visitor.context.converted_func_stack.first();
-                        if (cfn.is_generic_function || !syntax_tree_visitor.context.has_nested_functions && syntax_tree_visitor.context.converted_func_stack.size == 1)
+                        common_function_node cfn = syntax_tree_visitor.context.converted_func_stack.Last();
+                        if (cfn.is_generic_function || !syntax_tree_visitor.context.has_nested_functions && syntax_tree_visitor.context.converted_func_stack.Count == 1)
                         {
                             vdn = syntax_tree_visitor.context.add_var_definition(get_temp_arr_name(), loc);
-                            
+
+                            // Очистка добавленной переменной по аналогии с последующими ветками условия, чтобы не засорять семантическое дерево и pcu  
+                            // Вообще эта реализация требует рефакторинга  EVA 26.03.2026
+                            if (syntax_tree_visitor.context.CurrentScope is SymbolTable.BlockScope)
+                                ((local_block_variable)vdn).block.local_variables.Remove((local_block_variable)vdn);
                         }
                         else if (syntax_tree_visitor.context.converted_type != null)
                         {
@@ -1225,9 +1253,9 @@ namespace PascalABCCompiler.TreeConverter
                             // SSM 20/01/25 - Tuple<int,int> -> Tuple<double,double>
                             // А если уже один такой conv есть? Как сливать несколько в один???
                             if (formal_param_type.original_generic != null 
-                                && formal_param_type.original_generic.BaseFullName.StartsWith("System.Tuple`")
+                                && StringConstants.IsTupleTypeName(formal_param_type.original_generic.BaseFullName)
                                 && factparams[i].type.original_generic != null
-                                && factparams[i].type.original_generic.BaseFullName.StartsWith("System.Tuple`")
+                                && formal_param_type.original_generic.BaseFullName == factparams[i].type.original_generic.BaseFullName
                                 && formal_param_type.instance_params.Count == factparams[i].type.instance_params.Count
                                 )
                             {
@@ -1243,15 +1271,29 @@ namespace PascalABCCompiler.TreeConverter
                                 SyntaxTree.expression ex = new SyntaxTree.new_expr(rettype,el);
                                 sl.Add(new SyntaxTree.assign(StringConstants.result_var_name, ex));
                                 // Определим функцию преобразования на внешнем уровне
-                                var fun = BuildSimpleFunctionOneParameter("_conv" + UniqueString(), "x",
+                                var fun = BuildSimpleFunctionOneParameter(syntax_tree_visitor.GeneratedNamesManager.GenerateName("_conv"), "x",
                                     new SyntaxTree.semantic_type_node(factparams[i].type),
                                     rettype,
                                     sl
                                     );
+                                // TESTFIX [generic tuple conversion]: the lifted helper uses the
+                                // enclosing function's generic parameters and therefore must be
+                                // emitted as a generic method itself.
+                                var genericParameters = new List<type_node>();
+                                CollectGenericParameters(factparams[i].type, genericParameters);
+                                CollectGenericParameters(formal_param_type, genericParameters);
+                                if (genericParameters.Count > 0)
+                                {
+                                    fun.proc_header.template_args = new ident_list();
+                                    foreach (var genericParameter in genericParameters)
+                                        fun.proc_header.template_args.Add(new ident(genericParameter.name));
+                                }
                                 // Теперь ее надо обойти
                                 syntax_tree_visitor.ProcessNode(fun);
                                 // Теперь до нее доберемся
                                 var fn = syntax_tree_visitor.context.last_created_function.sym_info as function_node;
+                                if (genericParameters.Count > 0)
+                                    fn = fn.get_instance(genericParameters, true, factparams[i].location);
                                 syntax_tree_visitor.contextChanger.RestoreCurrentContext();
                                 possible_type_convertions ptci = new possible_type_convertions();
                                 ptci.first = new type_conversion(fn);
@@ -1589,6 +1631,24 @@ namespace PascalABCCompiler.TreeConverter
             {
                 return method_compare.not_comparable_methods;
             }
+
+#if PABCNET_MODERN
+            // NET10-TESTFIX [Half.Parse(string)]: modern BCL APIs can expose both an
+            // exact-arity overload and another overload whose remaining parameters are
+            // optional. If argument conversions are otherwise equal, prefer the candidate
+            // that consumes fewer default values.
+            int leftDefaultsUsed = left_func.parameters.Count - left.Count;
+            int rightDefaultsUsed = right_func.parameters.Count - right.Count;
+            if (leftDefaultsUsed >= 0 && rightDefaultsUsed >= 0 &&
+                leftDefaultsUsed <= left_func.num_of_default_parameters &&
+                rightDefaultsUsed <= right_func.num_of_default_parameters)
+            {
+                if (leftDefaultsUsed < rightDefaultsUsed)
+                    return method_compare.greater_method;
+                if (leftDefaultsUsed > rightDefaultsUsed)
+                    return method_compare.less_method;
+            }
+#endif
 
             if ((left.snl != null) && (right.snl == null))
             {
@@ -2475,6 +2535,22 @@ namespace PascalABCCompiler.TreeConverter
                 }
             }
 
+#if PABCNET_MODERN
+            // NET10-TESTFIX [Task<T>.Run(() -> T)]: keep lambda inference independent
+            // of the reflection order of modern Task.Run overloads.
+            // get_conversions changes the inferred lambda state while checking a candidate.
+            // Reflection does not guarantee overload order, and Task.Run overloads have a
+            // different order in modern .NET. Check inferred generic instances last so that
+            // the candidate selected last leaves the correct expected lambda result type.
+            if (syntax_nodes_parameters != null &&
+                syntax_nodes_parameters.Any(parameter => parameter is SyntaxTree.function_lambda_definition))
+            {
+                set_of_possible_functions = set_of_possible_functions
+                    .OrderBy(function => function.is_generic_function_instance ? 1 : 0)
+                    .ToList();
+            }
+#endif
+
             if (lastFailedWhileTryingToCompileLambdaBodyWithGivenParametersException != null
                 && set_of_possible_functions.Count == 0
                 && indefinits.Count == 0)
@@ -2692,6 +2768,15 @@ namespace PascalABCCompiler.TreeConverter
             // Average(IEnumerable<integer>,integer->Nullable<integer>): real
             // Average(IEnumerable<integer>,integer->integer): real
             // Дело в том, что на этом уровне лямбда x->x имеет тип lambda_anytype->lambda_anytype. Все подходят :)
+
+            // SSM 28/07/26 Через 9 лет проблема вернулась в другом обличье
+            // WithColumnFloat(f: DataFrameCursor -> real)
+            // WithColumnFloat(f: DataFrameCursor -> DataValue)
+            // Подходит только вторая, но это выяснится позже. 
+            // Но логика get_type_distance странная - она отдает предпочтение real перед DataValue уже сейчас
+            // Поскольку вторая функция отбрасывается, остается одна - с real - а она не подходит - и получаем
+            //   ошибку компиляции хотя код правильный
+
             SortedDictionary<int, List<function_node>> distances = new SortedDictionary<int, List<function_node>>();
             foreach (function_node fn in set_of_possible_functions)
             {
@@ -3083,7 +3168,7 @@ namespace PascalABCCompiler.TreeConverter
                     return AddError<function_node>(err_out);
                 return list[0];
             }
-            else
+            else // здесь логика именованных аргументов
             {
                 var indexOfFirstNamedArgumentSem = indexOfFirstNamedArgument + params_inc;
 
@@ -3260,15 +3345,16 @@ namespace PascalABCCompiler.TreeConverter
                 delegate_internal_interface to_dii = (delegate_internal_interface)to_ii;
                 if (to_dii.invoke_method.return_value_type != null)
                 {
+                    // SSM 28.07.26 - везде заменил на 94 - Average(x -> x) и так выбирает нужный но позже
                     to = to_dii.invoke_method.return_value_type;
                     if (to == SystemLibrary.SystemLibrary.integer_type)
                         return 94;
                     else if (to == SystemLibrary.SystemLibrary.int64_type)
-                        return 96;
+                        return 94;
                     else if (to == SystemLibrary.SystemLibrary.double_type)
-                        return 98;
+                        return 94;
                     else
-                        return 1000;
+                        return 94;
                 }
             }
             type_compare tc = type_table.compare_types(from, to);
@@ -3329,7 +3415,7 @@ namespace PascalABCCompiler.TreeConverter
 			{
 				return;
 			}
-			if (bad_nodes_in_syntax_tree[tn]!=null)
+			if ( bad_nodes_in_syntax_tree.Contains(tn) )
 			{
 				AddError(new ParserError(_parser_error,_stv.get_location(tn)));
 			}

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
+// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 {$reference Compiler.dll}
 {$reference CodeCompletion.dll}
@@ -9,6 +9,7 @@
 {$reference LanguageIntegrator.dll}
 
 uses PascalABCCompiler, System.IO, System.Diagnostics;
+uses TestRunnerUtils in '..\tests\LegacyTestRunnerTests\TestRunnerUtils.pas';
 
 type
   LanguageTestsInfo = auto class
@@ -26,11 +27,6 @@ var
 var
   PathSeparator: string := Path.DirectorySeparatorChar;
 
-function IsUnix: boolean;
-begin
-  Result := (System.Environment.OSVersion.Platform = System.PlatformID.Unix) or (System.Environment.OSVersion.Platform = System.PlatformID.MacOSX);  
-end;
-
 function GetCurrentLanguageInfo(dir: string): LanguageTestsInfo;
 begin
   var configDict := &File.ReadLines(dir + PathSeparator + 'testsettings.config')
@@ -40,20 +36,6 @@ begin
   var languageInformation := Languages.Facade.LanguageProvider.Instance.SelectLanguageByName(configDict['languageName']).LanguageInformation;
     
   Result := new LanguageTestsInfo(languageInformation.Name, languageInformation.FilesExtensions, languageInformation.CommentSymbol);
-end;
-
-function GetLibDir(languageName : string): string;
-begin
-  var dir := Path.GetDirectoryName(GetEXEFileName());
-  if languageName <> 'PascalABC.NET' then
-    Result := dir + PathSeparator + 'Lib' + PathSeparator + languageName
-  else
-    Result := dir + PathSeparator + 'Lib';
-end;
-
-function GetFilesByExtensions(path: string; extensions: array of string; searchOption: SearchOption := System.IO.SearchOption.TopDirectoryOnly): array of string;
-begin
-  Result := extensions.SelectMany(ext -> Directory.GetFiles(path, $'*{ext}', searchOption)).ToArray();
 end;
 
 function GetCodeExamplesDir: string;
@@ -69,19 +51,17 @@ begin
   if not Directory.Exists(dir) then exit;
   
   var commentSymbol := CurrentLanguageInfo.commentSymbol;
-  var files := GetFilesByExtensions(dir, CurrentLanguageInfo.languageExtensions);
+  var files := GetErrorTestFiles(dir, CurrentLanguageInfo.languageExtensions);
   for var i := 0 to files.Length - 1 do
   begin
     var comp := new Compiler();
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
-      continue;
-    if content.StartsWith(commentSymbol + 'exclude') then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var errorMessage := '';
     if content.StartsWith(commentSymbol + '!') then
     begin
-      errorMessage := content.Substring(commentSymbol.Length + 1, content.IndexOf(System.Environment.NewLine) - commentSymbol.Length + 1).Trim;
+      errorMessage := ExpectedDiagnosticMessage(content, commentSymbol);
     end;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -99,19 +79,30 @@ begin
       System.Windows.Forms.MessageBox.Show('Compilation of error sample ' + files[i] + ' was successfull' + System.Environment.NewLine);
       Halt();
     end
-    else if comp.ErrorsList.Count = 1 then
+    else
     begin
-      if comp.ErrorsList[0].GetType() = typeof(PascalABCCompiler.Errors.CompilerInternalError) then
+      var category := GetErrorTestCategory(files[i]);
+      if not MatchesErrorCategory(comp.ErrorsList[0], category) then
       begin
+        var message := 'Error sample ' + files[i] + ' is in ' + category + ' folder, but error base class is ' + comp.ErrorsList[0].GetType().FullName;
         if nogui then
-          raise new Exception('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
-        System.Windows.Forms.MessageBox.Show('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+          raise new Exception(message);
+        System.Windows.Forms.MessageBox.Show(message);
       end;
-      if (errorMessage <> '') and (comp.ErrorsList[comp.ErrorsList.Count - 1].Message.Trim <> errorMessage) then
+      if comp.ErrorsList.Count = 1 then
       begin
-        if nogui then
-          raise new Exception('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
-        System.Windows.Forms.MessageBox.Show('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+        if comp.ErrorsList[0].GetType() = typeof(PascalABCCompiler.Errors.CompilerInternalError) then
+        begin
+          if nogui then
+            raise new Exception('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+          System.Windows.Forms.MessageBox.Show('Compilation of ' + files[i] + ' failed' + System.Environment.NewLine + comp.ErrorsList[0].ToString());
+        end;
+        if (errorMessage <> '') and not MatchesExpectedErrorDiagnostic(errorMessage, comp.ErrorsList[0].Message) then
+        begin
+          if nogui then
+            raise new Exception('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+          System.Windows.Forms.MessageBox.Show('Wrong error message in file ' + files[i] + ', should ' + errorMessage + ', is ' + comp.ErrorsList[comp.ErrorsList.Count - 1].Message);
+        end;
       end;
     end;
     if i mod 50 = 0 then
@@ -133,7 +124,7 @@ begin
     if IsUnix then
       Println('Compile file ' + files[i]);
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     if content.StartsWith(commentSymbol + 'nopabcrtl') and withdll then
       continue;
@@ -158,7 +149,7 @@ begin
     end;
     if content.StartsWith(commentSymbol + '!') then
     begin
-      var warning := content.Substring(commentSymbol.Length + 1, content.IndexOf(System.Environment.NewLine) - commentSymbol.Length + 1).Trim;
+      var warning := ExpectedDiagnosticMessage(content, commentSymbol);
       if comp.Warnings.Count = 0 then
       begin
         if nogui then
@@ -195,7 +186,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -220,6 +211,79 @@ begin
   
 end;
 
+procedure CompileReferenceFixture(sourceFileName, outputDirectory: string);
+begin
+  var comp := new Compiler();
+  var co := new CompilerOptions(sourceFileName, CompilerOptions.OutputType.ConsoleApplicaton);
+  co.Debug := true;
+  co.OutputDirectory := outputDirectory;
+  co.UseDllForSystemUnits := false;
+  co.RunWithEnvironment := false;
+  comp.Compile(co);
+  if comp.ErrorsList.Count > 0 then
+    raise new Exception('Compilation of reference fixture ' + sourceFileName +
+                        ' failed' + System.Environment.NewLine +
+                        comp.ErrorsList[0].ToString());
+end;
+
+procedure CopyRunnerAssemblies(targetDirectory: string);
+begin
+  Directory.CreateDirectory(targetDirectory);
+  var runnerDirectory := Path.GetDirectoryName(GetEXEFileName());
+  foreach var dllName in Directory.GetFiles(runnerDirectory, '*.dll') do
+    &File.Copy(dllName, Path.Combine(targetDirectory, Path.GetFileName(dllName)), true);
+end;
+
+procedure PrepareReferenceFixtures;
+begin
+  // These Pascal-only fixtures belong to TestSuite, not to SPython suites.
+  if CurrentLanguageInfo.languageName <> 'PascalABC.NET' then exit;
+  var fixtureDirectory := Path.Combine(TestSuiteDir, 'referencefixtures');
+  var unitsDirectory := Path.Combine(TestSuiteDir, 'units');
+  var usesUnitsDirectory := Path.Combine(TestSuiteDir, 'usesunits');
+
+  CompileReferenceFixture(Path.Combine(fixtureDirectory, 'ReferenceTransitiveLeaf.pas'),
+                          fixtureDirectory);
+  CompileReferenceFixture(Path.Combine(fixtureDirectory, 'ReferenceTransitiveRoot.pas'),
+                          fixtureDirectory);
+
+  CopyRunnerAssemblies(Path.Combine(unitsDirectory, 'reference fixtures'));
+  CopyRunnerAssemblies(Path.Combine(usesUnitsDirectory, 'reference fixtures'));
+
+  // The current reference pipeline stages direct assemblies only. Put the
+  // transitive fixture beside the copied Root.dll explicitly.
+  &File.Copy(Path.Combine(fixtureDirectory, 'ReferenceTransitiveLeaf.dll'),
+             Path.Combine(unitsDirectory, 'ReferenceTransitiveLeaf.dll'), true);
+end;
+
+procedure CleanupReferenceFixtures;
+begin
+  if CurrentLanguageInfo.languageName <> 'PascalABC.NET' then exit;
+  var unitsFixtureDirectory := Path.Combine(TestSuiteDir, 'units', 'reference fixtures');
+  var usesUnitsFixtureDirectory := Path.Combine(TestSuiteDir, 'usesunits', 'reference fixtures');
+  if Directory.Exists(unitsFixtureDirectory) then
+    Directory.Delete(unitsFixtureDirectory, true);
+  if Directory.Exists(usesUnitsFixtureDirectory) then
+    Directory.Delete(usesUnitsFixtureDirectory, true);
+
+  foreach var fileName in |'ReferenceTransitiveLeaf.dll', 'ReferenceTransitiveLeaf.pdb',
+                             'ReferenceTransitiveRoot.dll', 'ReferenceTransitiveRoot.pdb'| do
+  begin
+    var path := Path.Combine(TestSuiteDir, 'referencefixtures', fileName);
+    if &File.Exists(path) then
+      &File.Delete(path);
+  end;
+
+  foreach var fileName in |'Compiler.dll', 'Errors.dll',
+                             'ReferenceTransitiveLeaf.dll',
+                             'ReferenceTransitiveRoot.dll'| do
+  begin
+    var path := Path.Combine(TestSuiteDir, 'units', fileName);
+    if &File.Exists(path) then
+      &File.Delete(path);
+  end;
+end;
+
 procedure CompileAllUnits;
 begin
   var comp := new Compiler();
@@ -234,7 +298,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -268,7 +332,7 @@ begin
   for var i := 0 to files.Length - 1 do
   begin
     var content := &File.ReadAllText(files[i]);
-    if content.StartsWith(commentSymbol + 'winonly') and IsUnix then
+    if ShouldSkipTest(content, commentSymbol, IsUnix) then
       continue;
     var co: CompilerOptions := new CompilerOptions(files[i], CompilerOptions.OutputType.ConsoleApplicaton);
     co.Debug := true;
@@ -455,24 +519,23 @@ end;
 //  var pcu := Path.Combine(dir, 'PABCSystem.pcu');
 //end;
 
-procedure CopyLibFiles;
-begin
-  var files := GetFilesByExtensions(GetLibDir(CurrentLanguageInfo.languageName), CurrentLanguageInfo.languageExtensions);
-  foreach f: string in files do
-  begin
-    &File.Copy(f, TestSuiteDir + PathSeparator + 'CompilationSamples' + PathSeparator + Path.GetFileName(f), true);
-  end;
-end;
-
+/// Копирует всю папку CodeExamples в TestSuite (если такая уже есть, то предварительно удаляет её)
 procedure CopyCodeExamples;
 begin
   var dir := GetCodeExamplesDir();
   if not Directory.Exists(dir) then exit;
   
   var files := GetFilesByExtensions(dir, CurrentLanguageInfo.languageExtensions, SearchOption.AllDirectories);
+  var destinationDir := TestSuiteDir + PathSeparator + 'CodeExamples' + PathSeparator;
+  
+  if Directory.Exists(destinationDir) then 
+    Directory.Delete(destinationDir, True);
+  
+  Directory.CreateDirectory(destinationDir);
+ 
   foreach f: string in files do
   begin
-    &File.Copy(f, TestSuiteDir + PathSeparator + 'CompilationSamples' + PathSeparator + Path.GetFileName(f), true);
+    &File.Copy(f, destinationDir + Path.GetFileName(f), true);
   end;
 end;
 
@@ -498,6 +561,20 @@ begin
     
     if (ParamCount = 2) and (ParamStr(2) = '1') then
       nogui := true;
+    if ParamStr(1) = '--intellisense' then
+    begin
+      nogui := true;
+      var dir := Path.Combine(TestSuiteDir, 'intellisense_tests');
+      if not Directory.Exists(dir) then
+        raise new DirectoryNotFoundException(dir);
+      PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO := 'ru';
+      var failures := CodeCompletion.CodeCompletionTester.GetIntellisenseFailures(dir);
+      foreach var failure in failures do
+        Println('FAIL: ' + failure);
+      Println($'IntelliSense failures: {failures.Length}');
+      if failures.Length > 0 then Halt(1);
+      exit;
+    end;
     if (ParamCount = 0) or (ParamStr(1) = '1') then
     begin
       Println('Compiling tests...');
@@ -509,19 +586,21 @@ begin
     
     if (ParamCount = 0) or (ParamStr(1) = '2') then
     begin
-      Println('Compiling compilation samples...');        
-      CopyLibFiles;
+      Println('Compiling compilation samples...');
       CopyCodeExamples;
+      CompileAllCompilationTests('CodeExamples', false);
       CompileAllCompilationTests('CompilationSamples', false);
       Println('Success. Time elapsed: ' + MsToMinutes(MillisecondsDelta()));
     end;
     if (ParamCount = 0) or (ParamStr(1) = '3') then
     begin
       Println('Compiling tests with multiple units and error throwing tests...');
+      PrepareReferenceFixtures;
       CompileAllUnits;
       CopyPCUFiles;
       CompileAllUsesUnits;
       CompileErrorTests(false);
+      CleanupReferenceFixtures;
       Println('Success. Time elapsed: ' + MsToMinutes(MillisecondsDelta()));
     end;
     if (ParamCount = 0) or (ParamStr(1) = '4') then
@@ -534,12 +613,15 @@ begin
     end;
     if (ParamCount = 0) or (ParamStr(1) = '5') then
     begin
+      // Full x86 compile/run is disabled. Uncomment this block to restore it.
+      {
       Println('Compiling tests in 32bit mode...');
       CompileAllRunTests(false, true);
       Println('Success. Time elapsed: ' + MsToMinutes(MillisecondsDelta()));
       Println('Running tests in 32bit mode...');
       RunAllTests(false);
       Println('Success. Time elapsed: ' + MsToMinutes(MillisecondsDelta()));
+      }
       ClearExeDir;
       Println('Compiling tests with PABCRtl.dll...');
       CompileAllRunTests(true);

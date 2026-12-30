@@ -34,6 +34,7 @@ namespace VisualPascalABC
         public static string CompletionWindowDeclarationViewWindowFontName = "Tahoma";
         public static string CompletionWindowCodeCompletionListViewFontName = "Tahoma";
         public static string CompletionInsightWindowFontName = "Tahoma";
+        internal static readonly System.Drawing.Font CompletionFont = System.Drawing.SystemFonts.MenuFont;
         public static bool FileNamesCaseSensetive = false;
 
         static Constants()

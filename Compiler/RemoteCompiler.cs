@@ -8,9 +8,7 @@ using System.IO;
 using System.Threading;
 using PascalABCCompiler.Errors;
 using PascalABCCompiler.TreeRealization;
-using System.Runtime.Serialization.Formatters;
-using System.Runtime.Serialization.Formatters.Binary;
-using System.Data;
+using PascalABCCompiler.CoreUtils;
 
 namespace PascalABCCompiler
 {
@@ -213,6 +211,12 @@ namespace PascalABCCompiler
 
         void ChangeCompilerState(CompilerState State, string FileName)
         {
+            if (State == CompilerState.Ready && pendingRestartMessage != null)
+            {
+                string message = pendingRestartMessage;
+                pendingRestartMessage = null;
+                OnChangeCompilerState?.Invoke(this, CompilerState.CompilerProcessRestarted, message);
+            }
             if (State == CompilerState.Ready && compilationStarted)
             {
                 compilationStarted = false;
@@ -384,16 +388,6 @@ namespace PascalABCCompiler
             pabcnetcProcess.StandardInput.WriteLine(command);
         }
         
-        /*
-         * Не используется!
-        void sendObject(int id, object o)
-        {
-            sendCommand(id);
-            MemoryStream ms = new MemoryStream();
-            (new BinaryFormatter()).Serialize(ms, o);
-            ms.WriteTo(pabcnetcProcess.StandardInput.BaseStream);            
-        }*/
-
         void sendCompilerOptions()
         {
             byte[] encoded = Encoding.Unicode.GetBytes(compilerOptions.SourceFileName);
@@ -447,8 +441,6 @@ namespace PascalABCCompiler
             errorsList.Clear();
             warnings.Clear();
 
-            //sendObject(ConsoleCompilerConstants.InternalDebug, internalDebug);
-            //sendObject(ConsoleCompilerConstants.CompilerOptions, compilerOptions);
 
             waitCompilerReloading();
 
@@ -488,7 +480,8 @@ namespace PascalABCCompiler
         {
             if (RemoteCompilerWorkingSet / 1024 / 1024 > maxProcessMemoryMB)
             {
-                (new Thread(Reload)).Start();
+                string reason = "превышен порог памяти " + maxProcessMemoryMB + " МБ";
+                (new Thread(() => Reload(reason))).Start();
                 return true;
             }
             return false;
@@ -570,8 +563,17 @@ namespace PascalABCCompiler
         }
 
         bool compilerReloading = true;
+        private string pendingRestartMessage;
         public void Reload()
         {
+            Reload(null);
+        }
+
+        private void Reload(string reason)
+        {
+            if (pabcnetcProcess != null)
+                pendingRestartMessage = "Компилятор .NET 4.7.2 перезагружен" +
+                    (reason == null ? "." : ": " + reason + ".");
             pABCCodeHealth = 0;
             compilerReloading = true;
             stopCompiler();

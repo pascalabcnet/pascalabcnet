@@ -68,7 +68,10 @@ namespace ICSharpCode.TextEditor.Util
 
                     var languageIntellisenseSupport = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport;
 
-                    int startIndex = basicDescription.IndexOf("(", basicDescription.IndexOf("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION")) + 1) + 1;
+                    int open = CodeCompletion.SignatureHelpService.FindParameterListStart(basicDescription);
+                    if (open < 0)
+                        return;
+                    int startIndex = open + 1;
 
                     int paranthesisIndex = languageIntellisenseSupport.FindClosingParenthesis(basicDescription.Substring(startIndex), ')');
 
@@ -119,6 +122,10 @@ namespace ICSharpCode.TextEditor.Util
                                 if (paramDelimIndex != -1)
                                 {
                                     int paramDelimLength = languageIntellisenseSupport.ParameterDelimiter.Length;
+
+                                    // Проверка на всякий случай, чтобы не возникало ошибки с отрицательным length в Substring  EVA
+                                    if (paranthesisIndex - paramDelimLength < paramDelimLength)
+                                        return;
 
                                     string paramDescription = descriptionAfterBracket.Substring(paramDelimIndex + paramDelimLength, paranthesisIndex - paramDelimIndex - paramDelimLength);
 
@@ -367,8 +374,6 @@ namespace ICSharpCode.TextEditor.Util
                 CountTipText countMessageTip = new CountTipText(graphics, font, countMessage);
 
                 TipSpacer countSpacer = new TipSpacer(graphics, new SizeF(IsVisibleText(countMessage) ? 4 : 0, 0));
-				if (basicDescription.Length < 30)
-					basicDescription = basicDescription.PadRight(30);
                 TipText descriptionTip = new TipText(graphics, font, basicDescription);
                 descriptionTip.insight_wnd = control is ICSharpCode.TextEditor.Gui.InsightWindow.PABCNETInsightWindow;
                 descriptionTip.beg_bold = beg_bold;

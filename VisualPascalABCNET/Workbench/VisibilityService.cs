@@ -105,9 +105,12 @@ namespace VisualPascalABC
         /// </summary>
         public void SetDebugButtonsEnabled(bool Enabled)
         {
+            Enabled = Enabled && !CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended;
             StepIntoButton.Enabled = StepOverButton.Enabled = StartDebugButton.Enabled =
             mDEBUGSTARTToolStripMenuItem.Enabled = mSTEPOVERToolStripMenuItem.Enabled =
             mSTEPINToolStripMenuItem.Enabled = mRUNTOCURToolStripMenuItem.Enabled = Enabled;
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended)
+                StepOutButton.Enabled = mSTEPToolStripMenuItem.Enabled = false;
             //toolStrip1.Refresh();
         }
 
@@ -133,8 +136,6 @@ namespace VisualPascalABC
                 miOutputWindow.Enabled = tsOutputWindow.Enabled = value;
             }
         }
-
-        internal bool BrowserTabSelected;
 
         internal bool BottomTabsVisible
         {
@@ -447,6 +448,7 @@ namespace VisualPascalABC
             this.miRun.Enabled = true;
             this.StartButton.Enabled = true;
             ChangeDebugButtons(false);
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) SetDebugButtonsEnabled(false);
             SaveDebugContext();
         }
 
@@ -518,8 +520,9 @@ namespace VisualPascalABC
         /// <summary>
         ///  Активировать/Деактивировать все кнопки, относящиеся к форматированию кода
         /// </summary>
-        private void SetFormatButtonsEnabled(bool enabled)
+        internal void RefreshFormatButtons()
         {
+            bool enabled = CodeFormattingAction.IsAvailable(CurrentCodeFileDocument?.FileName);
             tsFormat.Enabled = mFORMATToolStripMenuItem.Enabled = cmFormat.Enabled = enabled;
         }
 
@@ -575,6 +578,7 @@ namespace VisualPascalABC
             this.mSTEPToolStripMenuItem.Enabled = mSTEPToolStripMenuItem_Enabled;
             this.miRun.Enabled = miRun_Enabled;
             this.StartButton.Enabled = miRun_Enabled;
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) SetDebugButtonsEnabled(false);
         }
 
         private void SetDebugButtonsAsByDebug()

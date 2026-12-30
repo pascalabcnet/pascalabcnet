@@ -22,10 +22,10 @@ begin
   p1{@procedure p1(b1: boolean; params a: array of integer);@}(true);
   p1{@procedure p1(b1: boolean; params a: array of integer);@}(true, 2, 4);
   p1{@procedure p1(b1: boolean; params a: array of real);@}(true, 2.3, 4.2);
-  System.Console.WriteLine{@static procedure Console.WriteLine(value: char);@}('2');
-  System.Console.WriteLine{@static procedure Console.WriteLine(value: integer);@}(2);
-  System.Console.WriteLine{@static procedure Console.WriteLine(value: real);@}(2.3);
-  System.Console.WriteLine{@static procedure Console.WriteLine(value: boolean);@}(true);
-  System.Console.WriteLine{@static procedure Console.WriteLine(format: string; arg0: Object; arg1: Object);@}('', nil, nil);
-  System.Console.WriteLine{@static procedure Console.WriteLine(format: string; params arg: array of Object);@}('', 2, 2, 2, 2, 2);
+  System.Console.WriteLine{@static procedure Console.WriteLine(value: char);||static procedure System.Console.WriteLine(value: char);@}('2');
+  System.Console.WriteLine{@static procedure Console.WriteLine(value: integer);||static procedure System.Console.WriteLine(value: integer);@}(2);
+  System.Console.WriteLine{@static procedure Console.WriteLine(value: real);||static procedure System.Console.WriteLine(value: real);@}(2.3);
+  System.Console.WriteLine{@static procedure Console.WriteLine(value: boolean);||static procedure System.Console.WriteLine(value: boolean);@}(true);
+  System.Console.WriteLine{@static procedure Console.WriteLine(format: string; arg0: Object; arg1: Object);||static procedure System.Console.WriteLine(format: string; arg0: Object; arg1: Object);@}('', nil, nil);
+  System.Console.WriteLine{@static procedure Console.WriteLine(format: string; params arg: array of Object);||static procedure System.Console.WriteLine(format: string; params arg: array of Object);@}('', 2, 2, 2, 2, 2);
 end.

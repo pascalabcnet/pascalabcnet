@@ -5,5 +5,5 @@
   end;
 
 begin
-  var p{@var p: function(x: integer): integer;@}:= a.fun;
+  var p{@var p: function(x: integer): integer@}:= a.fun;
 end.

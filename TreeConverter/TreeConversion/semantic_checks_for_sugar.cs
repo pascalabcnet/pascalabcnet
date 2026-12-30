@@ -221,7 +221,11 @@ namespace PascalABCCompiler.TreeConverter
                 t = ctn1.compiled_type;
             if (av.type.type_special_kind == SemanticTree.type_special_kind.array_kind)
                 return;
-            if (!av.type.is_class && !av.type.IsInterface && !(t != null && t.IsGenericType && t.GetGenericTypeDefinition() == typeof(Nullable<>)) && !av.type.is_generic_parameter && !av.type.IsDelegate)
+            var nilAllowed = av.type.is_generic_parameter
+                ? type_table.is_with_nil_allowed(av.type)
+                : av.type.is_class || av.type.IsInterface || av.type.IsDelegate ||
+                  t != null && t.IsGenericType && t.GetGenericTypeDefinition() == typeof(Nullable<>);
+            if (!nilAllowed)
                 AddError(av.location, "OPERATOR_DQ_MUST_BE_USED_WITH_A_REFERENCE_TYPE_VALUETYPE");
         }
 

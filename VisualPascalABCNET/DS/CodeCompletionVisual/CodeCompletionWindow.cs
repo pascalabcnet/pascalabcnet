@@ -42,7 +42,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		Rectangle workingScreen;
         Point lastCursorScreenPosition;
 
-        public static PABCNETCodeCompletionWindow ShowCompletionWindow(Form parent, TextEditorControl control, string fileName, ICompletionDataProvider completionDataProvider, char firstChar, bool visibleKeyPressed, bool is_by_dot,PascalABCCompiler.Parsers.KeywordKind keyw)
+        public static PABCNETCodeCompletionWindow ShowCompletionWindow(Form parent, TextEditorControl control, string fileName, ICompletionDataProvider completionDataProvider, char firstChar, bool visibleKeyPressed, bool is_by_dot,PascalABCCompiler.Contracts.Parsers.KeywordKind keyw)
 		{
         	ICompletionData[] completionData = (completionDataProvider as VisualPascalABC.CodeCompletionProvider).GenerateCompletionDataWithKeyword(fileName, control.ActiveTextAreaControl.TextArea, firstChar, keyw);
 			if (completionData == null || completionData.Length == 0) {
@@ -64,13 +64,25 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
         	codeCompletionWindow.ShowCompletionWindow();
 			return codeCompletionWindow;
         }
+
+        // External analyzers supply data only; selection, filtering and insertion stay in the IDE window.
+        // The trigger character has already been inserted (asynchronous providers).
+        public static PABCNETCodeCompletionWindow ShowExternalCompletionWindow(Form parent, TextEditorControl control,
+            ICompletionDataProvider provider, ICompletionData[] items, VisualPascalABC.CodeCompletionImagesProvider images,
+            bool preserveOrder = false)
+        {
+            if (items == null || items.Length == 0) return null;
+            var window = new PABCNETCodeCompletionWindow(provider, items, parent, control, false, true, images, preserveOrder);
+            window.ShowCompletionWindow();
+            return window;
+        }
         
         public void CalcFormWidth()
         {
         	this.codeCompletionListView.CalcWidth();
         }
         
-        public static PABCNETCodeCompletionWindow ShowCompletionWindowWithFirstChar(Form parent, TextEditorControl control, string fileName, ICompletionDataProvider completionDataProvider, char firstChar, PascalABCCompiler.Parsers.KeywordKind keyw)
+        public static PABCNETCodeCompletionWindow ShowCompletionWindowWithFirstChar(Form parent, TextEditorControl control, string fileName, ICompletionDataProvider completionDataProvider, char firstChar, PascalABCCompiler.Contracts.Parsers.KeywordKind keyw)
         {
         	ICompletionData[] completionData = (completionDataProvider as VisualPascalABC.CodeCompletionProvider).GenerateCompletionDataByFirstChar(fileName, control.ActiveTextAreaControl.TextArea, firstChar, keyw);
         	if (completionData == null || completionData.Length == 0) {
@@ -82,7 +94,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			return codeCompletionWindow;
         }
         
-		PABCNETCodeCompletionWindow(ICompletionDataProvider completionDataProvider, ICompletionData[] completionData, Form parentForm, TextEditorControl control,bool visibleKeyPressed, bool is_by_dot) : base(parentForm, control)
+		PABCNETCodeCompletionWindow(ICompletionDataProvider completionDataProvider, ICompletionData[] completionData, Form parentForm, TextEditorControl control,bool visibleKeyPressed, bool is_by_dot, VisualPascalABC.CodeCompletionImagesProvider images = null, bool preserveOrder = false) : base(parentForm, control)
 		{
 			this.dataProvider = completionDataProvider;
 			this.completionData = completionData;
@@ -96,10 +108,11 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 				startOffset -= completionDataProvider.PreSelection.Length; //+ 1;
 				if (visibleKeyPressed) endOffset--;
 				//endOffset--;
-				(completionDataProvider as VisualPascalABC.CodeCompletionProvider).preSelection = null;
+				if (completionDataProvider is VisualPascalABC.CodeCompletionProvider legacyProvider)
+                    legacyProvider.preSelection = null;
 			}
 			
-			codeCompletionListView = new PABCNETCodeCompletionListView(completionData, is_by_dot);
+			codeCompletionListView = new PABCNETCodeCompletionListView(completionData, is_by_dot, images, preserveOrder);
 			codeCompletionListView.ImageList = completionDataProvider.ImageList;
 			codeCompletionListView.Dock = DockStyle.Fill;
 			codeCompletionListView.SelectedItemChanged += new EventHandler(CodeCompletionListViewSelectedItemChanged);
@@ -118,28 +131,49 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 				codeCompletionListView.FirstItemChanged += new EventHandler(CodeCompletionListViewFirstItemChanged);
 				Controls.Add(vScrollBar);
 			}
+            int minWidth = VisualPascalABC.Constants.CompletionWindowWidth;
+            // NuGet package IDs need more room; ordinary completion remains capped at a
+            // quarter of the working area so unusually long symbols do not fill the screen.
+            int maxWidth = Math.Max(minWidth, workingScreen.Width / (preserveOrder ? 2 : 4));
+            int textWidth = 0;
+            using (Graphics graphics = codeCompletionListView.CreateGraphics())
+            {
+                foreach (ICompletionData item in completionData)
+                {
+                    textWidth = Math.Max(textWidth,
+                        (int)Math.Ceiling(graphics.MeasureString(item.Text, codeCompletionListView.Font).Width));
+                    if (textWidth >= maxWidth) break;
+                }
+            }
+            int iconWidth = codeCompletionListView.ItemHeight * codeCompletionListView.ImageList.ImageSize.Width /
+                codeCompletionListView.ImageList.ImageSize.Height;
+            int scrollWidth = completionData.Length > MaxListLength ? vScrollBar.Width : 0;
+            int desiredWidth = textWidth + iconWidth + scrollWidth + Math.Max(12, codeCompletionListView.Font.Height / 2);
+            int completionWidth = Math.Min(maxWidth, Math.Max(minWidth, desiredWidth));
             this.drawingSize = new Size(//codeCompletionListView.ItemHeight * 10,
-                                        VisualPascalABC.Constants.CompletionWindowWidth,
+                                        completionWidth,
                                         codeCompletionListView.ItemHeight * Math.Min(MaxListLength, completionData.Length) + 2);
 			SetLocation();
 			
 			if (declarationViewWindow == null) {
 				declarationViewWindow = new DeclarationWindow(parentForm);
-				declarationViewWindow.in_completion_list = true;
+				declarationViewWindow.CompletionWindow = this;
                 declarationViewWindow.Font = new Font(VisualPascalABC.Constants.CompletionWindowDeclarationViewWindowFontName, declarationViewWindow.Font.Size);
 			}            
-			SetDeclarationViewLocation();
             //DS закоментил, это желтый квадрат при старте
 			//declarationViewWindow.ShowDeclarationViewWindow();
 			declarationViewWindow.MouseMove += ControlMouseMove;
 			control.Focus();
 			CodeCompletionListViewSelectedItemChanged(this, EventArgs.Empty);
 			
-			if ((completionDataProvider as VisualPascalABC.CodeCompletionProvider).DefaultCompletionElement != null) {
+			if (completionDataProvider is VisualPascalABC.CodeCompletionProvider legacy && legacy.DefaultCompletionElement != null) {
 				if ((completionDataProvider as VisualPascalABC.CodeCompletionProvider).ByFirstChar)
 				codeCompletionListView.FirstInsert = true;
 				codeCompletionListView.SelectIndexByCompletionData((completionDataProvider as VisualPascalABC.CodeCompletionProvider).DefaultCompletionElement);
 			}
+
+            if (!(completionDataProvider is VisualPascalABC.CodeCompletionProvider))
+                codeCompletionListView.SelectIndex(Math.Max(0, completionDataProvider.DefaultIndex));
 			
 			if (completionDataProvider.PreSelection != null) {
 				CaretOffsetChanged(this, EventArgs.Empty);
@@ -169,28 +203,17 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			inScrollUpdate = false;
 		}
 		
-		void SetDeclarationViewLocation()
-		{
-			//  This method uses the side with more free space
-			int leftSpace = Bounds.Left - workingScreen.Left;
-			int rightSpace = workingScreen.Right - Bounds.Right;
-			Point pos;
-			// The declaration view window has better line break when used on
-			// the right side, so prefer the right side to the left.
-			if (rightSpace * 2 > leftSpace)
-				pos = new Point(Bounds.Right+2, Bounds.Top);
-			else
-				pos = new Point(Bounds.Left - declarationViewWindow.Width+2, Bounds.Top);
-			if (declarationViewWindow.Location != pos) {
-				declarationViewWindow.Location = pos;
-			}
-		}
-		
 		protected override void SetLocation()
 		{
 			base.SetLocation();
+			Rectangle screen = Screen.GetWorkingArea(Bounds);
+			int descriptionWidth = Math.Min(Width, screen.Width / 3);
+			int maxLeft = Math.Max(screen.Left, screen.Right - Width - DeclarationWindow.CompletionGap - descriptionWidth);
+			if (Left > maxLeft)
+				Left = maxLeft;
+
 			if (declarationViewWindow != null) {
-				SetDeclarationViewLocation();
+				declarationViewWindow.Invalidate();
 			}
 		}
 		
@@ -212,10 +235,9 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		void CodeCompletionListViewSelectedItemChanged(object sender, EventArgs e)
 		{
 			ICompletionData data = codeCompletionListView.SelectedCompletionData;
-			if (data != null && !(data as UserDefaultCompletionData).IsOnOverrideWindow && data.Description != null && data.Description.Length > 0) {
+			if (data != null && !(data is UserDefaultCompletionData legacy && legacy.IsOnOverrideWindow) && data.Description != null && data.Description.Length > 0) {
 				
 				declarationViewWindow.Description = data.Description;
-				SetDeclarationViewLocation();
 			} else {
 				declarationViewWindow.Description = null;
 			}
@@ -350,7 +372,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 		{
 			document.DocumentAboutToBeChanged -= DocumentAboutToBeChanged;
 			ICompletionData data = codeCompletionListView.SelectedCompletionData;
-			if (VisualPascalABC.VisualPABCSingleton.MainForm.UserOptions.EnableSmartIntellisense)
+			if (dataProvider is VisualPascalABC.CodeCompletionProvider && VisualPascalABC.VisualPABCSingleton.MainForm.UserOptions.EnableSmartIntellisense)
 			{
 				VisualPascalABC.CompletionDataDispatcher.AddLastUsedItem(data);
 				VisualPascalABC.CompletionDataDispatcher.BindMember(data);

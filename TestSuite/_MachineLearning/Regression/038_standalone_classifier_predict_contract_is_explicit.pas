@@ -1,0 +1,27 @@
+﻿uses MLABC;
+uses TestHelpers in '..\TestHelpers.pas';
+
+begin
+  var X := new Matrix(6, 1);
+  X[0,0] := 0.0;  X[1,0] := 0.1;
+  X[2,0] := 1.0;  X[3,0] := 1.1;
+  X[4,0] := 2.0;  X[5,0] := 2.1;
+
+  var y := Arr(10, 10, 20, 20, 30, 30);
+
+  var model := new LogisticRegression;
+  model.Fit(X, y);
+
+  var pred := model.Predict(X);
+  var labels := model.PredictLabels(X);
+  var classes := model.GetClassLabels;
+
+  Check(classes.Length = 3, 'Class count mismatch');
+
+  for var i := 0 to X.RowCount - 1 do
+  begin
+    var pi := pred[i];
+    Check((pi = 10) or (pi = 20) or (pi = 30), $'Predict[{i}] must return original class label');
+    Check(labels[i] = pi.ToString, $'PredictLabels[{i}] must match Predict[{i}]');
+  end;
+end.

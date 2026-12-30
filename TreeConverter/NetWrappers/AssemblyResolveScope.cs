@@ -15,6 +15,9 @@ namespace PascalABCCompiler.NetHelper
         private readonly AppDomain _appDomain;
         private readonly Dictionary<string, Assembly> _assembliesByName = new Dictionary<string, Assembly>();
         private readonly Dictionary<string, Assembly> _assembliesByPath = new Dictionary<string, Assembly>();
+#if PABCNET_MODERN
+        public bool HasWindowsDesktopReferences => _assembliesByPath.Keys.Any(NetCoreSystemReferences.IsWindowsDesktopPath);
+#endif
 
         public ICollection<AssemblyName> CalculateBindingRedirects()
         {
@@ -66,7 +69,10 @@ namespace PascalABCCompiler.NetHelper
         {
             name = name.Replace("%GAC%\\", "");
             string ttn = System.IO.Path.GetFileNameWithoutExtension(name);
-            string tn = Path.Combine(standartAssemblyPath, name);
+            string tn = GetWindowsDesktopAssemblyPath(name);
+            if (tn != null)
+                return tn;
+            tn = Path.Combine(standartAssemblyPath, name);
             if (File.Exists(tn))
                 return tn;
             if (Environment.OSVersion.Platform != PlatformID.Unix && Environment.OSVersion.Platform != PlatformID.MacOSX)
@@ -140,6 +146,24 @@ namespace PascalABCCompiler.NetHelper
             }
             return tn;
 
+        }
+
+        private static string GetWindowsDesktopAssemblyPath(string name)
+        {
+#if PABCNET_MODERN
+            string path = NetCoreSystemReferences.ResolveAssemblyPath(name);
+            return path != null && NetCoreSystemReferences.IsWindowsDesktopPath(path) ? path : null;
+#else
+            var runtimeVersionDirectory = new DirectoryInfo(standartAssemblyPath);
+            var runtimeDirectory = runtimeVersionDirectory.Parent;
+            var sharedDirectory = runtimeDirectory?.Parent;
+            if (sharedDirectory == null || runtimeDirectory.Name != "Microsoft.NETCore.App")
+                return null;
+
+            var path = Path.Combine(sharedDirectory.FullName, "Microsoft.WindowsDesktop.App",
+                runtimeVersionDirectory.Name, name);
+            return File.Exists(path) ? path : null;
+#endif
         }
 
         public List<string> missingAssemblies = new List<string>();

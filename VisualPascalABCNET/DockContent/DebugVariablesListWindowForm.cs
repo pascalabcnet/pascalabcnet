@@ -25,6 +25,8 @@ namespace VisualPascalABC
             :base(MainForm)
         {
             InitializeComponent();
+            using (var graphics = Graphics.FromHwnd(MainForm.Handle))
+                watchList.TreeScale = graphics.DpiX / 96f;
             localVarsWindow = this;
 
             this.WColumn4 = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -88,7 +90,14 @@ namespace VisualPascalABC
             this.WColumn1.HeaderText = "CLMN_VAR";
             this.WColumn1.Name = "WColumn1";
             this.WColumn1.ReadOnly = false;
-            this.WColumn1.Width = 250;
+            string globalsLabel = PascalABCCompiler.StringResources.Get("DEBUG_VIEW_MODULE");
+            using (var graphics = Graphics.FromHwnd(MainForm.Handle))
+            {
+                int globalsTextWidth = TextRenderer.MeasureText(graphics, globalsLabel, watchList.Font).Width;
+                int treeAndCellPadding = watchList.ScaleTreePixels(48);
+                this.WColumn1.Width = Math.Max(Math.Max(250, watchList.ScaleTreePixels(150)),
+                    globalsTextWidth + treeAndCellPadding);
+            }
             // 
             // Column2
             // 
@@ -98,7 +107,7 @@ namespace VisualPascalABC
             this.WColumn2.HeaderText = "WT_TYPE";
             this.WColumn2.Name = "WColumn2";
             this.WColumn2.ReadOnly = true;
-            this.WColumn2.Width = 200;
+            this.WColumn2.Width = watchList.ScaleTreePixels(200);
             // 
             // Column3
             // 
@@ -108,6 +117,8 @@ namespace VisualPascalABC
             this.WColumn3.HeaderText = "WT_VALUE";
             this.WColumn3.Name = "WColumn3";
             this.WColumn3.ReadOnly = true;
+            if (watchList.TreeScale > 1f)
+                this.WColumn3.Width = Math.Max(this.WColumn3.Width, watchList.ScaleTreePixels(160));
 			
             // 
             // Column6Empty

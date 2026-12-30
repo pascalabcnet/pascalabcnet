@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>TestRoot</AssemblyName>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TestDependency/TestDependency.csproj" />
+  </ItemGroup>
+</Project>

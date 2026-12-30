@@ -12,14 +12,17 @@ uses
    IniFile, PointerTools, PointRect, 
    PT4, PT4_32, PT4Exam, PT4MakerNetX, PT4TaskMakerNET, 
    Robot, RobotField,
-   RobotTaskMaker, RobotZadan, Sockets, Utils, VCL, Timers, RBDMUtils,
-   Collections, Arrays, Core, FormsABC, MPI, ClientServer, Speech, Sounds, Countries,
+   RobotTaskMaker, RobotZadan, Sockets, Utils, Timers, RBDMUtils,
+   Collections, Arrays, FormsABC, MPI, ClientServer, Speech, Sounds, Countries,
    ABCDatabases, PT4Databases, BlockFileOfT, Controls,
    OpenCLABC, OpenCL,
    OpenGLABC, OpenGL,
-   BBCMicroBit, School, SF, TwoPanelsWindow, NUnitABC, PlotWPF, XLSX, LightPT, Tasks, Мозаика,
+   BBCMicroBit, School, SF, TwoPanelsWindow, NUnitABC, PlotWPF, XLSX, ODS, LightPT, Tasks, Мозаика,
    TasksArr, TasksMatr, TasksStr, Tasks1Begin, Tasks1BoolIfCase, Tasks1Loops, Tasks1Arr,
-   WPF
+   WPF,
+   DataFrameABC, DataFrameABCCore, LinearAlgebraML, PreprocessorABC,
+   MetricsABC, MLABC, MLCoreABC, MLModelsABC, ValidationML, MLExceptions, InspectionML, MLPipelineABC,
+   PlotML, MLDatasets, DataAdapters, MLUtilsABC
    ;
    
 begin

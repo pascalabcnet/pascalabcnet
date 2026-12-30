@@ -10,6 +10,6 @@ begin
 end;
 
 begin
-  var a{@var a: r1<real,string>;@} := f1((0.0, ''));
-  var s{@var s: string;@} := a.b;
+  var a{@var a: r1<real,string>@} := f1((0.0, ''));
+  var s{@var s: string@} := a.b;
 end.

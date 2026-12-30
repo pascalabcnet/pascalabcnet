@@ -1,9 +1,9 @@
-dotnet build -c Release --no-incremental PascalABCNET.sln
+dotnet build -c Release --no-incremental PascalABCNET.sln -p:PABCNET_LEGACY_ONLY=true
 
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 cd ReleaseGenerators
-..\bin\pabcnetc RebuildStandartModules.pas /rebuild
+..\bin\pabcnetc RebuildStandartModules.pas /rebuild /pcuonly
 @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 cd PABCRtl
@@ -18,7 +18,7 @@ cd ..
 ExecHide.exe gacutil.exe /u PABCRtl
 ExecHide.exe gacutil.exe /i ..\bin\Lib\PABCRtl.dll
 
-rem ..\bin\pabcnetc RebuildStandartModules.pas /rebuild
+rem ..\bin\pabcnetc RebuildStandartModules.pas /rebuild /pcuonly
 rem @IF %ERRORLEVEL% NEQ 0 GOTO ERROR
 
 

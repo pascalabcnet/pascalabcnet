@@ -160,18 +160,15 @@ namespace VisualPascalABCPlugins
             if (!tools.AreAvailable)
                 return;
 
-            PluginGUIItem Item;
-            Item = new PluginGUIItem(StringsPrefix + "D_NAME", StringsPrefix + "D_DESCRIPTION", Images.pb_pt4d.Image, Images.pb_pt4d.BackColor, ExecuteB_D, Keys.Control | Keys.Shift | Keys.D, "Ctrl+Shift+D");
-            MenuItems.Add(Item);ToolBarItems.Add(Item);
-            Item = new PluginGUIItem(StringsPrefix + "L_NAME", StringsPrefix + "L_DESCRIPTION", Images.pb_pt4l.Image, Images.pb_pt4l.BackColor, ExecuteB_L, Keys.Control | Keys.Shift | Keys.L, "Ctrl+Shift+L");
-            MenuItems.Add(Item); ToolBarItems.Add(Item);
-            Item = new PluginGUIItem(StringsPrefix + "R_NAME", StringsPrefix + "R_DESCRIPTION", Images.pb_pt4r.Image, Images.pb_pt4r.BackColor, ExecuteB_R, Keys.Control | Keys.Shift | Keys.R, "Ctrl+Shift+R");
-            MenuItems.Add(Item); ToolBarItems.Add(Item);
+            var loadTask = new PluginGUIItem(StringsPrefix + "L_NAME", StringsPrefix + "L_DESCRIPTION", Images.pb_pt4l.Image, Images.pb_pt4l.BackColor, ExecuteB_L, Keys.Control | Keys.Shift | Keys.L, "Ctrl+Shift+L");
+            MenuItems.Add(loadTask);
+            ToolBarItems.Add(loadTask);
 
-            var PT4Dir = SystemDir + "\\PT4";
-            Item = new PluginGUIItem(StringsPrefix + "S_NAME", StringsPrefix + "PT4_Setup", null, Images.pb_pt4r.BackColor, ExecuteB_S, Keys.None, "");
-            MenuItems.Add(Item);
+            var demo = new PluginGUIItem(StringsPrefix + "D_NAME", StringsPrefix + "D_DESCRIPTION", Images.pb_pt4d.Image, Images.pb_pt4d.BackColor, ExecuteB_D, Keys.Control | Keys.Shift | Keys.D, "Ctrl+Shift+D");
+            MenuItems.Add(demo);
 
+            var setup = new PluginGUIItem(StringsPrefix + "S_NAME", StringsPrefix + "PT4_Setup", null, Images.pb_pt4r.BackColor, ExecuteB_S, Keys.None, "");
+            MenuItems.Add(setup);
         }
 
         /*private void CheckAndCopyPT4Files(string FileName)
@@ -196,6 +193,8 @@ namespace VisualPascalABCPlugins
             VisualEnvironmentCompiler = Workbench.VisualEnvironmentCompiler;
             VisualEnvironmentCompiler.ChangeVisualEnvironmentState += new ChangeVisualEnvironmentStateDelegate(VisualEnvironmentCompiler_ChangeVisualEnvironmentState);
             VisualEnvironmentCompiler.Compiler.OnChangeCompilerState += Compiler_OnChangeCompilerState;
+            if (VisualEnvironmentCompiler is IExternalCompilationEvents compilationEvents)
+                compilationEvents.ExternalCompilationCompleted += RegisterExternalCompilation;
             PABCWorkDirectory = VisualEnvironmentCompiler.ExecuteAction(VisualEnvironmentCompilerAction.GetDirectory, "%WORKINGDIRECTORY%") as string;
             /*if (PABCWorkDirectory == null)
                 PABCWorkDirectory = "";
@@ -273,6 +272,14 @@ namespace VisualPascalABCPlugins
         private Dictionary<string, string> CompiledProgrammsWithPT4Unit = new Dictionary<string, string>();
         private string FirstCompiledFileName = null;
         private bool PT4UnitUsed = false;
+
+        private void RegisterExternalCompilation(string sourceFile, string outputFile, bool usesPT4)
+        {
+            if (usesPT4)
+                CompiledProgrammsWithPT4Unit[outputFile] = sourceFile;
+            else
+                CompiledProgrammsWithPT4Unit.Remove(outputFile);
+        }
 
         void Compiler_OnChangeCompilerState(PascalABCCompiler.ICompiler sender, PascalABCCompiler.CompilerState State, string FileName)
         {

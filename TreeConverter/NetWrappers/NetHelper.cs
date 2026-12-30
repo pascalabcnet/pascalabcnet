@@ -2,7 +2,6 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using PascalABCCompiler.SemanticTree;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -285,33 +284,35 @@ namespace PascalABCCompiler.NetHelper
     }
 	
 	public static class NetHelper {
-        private static Dictionary<string, Type> namespaces;
-        private static Hashtable types;
-        private static Dictionary<string, FoundInfo> type_search_cache;
-		private static Hashtable compiled_pascal_types;
+        private static CompilerReflectionCacheState cache { get { return CompilerReflectionCaches.Current; } }
+        private static Dictionary<string, Type> namespaces { get { return cache.Namespaces; } }
+        private static Dictionary<string, object> types { get { return cache.Types; } }
+        private static Dictionary<string, FoundInfo> type_search_cache { get { return cache.TypeSearch; } }
+		private static Dictionary<string, object> compiled_pascal_types { get { return cache.CompiledPascalTypes; } }
 		/*private static Hashtable methods;
 		private static Hashtable properties;
 		private static Hashtable fields;*/
         //ssyy-
 		//private static Hashtable interfaces;
         //\ssyy-
-		private static Dictionary<Type, Dictionary<string, List<MemberInfo>>> members;
+		private static Dictionary<Type, Dictionary<string, List<MemberInfo>>> members { get { return cache.Members; } }
 		//private static Hashtable meth_nodes;
-		private static Dictionary<PropertyInfo, compiled_property_node> prop_nodes;
-		private static Hashtable field_nodes;
-        private static Dictionary<ConstructorInfo, compiled_constructor_node> constr_nodes;
-		private static HashSet<Type> stand_types;
-        private static Dictionary<Assembly, Dictionary<int, Type>> type_handles;
-        private static Dictionary<Type, Dictionary<int, MethodInfo>> method_handles;
-        private static Dictionary<Type, Dictionary<int, ConstructorInfo>> constr_handles;
-        private static Dictionary<Type, Dictionary<int, FieldInfo>> field_handles;
-        private static HashSet<Assembly> assemblies;
-        private static Dictionary<int, Type> special_types;
-        private static Dictionary<string, Type[]> ns_types;
+		private static Dictionary<PropertyInfo, compiled_property_node> prop_nodes { get { return cache.PropertyNodes; } }
+		private static Dictionary<MemberInfo, definition_node> field_nodes { get { return cache.FieldNodes; } }
+        private static Dictionary<ConstructorInfo, compiled_constructor_node> constr_nodes { get { return cache.ConstructorNodes; } }
+		private static HashSet<Type> stand_types { get { return cache.StandardTypes; } }
+        private static Dictionary<Assembly, Dictionary<int, Type>> type_handles { get { return cache.TypeHandles; } }
+        private static Dictionary<Type, Dictionary<int, MethodInfo>> method_handles { get { return cache.MethodHandles; } }
+        private static Dictionary<Type, Dictionary<int, ConstructorInfo>> constr_handles { get { return cache.ConstructorHandles; } }
+        private static Dictionary<Type, Dictionary<int, FieldInfo>> field_handles { get { return cache.FieldHandles; } }
+        private static HashSet<Assembly> assemblies { get { return cache.Assemblies; } }
+        private static Dictionary<int, Type> special_types { get { return cache.SpecialTypes; } }
+        private static Dictionary<string, Type[]> ns_types { get { return cache.NamespaceTypes; } }
 		private static Type memberInfo;
-        private static Dictionary<Assembly, HashSet<string>> namespace_assemblies;
-        public static HashSet<Assembly> cur_used_assemblies;
-        private static HashSet<Type> cached_type_extensions;
+        private static Dictionary<Assembly, HashSet<string>> namespace_assemblies { get { return cache.AssemblyNamespaces; } }
+        // Kept as a field for binary compatibility with existing CodeCompletion builds.
+        public static HashSet<Assembly> cur_used_assemblies = cache.CurrentUsedAssemblies;
+        private static HashSet<Type> cached_type_extensions { get { return cache.CachedTypeExtensions; } }
 		public static Type DelegateType;
         public static Type EnumType;
         public static Type ArrayType;
@@ -321,17 +322,17 @@ namespace PascalABCCompiler.NetHelper
         public static MethodInfo AddToDictionaryMethod;
         public static bool UsePABCRtl;
         public static Assembly SystemCoreAssembly;
-        private static Dictionary<Type,MethodInfo[]> extension_methods = new Dictionary<Type,MethodInfo[]>();
-        private static Dictionary<Type,List<MethodInfo>> type_extensions = new Dictionary<Type, List<MethodInfo>>();
-        private static Dictionary<Type, Type> arrays_with_extension_methods = new Dictionary<Type, Type>();
-        private static Dictionary<Type, Type> generics_with_extension_methods = new Dictionary<Type, Type>();
-        private static Dictionary<int, List<MethodInfo>> generic_array_type_extensions = new Dictionary<int, List<MethodInfo>>();
-        private static List<MethodInfo> generic_parameter_type_extensions = new List<MethodInfo>();
+        private static Dictionary<Type,MethodInfo[]> extension_methods { get { return cache.ExtensionMethods; } }
+        private static Dictionary<Type,List<MethodInfo>> type_extensions { get { return cache.TypeExtensions; } }
+        private static Dictionary<Type, Type> arrays_with_extension_methods { get { return cache.ArraysWithExtensionMethods; } }
+        private static Dictionary<Type, Type> generics_with_extension_methods { get { return cache.GenericsWithExtensionMethods; } }
+        private static Dictionary<int, List<MethodInfo>> generic_array_type_extensions { get { return cache.GenericArrayTypeExtensions; } }
+        private static List<MethodInfo> generic_parameter_type_extensions { get { return cache.GenericParameterTypeExtensions; } }
         public static Type PABCSystemType = null;
         public static Type PT4Type = null;
         public static Type StringType = typeof(string);
         public static Dictionary<string, List<int>> generics_names = new Dictionary<string, List<int>>();
-        private static Dictionary<string, MemberInfo> member_cache = new Dictionary<string, MemberInfo>();
+        private static Dictionary<string, MemberInfo> member_cache { get { return cache.MemberCache; } }
 
         public static void reset()
         {
@@ -339,13 +340,140 @@ namespace PascalABCCompiler.NetHelper
                 cur_used_assemblies = new HashSet<Assembly>();
             cur_used_assemblies.Clear();
             cur_used_assemblies.Add(typeof(string).Assembly);
+#if PABCNET_LEGACY
             cur_used_assemblies.Add(typeof(Microsoft.CSharp.CSharpCodeProvider).Assembly);
+#endif
             type_search_cache.Clear();
         }
 
-        private static Dictionary<string, Assembly> ass_name_cache;
-        private static Dictionary<Assembly, DateTime> file_dates;
-        private static Dictionary<Assembly, string> assm_full_paths;
+#if PABCNET_MODERN
+        internal static void ResetDynamicReferenceCaches()
+        {
+            SystemLibrary.SystemLibrary.ResetDynamicReferenceTypeOperators();
+            CompilerReflectionCacheState replacement = CompilerReflectionCaches.Replace();
+            cur_used_assemblies = replacement.CurrentUsedAssemblies;
+            entry_types = replacement.EntryTypes;
+        }
+
+        private static void RemoveAssemblyReferences(Assembly assembly)
+        {
+            cache.RemoveAssembly(assembly);
+        }
+
+        // Runs after Compiler.Reset(), when the previous semantic tree is no longer active.
+        internal static void PrepareCollectibleReferencesForCompilation(bool forceReload)
+        {
+            CollectibleReferenceManager.BeginCompilation();
+            // Missing package files may be restored later in this compilation.
+            if (!forceReload && !CollectibleReferenceManager.CurrentGenerationHasChanged(false))
+                return;
+
+            ResetCollectibleReferenceGeneration();
+        }
+
+        internal static void ValidateCollectibleReferencesForCompilation(IEnumerable<string> originalReferencePaths)
+        {
+            try
+            {
+                CollectibleReferenceManager.ValidateNoConflictingAssemblies(originalReferencePaths);
+            }
+            catch (FileLoadException)
+            {
+                CollectibleReferenceManager.MarkValidationFailure();
+                throw;
+            }
+        }
+
+        internal static void PrepareCollectibleReferenceSetForCompilation(
+            IEnumerable<string> assemblyPaths, IEnumerable<string> originalReferencePaths)
+        {
+            ValidateCollectibleReferencesForCompilation(originalReferencePaths);
+            var paths = new List<string>(assemblyPaths);
+            bool hasLoadedAssemblies =
+                CollectibleReferenceManager.GetCurrentAssemblies().Length != 0;
+            // Package files may have been absent at the start of Compile() and
+            // restored since then. Compare the restored bytes before reusing refs.
+            if (hasLoadedAssemblies && CollectibleReferenceManager.CurrentGenerationHasChanged())
+            {
+                ResetCollectibleReferenceGeneration();
+                hasLoadedAssemblies = false;
+            }
+            if (CollectibleReferenceManager.RegisterReferencePaths(paths) && hasLoadedAssemblies)
+            {
+                ResetCollectibleReferenceGeneration();
+                CollectibleReferenceManager.RegisterReferencePaths(paths);
+            }
+            CollectibleReferenceManager.WriteStatistics();
+        }
+
+        // IntelliSense loads package assemblies without running a compiler pass.
+        public static void ValidateIntelliSenseReferencePaths(IEnumerable<string> assemblyPaths)
+        {
+            // Documents have separate graphs; never mix them with a previous
+            // compiler pass or another open document's validated roots.
+            CollectibleReferenceManager.ValidateNoConflictingAssemblies(assemblyPaths, false);
+        }
+
+        // Register all package directories first so cross-package dependencies
+        // can be resolved even when their assemblies live in different folders.
+        public static void RegisterIntelliSenseReferencePaths(IEnumerable<string> assemblyPaths)
+        {
+            RegisterIntelliSenseReferencePaths(assemblyPaths, null);
+        }
+
+        public static void RegisterIntelliSenseReferencePaths(
+            IEnumerable<string> assemblyPaths, Action beforeReload)
+        {
+            var paths = new List<string>(assemblyPaths);
+            Assembly[] loadedAssemblies = CollectibleReferenceManager.GetCurrentAssemblies();
+            bool changed = CollectibleReferenceManager.CurrentGenerationHasChanged();
+            if (!changed)
+            {
+                var loadedPaths = new Dictionary<string, string>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (Assembly assembly in loadedAssemblies)
+                {
+                    string loadedPath;
+                    if (assm_full_paths.TryGetValue(assembly, out loadedPath))
+                        loadedPaths[assembly.GetName().Name] = Path.GetFullPath(loadedPath);
+                }
+                foreach (string path in paths)
+                {
+                    string fullPath = Path.GetFullPath(path);
+                    string simpleName = Path.GetFileNameWithoutExtension(fullPath);
+                    if (loadedPaths.Count != 0 && !loadedPaths.ContainsKey(simpleName))
+                        simpleName = CollectibleReferenceManager.GetSimpleName(fullPath);
+                    string loadedPath;
+                    if (loadedPaths.TryGetValue(simpleName, out loadedPath) &&
+                        !string.Equals(loadedPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                        changed = true;
+                    if (changed)
+                        break;
+                }
+            }
+            if (changed)
+            {
+                beforeReload?.Invoke();
+                ResetCollectibleReferenceGeneration();
+            }
+            foreach (string path in paths)
+                CollectibleReferenceManager.AddSearchDirectory(path);
+        }
+
+        private static void ResetCollectibleReferenceGeneration()
+        {
+            Assembly[] loadedAssemblies = CollectibleReferenceManager.GetCurrentAssemblies();
+            cache.ResetConversionCaches();
+            SystemLibrary.SystemLibrary.ResetDynamicReferenceTypeOperators();
+            foreach (Assembly assembly in loadedAssemblies)
+                RemoveAssemblyReferences(assembly);
+            CollectibleReferenceManager.StartNextGeneration();
+        }
+#endif
+
+        private static Dictionary<string, Assembly> ass_name_cache { get { return cache.AssembliesByName; } }
+        private static Dictionary<Assembly, DateTime> file_dates { get { return cache.AssemblyFileDates; } }
+        private static Dictionary<Assembly, string> assm_full_paths { get { return cache.AssemblyFullPaths; } }
 
 
 		public static bool IsAssemblyChanged(string name)
@@ -370,6 +498,10 @@ namespace PascalABCCompiler.NetHelper
                 ass_name_cache.TryGetValue(System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), name), out a);
             if (a != null)
 			{
+#if PABCNET_MODERN
+                if (a == typeof(object).Assembly || a.GetName().Name == "System.Runtime")
+                    return a;
+#endif
 				if (System.IO.File.GetLastWriteTime(name) == file_dates[a])
 					return a;
 				namespace_assemblies.Remove(a);
@@ -410,6 +542,20 @@ namespace PascalABCCompiler.NetHelper
 			    }
 			}
 			//if (!System.IO.Path.GetFileName(name).ToLower().Contains("microsoft.directx"))
+#if PABCNET_MODERN
+            string assemblyFileName = Path.GetFileName(name);
+            if (assemblyFileName.Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase))
+                a = typeof(object).Assembly;
+            else if (assemblyFileName.Equals("System.Runtime.dll", StringComparison.OrdinalIgnoreCase))
+                a = Assembly.Load("System.Runtime");
+            else if (!NetCoreSystemReferences.IsRuntimeAssembly(name))
+                a = CollectibleReferenceManager.Load(name);
+            else
+                // Framework types must have one identity. Loading runtime DLLs
+                // from bytes duplicates e.g. Drawing.Point versus the Point in
+                // WinForms/Graphics signatures. User DLLs remain collectible.
+                a = NetCoreSystemReferences.LoadRuntimeAssembly(name);
+#else
             try
             {
                 var bytes = File.ReadAllBytes(name);
@@ -419,6 +565,7 @@ namespace PascalABCCompiler.NetHelper
             {
                 a = System.Reflection.Assembly.LoadFrom(name);
             }
+#endif
             ass_name_cache[name] = a;
             assm_full_paths[a] = name;
             file_dates[a] = System.IO.File.GetLastWriteTime(name);
@@ -431,20 +578,44 @@ namespace PascalABCCompiler.NetHelper
 		}
 		
 		
-        public static Dictionary<Assembly, List<Type>> entry_types = new Dictionary<Assembly, List<Type>>();
+        // Kept as a field for binary compatibility with existing CodeCompletion builds.
+        public static Dictionary<Assembly, List<Type>> entry_types = cache.EntryTypes;
         private static string curr_inited_assm_path = null;
+
+        private static void ClearTypeSearchMisses(string addedName = null)
+        {
+            List<string> missing = null;
+            foreach (var entry in type_search_cache)
+                if (!entry.Value.exists && (addedName == null || types.Comparer.Equals(entry.Key, addedName)))
+                {
+                    if (missing == null) missing = new List<string>();
+                    missing.Add(entry.Key);
+                }
+            if (missing != null)
+                foreach (string name in missing)
+                    type_search_cache.Remove(name);
+        }
 
         public static List<Type> init_namespaces(System.Reflection.Assembly _assembly)
         {
             Assembly assembly = assemblies.Contains(_assembly) ? _assembly : null;
             List<string> nss = new List<string>();
             cur_used_assemblies.Add(_assembly);
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(_assembly) != null)
+                return new List<Type>();
+#endif
+            bool extensionsAdded = false;
             Type entry_type = null;
             if ( !entry_types.TryGetValue(_assembly, out var unit_types) )
                 unit_types = new List<Type>();
             if (assembly == null)
             {
-
+                // Only a newly indexed DLL invalidates global misses. Keep all
+                // successful lookups and member tables, including their identities.
+                ClearTypeSearchMisses();
+                // Types from a newly loaded assembly can change namespace completion.
+                ns_types.Clear();
                 Type[] tarr = _assembly.GetTypes();
                 //Hashtable ns_ht = new Hashtable(CaseInsensitiveHashCodeProvider.Default,CaseInsensitiveComparer.Default);
                 var ns_ht = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
@@ -487,7 +658,7 @@ namespace PascalABCCompiler.NetHelper
                     TypeInfo ti = new TypeInfo(t, t.FullName);
                     types[t.FullName] = ti;
                     string short_name = t.Name;
-                    object o2 = types[short_name];
+                    types.TryGetValue(short_name, out object o2);
 
                     if (o2 == null)
                         types[short_name] = ti;
@@ -517,6 +688,7 @@ namespace PascalABCCompiler.NetHelper
                                 if (mi.GetCustomAttributes(ExtensionAttributeType, false).Length > 0)
                                 {
                                     ext_meths.Add(mi);
+                                    extensionsAdded = true;
                                     ParameterInfo[] prms = mi.GetParameters();
                                     if (prms.Length > 0)
                                     {
@@ -551,79 +723,22 @@ namespace PascalABCCompiler.NetHelper
                                         }
                                         if (mths2 != null)
                                             mths2.Add(mi);
-                                        
-                                        Dictionary<string, List<MemberInfo>> mht;
-                                        if (members.TryGetValue(tmp, out mht))
+
+                                        // Arrays whose element type is a Pascal generic
+                                        // parameter have System.Array as their reflected
+                                        // base; there is no concrete CLR T[] to search yet.
+                                        if (tmp.IsArray)
                                         {
-                                            List<MemberInfo> mis2 = null;
-                                            string name = StringConstants.GetNETOperName(mi.Name);
-                                            if (name == null)
-                                                name = mi.Name;
-                                            if (!mht.TryGetValue(name, out mis2))
+                                            List<MethodInfo> arrayBaseMethods;
+                                            if (!type_extensions.TryGetValue(ArrayType, out arrayBaseMethods))
                                             {
-                                                mis2 = new List<MemberInfo>();
-                                                mht.Add(name, mis2);
+                                                arrayBaseMethods = new List<MethodInfo>();
+                                                type_extensions.Add(ArrayType, arrayBaseMethods);
                                             }
-                                            if (!mis2.Contains(mi))
-                                                mis2.Add(mi);
+                                            arrayBaseMethods.Add(mi);
                                         }
                                         if (tmp.IsGenericParameter && !generic_parameter_type_extensions.Contains(mi))
-                                        {
                                             generic_parameter_type_extensions.Add(mi);
-                                            foreach (Type tt in members.Keys)
-                                            {
-                                                if (members.TryGetValue(tt, out mht))
-                                                {
-                                                    List<MemberInfo> mis2 = null;
-                                                    string name = StringConstants.GetNETOperName(mi.Name);
-                                                    if (name == null)
-                                                        name = mi.Name;
-                                                    if (!mht.TryGetValue(name, out mis2))
-                                                    {
-                                                        mis2 = new List<MemberInfo>();
-                                                        mht.Add(name, mis2);
-                                                    }
-                                                    if (!mis2.Contains(mi))
-                                                        mis2.Add(mi);
-                                                }
-                                            }
-                                        }
-                                        
-                                        foreach (Type arr_t in arrays_with_extension_methods.Keys)
-                                        {
-                                            if (members.TryGetValue(arr_t, out mht))
-                                            {
-                                                List<MemberInfo> mis2 = null;
-                                                string name = StringConstants.GetNETOperName(mi.Name);
-                                                if (name == null)
-                                                    name = mi.Name;
-                                                if (!mht.TryGetValue(name, out mis2))
-                                                {
-                                                    mis2 = new List<MemberInfo>();
-                                                    mht.Add(name, mis2);
-                                                }
-                                                if (!mis2.Contains(mi))
-                                                    mis2.Add(mi);
-                                            }
-                                        }
-
-                                        foreach (Type gen_t in generics_with_extension_methods.Keys)
-                                        {
-                                            if (members.TryGetValue(gen_t, out mht))
-                                            {
-                                                List<MemberInfo> mis2 = null;
-                                                string name = StringConstants.GetNETOperName(mi.Name);
-                                                if (name == null)
-                                                    name = mi.Name;
-                                                if (!mht.TryGetValue(name, out mis2))
-                                                {
-                                                    mis2 = new List<MemberInfo>();
-                                                    mht.Add(name, mis2);
-                                                }
-                                                if (!mis2.Contains(mi))
-                                                    mis2.Add(mi);
-                                            }
-                                        }
                                     }
                                 }
                             extension_methods.Add(t, ext_meths.ToArray());
@@ -745,6 +860,16 @@ namespace PascalABCCompiler.NetHelper
                 }
                 namespace_assemblies[_assembly] = ns_ht;
                 assemblies.Add(_assembly);
+                // Metadata callbacks may have searched before the whole DLL
+                // was indexed. Such misses are not valid for the completed index.
+                ClearTypeSearchMisses();
+                if (extensionsAdded)
+                {
+                    // A new DLL can extend types whose metadata was cached earlier.
+                    // Append its candidates in place; unchanged DLLs do not enter here.
+                    foreach (var receiver in members)
+                        AddKnownExtensionMembers(receiver.Key, receiver.Value);
+                }
             }
             return unit_types;
         }
@@ -853,6 +978,9 @@ namespace PascalABCCompiler.NetHelper
 		
         public static bool NamespaceExists(string Namespace)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(Namespace) == true) return true;
+#endif
             namespaces.TryGetValue(Namespace, out var t);
 
             if (t != null && cur_used_assemblies.Contains(t.Assembly)) return true;
@@ -870,48 +998,13 @@ namespace PascalABCCompiler.NetHelper
             //interfaces = new Hashtable();
             //\ssyy-
             //types = new Hashtable(1024, CaseInsensitiveHashCodeProvider.Default, CaseInsensitiveComparer.Default);
-            types = new Hashtable(8096, StringComparer.CurrentCultureIgnoreCase);
-            compiled_pascal_types = new Hashtable(1024, StringComparer.CurrentCultureIgnoreCase);
-            namespaces = new Dictionary<string, Type>(1024, StringComparer.CurrentCultureIgnoreCase);
-            ass_name_cache = new Dictionary<string, Assembly>(1024, StringComparer.CurrentCultureIgnoreCase);
-            assm_full_paths = new Dictionary<Assembly, string>();
             //ass_name_cache = new Hashtable(CaseInsensitiveHashCodeProvider.Default, CaseInsensitiveComparer.Default);
-            file_dates = new Dictionary<Assembly, DateTime>();
             //methods = new Hashtable();
             //properties = new Hashtable();
-            members = new Dictionary<Type, Dictionary<string, List<MemberInfo>>>(128);
             //fields = new Hashtable();
-            assemblies = new HashSet<Assembly>();
             //meth_nodes = new Hashtable();
-            prop_nodes = new Dictionary<PropertyInfo,compiled_property_node>();
-            field_nodes = new Hashtable();
-            constr_nodes = new Dictionary<ConstructorInfo, compiled_constructor_node>();
-            stand_types = new HashSet<Type>();
-            type_handles = new Dictionary<Assembly, Dictionary<int, Type>>();
-            method_handles = new Dictionary<Type, Dictionary<int, MethodInfo>>();
-            constr_handles = new Dictionary<Type, Dictionary<int, ConstructorInfo>>();
-            field_handles = new Dictionary<Type, Dictionary<int, FieldInfo>>();
-            special_types = new Dictionary<int, Type>();
-            type_search_cache = new Dictionary<string,FoundInfo>(300);
-            cached_type_extensions = new HashSet<Type>();
-            namespace_assemblies = new Dictionary<Assembly, HashSet<string>>();
-            cur_used_assemblies = new HashSet<Assembly>();
             //ns_types = new Hashtable(CaseInsensitiveHashCodeProvider.Default, CaseInsensitiveComparer.Default);
-            ns_types = new Dictionary<string, Type[]>(StringComparer.CurrentCultureIgnoreCase);
             memberInfo = typeof(MemberInfo);
-
-            stand_types.Add(typeof(int));
-            stand_types.Add(typeof(byte));
-            stand_types.Add(typeof(bool));
-            stand_types.Add(typeof(sbyte));
-            stand_types.Add(typeof(short));
-            stand_types.Add(typeof(ushort));
-            stand_types.Add(typeof(uint));
-            stand_types.Add(typeof(long));
-            stand_types.Add(typeof(ulong));
-            stand_types.Add(typeof(char));
-            stand_types.Add(typeof(float));
-            stand_types.Add(typeof(double));
             //stand_types[typeof(decimal)]=stand_types;
             //stand_types[NetHelper.void_ptr_type] = stand_types;
             DelegateType = typeof(Delegate);
@@ -974,6 +1067,9 @@ namespace PascalABCCompiler.NetHelper
 
         public static bool IsNetNamespace(string name, Type tt = null)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(name) == true) return true;
+#endif
             Type t = null;
             if (tt != null)
                 t = tt;
@@ -988,6 +1084,10 @@ namespace PascalABCCompiler.NetHelper
 
         public static bool IsNetNamespaceInAssembly(string name, Assembly a)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(a) is string[] names)
+                return Array.Exists(names, n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+#endif
             if (cur_used_assemblies != null && cur_used_assemblies.Contains(a) && namespace_assemblies[a].Contains(name))
                 return true;
             return false;
@@ -997,6 +1097,9 @@ namespace PascalABCCompiler.NetHelper
 		{
 			namespaces.TryGetValue(name, out var t);
 			full_ns = name;
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.HasNamespace(name) == true) return true;
+#endif
 			if (t != null)
 			{
                 if (PABCSystemType != null && t.Assembly == PABCSystemType.Assembly && !UsePABCRtl)
@@ -1044,6 +1147,9 @@ namespace PascalABCCompiler.NetHelper
         }
 
         public static IEnumerable<MemberInfo> GetExtensionMethods(Type t)
+            => GetExtensionMethods(t, null);
+
+        public static IEnumerable<MemberInfo> GetExtensionMethods(Type t, string requestedName)
         {
             List<MethodInfo> meths = null;
             if (SystemCoreAssembly == null || !cur_used_assemblies.Contains(SystemCoreAssembly))
@@ -1051,20 +1157,30 @@ namespace PascalABCCompiler.NetHelper
             if (type_extensions.TryGetValue(t, out meths) || t.IsGenericType && type_extensions.TryGetValue(t.GetGenericTypeDefinition(), out meths))
             {
                 //return meths.ToArray();
+                meths = new List<MethodInfo>(meths);
             }
             else
             {
                 meths = new List<MethodInfo>();
             }
             //meths = new List<MethodInfo>();
+#if PABCNET_MODERN
+            if (t.IsArray && generic_array_type_extensions.TryGetValue(t.GetArrayRank(), out var arrayMethods))
+                meths.AddRange(arrayMethods);
+#endif
             Type[] tt = t.GetInterfaces();
             for (int i = 0; i < tt.Length; i++)
             {
                 meths.AddRange((MethodInfo[])GetExtensionMethodsNoRecursive(tt[i]));
             }
             if (t.BaseType != null)
-                meths.AddRange((MethodInfo[])GetExtensionMethods(t.BaseType));
-            return meths.ToArray();
+                meths.AddRange((MethodInfo[])GetExtensionMethods(t.BaseType, requestedName));
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current is WpfTypeIndex index)
+                foreach (var method in index.Methods(t, requestedName))
+                    if (!meths.Contains(method)) meths.Add(method);
+#endif
+            return meths.FindAll(method => IsExtensionAssemblyAvailable(method.DeclaringType.Assembly)).ToArray();
 
         }
 
@@ -1073,7 +1189,7 @@ namespace PascalABCCompiler.NetHelper
             List<MethodInfo> meths = null;
             if (type_extensions.TryGetValue(t, out meths) || t.IsGenericType && type_extensions.TryGetValue(t.GetGenericTypeDefinition(), out meths))
             {
-                return meths.ToArray();
+                return meths.FindAll(method => IsExtensionAssemblyAvailable(method.DeclaringType.Assembly)).ToArray();
             }
             return new List<MethodInfo>().ToArray();
         }
@@ -1208,6 +1324,9 @@ namespace PascalABCCompiler.NetHelper
 		
 		public static string[] GetNamespaces(Assembly a)
 		{
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.GetNamespaces(a) is string[] names) return names;
+#endif
 			var ht = namespace_assemblies[a];
 			List<string> lst = new List<string>();
 			foreach (string s in ht)
@@ -1237,134 +1356,137 @@ namespace PascalABCCompiler.NetHelper
             return false;
         }
 
-		public static List<MemberInfo> GetMembers(Type t, string name)
-		{
-            Dictionary<string, List<MemberInfo>> mht = null;
-            if (members.TryGetValue(t, out mht))
+        public static List<MemberInfo> GetMembers(Type t, string name)
+        {
+            if (!members.TryGetValue(t, out var table))
             {
-                List<MemberInfo> mis2 = null;
-
-                if (!mht.TryGetValue(name, out mis2))
-                {
-                    return EmptyMemberInfoList;
-                }
-                return mis2;
-            }
-            else
-			{
-                BindingFlags bf = BindingFlags.FlattenHierarchy | BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
-				MemberInfo[] mis;
+                BindingFlags flags = BindingFlags.FlattenHierarchy | BindingFlags.Public |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+                var reflectedMembers = new List<MemberInfo>();
                 if (t.IsInterface)
                 {
-                    List<Type> all_interfaces = new List<Type>();
-                    FormBaseInterfacesList(t, all_interfaces);
-                    List<MemberInfo> mem_info = new List<MemberInfo>();
-                    foreach (Type interf in all_interfaces)
-                    {
-                        mem_info.AddRange(interf.GetMembers(bf));
-                    }
-                    mem_info.AddRange(typeof(object).GetMembers(bf));
-                    mis = mem_info.ToArray();
+                    var interfaces = new List<Type>();
+                    FormBaseInterfacesList(t, interfaces);
+                    foreach (Type intf in interfaces)
+                        reflectedMembers.AddRange(intf.GetMembers(flags));
+                    reflectedMembers.AddRange(typeof(object).GetMembers(flags));
                 }
                 else
+                    reflectedMembers.AddRange(t.GetMembers(flags));
+
+                table = new Dictionary<string, List<MemberInfo>>(StringComparer.CurrentCultureIgnoreCase);
+                foreach (MemberInfo member in reflectedMembers)
                 {
-                    mis = t.GetMembers(bf);
+                    if (!table.TryGetValue(member.Name, out var list))
+                    {
+                        list = new List<MemberInfo>();
+                        table.Add(member.Name, list);
+                    }
+                    list.Add(member);
                 }
-                //(ssyy) DarkStar, что за предупреждение по следующей строке?
-				var ht = new Dictionary<string,List<MemberInfo>>(StringComparer.CurrentCultureIgnoreCase);
-                //(ssyy) DarkStar, может быть эффективнее слить следующие 2 цикла в один?
-                foreach (MemberInfo mi2 in mis)
-                {
-                    //Console.WriteLine(mi2.Name.ToLower());
-                    string s = mi2.Name;//.ToLower();
-                    if (!ht.ContainsKey(s))
-                        ht[s] = new List<MemberInfo>();
-                }
-				foreach (MemberInfo mi in mis)
-				{
-                    ht[mi.Name].Add(mi);
-				}
                 if (ExtensionAttributeType != null)
                 {
-                    List<MethodInfo> meths = null;
-                    Type tmp_t = t;
-                    if (tmp_t.IsArray)
-                        arrays_with_extension_methods[tmp_t] = tmp_t;
-                    if (tmp_t.IsGenericTypeDefinition)
-                        generics_with_extension_methods[tmp_t] = tmp_t;
+                    if (t.IsArray)
+                        arrays_with_extension_methods[t] = t;
+                    if (t.IsGenericTypeDefinition)
+                        generics_with_extension_methods[t] = t;
                     cached_type_extensions.Add(t);
-                    while (tmp_t != null)
-                    {
-                        List<MethodInfo> meths1 = null;
-                        List<MethodInfo> meths2 = null;
-                        List<MethodInfo> meths3 = generic_parameter_type_extensions;
-                        if (tmp_t.IsGenericType && !tmp_t.IsGenericTypeDefinition)
-                            type_extensions.TryGetValue(tmp_t.GetGenericTypeDefinition(), out meths1);
-                        if (tmp_t.IsArray)
-                            generic_array_type_extensions.TryGetValue(tmp_t.GetArrayRank(), out meths2);
-                        if (type_extensions.TryGetValue(tmp_t, out meths) || meths1 != null || meths2 != null || meths3 != null)
-                        {
-                            List<MethodInfo> all_meths = new List<MethodInfo>();
-                            if (meths != null)
-                                all_meths.AddRange(meths);
-                            if (meths1 != null)
-                                all_meths.AddRange(meths1);
-                            if (meths2 != null)
-                                all_meths.AddRange(meths2);
-                            if (meths3 != null)
-                                all_meths.AddRange(meths3);
-                            foreach (MethodInfo mi in all_meths)
-                            {
-                                if (cur_used_assemblies.Contains(mi.DeclaringType.Assembly))
-                                {
-                                    List<MemberInfo> al = null;
-                                    string s = StringConstants.GetNETOperName(mi.Name);
-                                    if (s == null)
-                                        s = mi.Name;
-                                    if (!ht.TryGetValue(s, out al))
-                                    {
-                                        al = new List<MemberInfo>();
-                                        ht[s] = al;
-                                    }
-                                    al.Insert(0, mi);
-                                }
-                            }
-                        }
-                        tmp_t = tmp_t.BaseType;
-                    }
-                    
-                    Type[] intfs = t.GetInterfaces();
-                    foreach (Type intf_t in intfs)
-                    {
-                        Type tmp = intf_t;
-                        if (tmp.IsGenericType)
-                            tmp = tmp.GetGenericTypeDefinition();
-                        if (type_extensions.TryGetValue(tmp, out meths))
-                        {
-                            foreach (MethodInfo mi in meths)
-                            {
-                                if (cur_used_assemblies.Contains(mi.DeclaringType.Assembly))
-                                {
-                                    List<MemberInfo> al = null;
-                                    if (!ht.TryGetValue(mi.Name, out al))
-                                    {
-                                        al = new List<MemberInfo>();
-                                        ht[mi.Name] = al;
-                                    }
-                                    al.Insert(0,mi);
-                                }
-                            }
-                        }
-                    }
+                    AddKnownExtensionMembers(t, table);
                 }
-				members[t] = ht;
-                List<MemberInfo> lst = null;
-				if (!ht.TryGetValue(name, out lst)) 
-                    return EmptyMemberInfoList;	
-				return lst;
-			}
-			
-		}
+                members[t] = table;
+            }
+            var result = table.TryGetValue(name, out var candidates)
+                ? FilterCurrentMembers(candidates) : EmptyMemberInfoList;
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current is WpfTypeIndex index)
+            {
+                List<MemberInfo> combined = null;
+                foreach (var extension in index.Methods(t, name))
+                {
+                    combined ??= new List<MemberInfo>(result);
+                    if (!combined.Contains(extension)) combined.Add(extension);
+                }
+                if (combined != null) return combined;
+            }
+#endif
+            return result;
+        }
+
+        // This table is metadata, not the result for a particular compilation.
+        // Keep all known extensions; reference changes only affect lookup filtering.
+        private static void AddKnownExtensionMembers(Type receiver, Dictionary<string, List<MemberInfo>> table)
+        {
+            for (Type current = receiver; current != null; current = current.BaseType)
+            {
+                if (type_extensions.TryGetValue(current, out var methods))
+                    AddExtensionMembers(table, methods);
+                if (current.IsGenericType && !current.IsGenericTypeDefinition &&
+                    type_extensions.TryGetValue(current.GetGenericTypeDefinition(), out methods))
+                    AddExtensionMembers(table, methods);
+                if (current.IsArray &&
+                    generic_array_type_extensions.TryGetValue(current.GetArrayRank(), out methods))
+                    AddExtensionMembers(table, methods);
+            }
+            AddExtensionMembers(table, generic_parameter_type_extensions);
+            foreach (Type intf in receiver.GetInterfaces())
+            {
+                Type key = intf.IsGenericType ? intf.GetGenericTypeDefinition() : intf;
+                if (type_extensions.TryGetValue(key, out var methods))
+                    AddExtensionMembers(table, methods);
+            }
+        }
+
+        private static void AddExtensionMembers(Dictionary<string, List<MemberInfo>> table, IEnumerable<MethodInfo> methods)
+        {
+            foreach (MethodInfo method in methods)
+            {
+                string name = StringConstants.GetNETOperName(method.Name) ?? method.Name;
+                if (!table.TryGetValue(name, out var candidates))
+                {
+                    candidates = new List<MemberInfo>();
+                    table.Add(name, candidates);
+                }
+                if (!candidates.Contains(method))
+                    candidates.Insert(0, method);
+            }
+        }
+
+        private static bool IsExtensionAssemblyAvailable(Assembly assembly)
+        {
+            return cur_used_assemblies.Contains(assembly) &&
+                (UsePABCRtl || PABCSystemType == null || assembly != PABCSystemType.Assembly);
+        }
+
+        private static bool IsMemberAvailable(MemberInfo member)
+        {
+            Assembly assembly = member.DeclaringType?.Assembly;
+            if (assembly == null)
+                return true;
+            if (!UsePABCRtl && PABCSystemType != null && assembly == PABCSystemType.Assembly)
+                return false;
+            // Ordinary inherited members may come from a transitive dependency.
+            // Only extension methods require their declaring assembly to be a reference.
+            return cur_used_assemblies.Contains(assembly) ||
+                !(member is MethodInfo method) || !IsExtensionMethod(method);
+        }
+
+        private static List<MemberInfo> FilterCurrentMembers(List<MemberInfo> candidates)
+        {
+            List<MemberInfo> visible = null;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (IsMemberAvailable(candidates[i]))
+                {
+                    if (visible != null)
+                        visible.Add(candidates[i]);
+                }
+                else if (visible == null)
+                    visible = candidates.GetRange(0, i);
+            }
+            // No allocation when every candidate is available. Never mutate the cache.
+            return visible ?? candidates;
+        }
+
 
         private static List<MemberInfo> EmptyMemberInfoList = new List<MemberInfo>();
 
@@ -1499,9 +1621,9 @@ namespace PascalABCCompiler.NetHelper
         	if (name == null) return null;
 			if (name == StringConstants.assign_name) return null;
             string s = StringConstants.GetNETOperName(name);
+            bool standardOperator = s != null && IsStandType(t);
 			if (s != null) 
 			{
-				if (IsStandType(t)) return null;
 				name = s;
 			}
 			List<SymbolInfo> sil=null;
@@ -1522,6 +1644,8 @@ namespace PascalABCCompiler.NetHelper
 
             foreach (MemberInfo mi in mis)
             {
+                if (standardOperator && (!(mi is MethodInfo method) || !IsExtensionMethod(method)))
+                    continue;
                 if (mi.DeclaringType != null && PABCSystemType != null && mi.DeclaringType.Assembly == PABCSystemType.Assembly && !UsePABCRtl)
                     continue;
             	field_access_level fal = get_access_level(mi);
@@ -1577,10 +1701,12 @@ namespace PascalABCCompiler.NetHelper
             if (name == null) return null;
             if (name == StringConstants.assign_name && !t.IsValueType) return null;
             string s = StringConstants.GetNETOperName(name);
+            // Native primitive operators are supplied by semantic scopes, but
+            // extension operators (e.g. integer * procedure) can come from RTL.
+            bool standardOperator = s != null && IsStandType(t);
             string tmp_name = name;
             if (s != null)
             {
-                if (IsStandType(t)) return null;
                 if (t != NetHelper.PABCSystemType)
                     name = s;
             }
@@ -1620,6 +1746,8 @@ namespace PascalABCCompiler.NetHelper
             }
             foreach (MemberInfo mi in mis)
             {
+                if (standardOperator && (!(mi is MethodInfo method) || !IsExtensionMethod(method)))
+                    continue;
                 if (mi.DeclaringType != null && PABCSystemType != null && mi.DeclaringType.Assembly == PABCSystemType.Assembly && !UsePABCRtl)
                     continue;
                 if (is_visible(mi))
@@ -1716,9 +1844,11 @@ namespace PascalABCCompiler.NetHelper
 
 		public static compiled_variable_definition GetFieldNode(FieldInfo pi)
 		{
-            compiled_variable_definition cpn = field_nodes[pi] as compiled_variable_definition;
-			if (cpn != null) 
+            compiled_variable_definition cpn;
+			if ( field_nodes.TryGetValue(pi, out var existingNode) ) 
 			{
+                cpn = (compiled_variable_definition)existingNode;
+
 				if (cpn.type is compiled_type_node)
 				return cpn;
 				if (PascalABCCompiler.TreeConverter.compilation_context.instance != null && PascalABCCompiler.TreeConverter.compilation_context.instance.syntax_tree_visitor.CompiledUnit != null && PascalABCCompiler.TreeConverter.compilation_context.instance.converted_namespace != null)
@@ -1840,12 +1970,13 @@ namespace PascalABCCompiler.NetHelper
         }
         public static compiled_class_constant_definition GetConstantFieldNode(FieldInfo fi)
         {
-            compiled_class_constant_definition cccd = field_nodes[fi] as compiled_class_constant_definition;
-            if (cccd != null) return cccd;
+            if ( field_nodes.TryGetValue(fi, out var existingNode) )
+                return (compiled_class_constant_definition)existingNode;
+
             constant_node cn = CreateConstantNode(fi.GetRawConstantValue());
             if (cn == null)
                 return null;
-            cccd = new compiled_class_constant_definition(fi, cn);
+            var cccd = new compiled_class_constant_definition(fi, cn);
             field_nodes[fi] = cccd;
             return cccd;
         }
@@ -1865,12 +1996,10 @@ namespace PascalABCCompiler.NetHelper
 
         public static compiled_event GetEvent(EventInfo ei)
         {
-            compiled_event ce = field_nodes[ei] as compiled_event;
-            if (ce != null)
-            {
-                return ce;
-            }
-            ce = new compiled_event(ei);
+            if ( field_nodes.TryGetValue(ei, out var existingNode) )
+                return (compiled_event)existingNode;
+
+            var ce = new compiled_event(ei);
             field_nodes[ei] = ce;
             return ce;
         }
@@ -1949,6 +2078,9 @@ namespace PascalABCCompiler.NetHelper
 
 		public static Type FindType(string name)
 		{
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name) is Type indexed) return indexed;
+#endif
             FoundInfo fi = null;
             if (type_search_cache.TryGetValue(name, out fi))
             {
@@ -1958,18 +2090,16 @@ namespace PascalABCCompiler.NetHelper
                 if (ti != null)
                     return ti.type;
             }
-			TypeInfo t = (TypeInfo)types[name];
-			if (t != null)
+
+			if (types.TryGetValue(name, out var temp) && temp is TypeInfo t)
             {
                 fi = new FoundInfo(true, t);
                 type_search_cache[name] = fi;
                 return t.type;
             }
-            else
-            {
-                fi = new FoundInfo(false);
-                type_search_cache[name] = fi;
-            }
+            else if (temp == null)
+                type_search_cache[name] = new FoundInfo(false);
+            // An indexed list of names is not absence; do not poison scoped lookup.
             
 			return null;
 		}
@@ -1981,8 +2111,7 @@ namespace PascalABCCompiler.NetHelper
 
         public static template_class FindCompiledTemplateType(string name)
         {
-            object o = compiled_pascal_types[name];
-            if (o != null)
+            if ( compiled_pascal_types.TryGetValue(name, out object o) )
             {
                 template_class tc = o as template_class;
                 if (tc == null && PascalABCCompiler.TreeConverter.compilation_context.instance != null && PascalABCCompiler.TreeConverter.compilation_context.instance.syntax_tree_visitor.CompiledUnit != null && PascalABCCompiler.TreeConverter.compilation_context.instance.converted_namespace != null)
@@ -2003,8 +2132,7 @@ namespace PascalABCCompiler.NetHelper
 
         public static type_node FindCompiledPascalType(string name)
         {
-            object o = compiled_pascal_types[name];
-            if (o != null)
+            if ( compiled_pascal_types.TryGetValue(name, out object o) )
             {
                 type_node tn = o as type_node;
                 if (tn == null && PascalABCCompiler.TreeConverter.compilation_context.instance != null && PascalABCCompiler.TreeConverter.compilation_context.instance.syntax_tree_visitor.CompiledUnit != null && PascalABCCompiler.TreeConverter.compilation_context.instance.converted_namespace != null)
@@ -2052,6 +2180,9 @@ namespace PascalABCCompiler.NetHelper
 		
 		public static Type FindType(string name, PascalABCCompiler.TreeRealization.using_namespace_list _unar)
         {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name, _unar) is Type indexed) return indexed;
+#endif
             FoundInfo fi = null;
             if (type_search_cache.TryGetValue(name, out fi))
             {
@@ -2062,7 +2193,7 @@ namespace PascalABCCompiler.NetHelper
                     if (cur_used_assemblies.Contains(ti.type.Assembly))
                         return ti.type;
             }
-            object o = types[name];
+            types.TryGetValue(name, out object o);
             if (o == null)
             {
                 type_search_cache[name] = new FoundInfo(false);
@@ -2151,7 +2282,7 @@ namespace PascalABCCompiler.NetHelper
             }
             for (int i = 0; i < _unar.Count; i++)
             {
-                o = types[_unar[i].namespace_name + "." + name];
+                types.TryGetValue(_unar[i].namespace_name + "." + name, out o);
                 if (o == null)
                     continue;
                 if (o is TypeInfo)
@@ -2174,13 +2305,18 @@ namespace PascalABCCompiler.NetHelper
 		public static void AddType(string name, Type t)
 		{
 			types[name] = new TypeInfo(t, t.FullName);
+            ClearTypeSearchMisses(name);
             AddGenericInfo(t);
 		}
 		
 		public static Type FindTypeOrCreate(string name)
 		{
-			TypeInfo ti = types[name] as TypeInfo;
-			if (ti != null /*&& cur_used_assemblies.ContainsKey(t.Assembly)*/) return ti.type;
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.Find(name) is Type indexed) return indexed;
+#endif
+            types.TryGetValue(name, out var tempTI);
+
+			if (tempTI is TypeInfo ti /*&& cur_used_assemblies.ContainsKey(t.Assembly)*/) return ti.type;
 			//ivan added - runtime types adding
 			Type t = Type.GetType(name, false, true);
             if (t == null)
@@ -2192,6 +2328,7 @@ namespace PascalABCCompiler.NetHelper
             if (t != null)
             {
                 types[name] = new TypeInfo(t, t.FullName);
+                ClearTypeSearchMisses(name);
                 AddGenericInfo(t);
             }
 			return t;
@@ -2215,29 +2352,62 @@ namespace PascalABCCompiler.NetHelper
 			ns_types[name] = typs;
 		}
 		
+        public static bool HasAmbiguousTypeName(Type type)
+            => HasAmbiguousTypeName(type.Name, (type.IsGenericType ? type.GetGenericTypeDefinition() : type).FullName);
+
+        internal static bool HasAmbiguousTypeName(string name, string fullName)
+        {
+#if PABCNET_MODERN
+            if (WpfTypeIndex.Current?.IsAmbiguous(name, fullName) == true)
+                return true;
+#endif
+            if (!types.TryGetValue(name, out var value))
+                return false;
+
+            if (value is List<TypeInfo> candidates)
+                return candidates.Exists(candidate => IsConflictingTypeName(fullName, candidate.type));
+            return value is TypeInfo candidateInfo && IsConflictingTypeName(fullName, candidateInfo.type);
+        }
+
+        private static bool IsConflictingTypeName(string fullName, Type candidate)
+        {
+            return cur_used_assemblies.Contains(candidate.Assembly) &&
+                !string.Equals(fullName, candidate.FullName, StringComparison.OrdinalIgnoreCase);
+        }
+
 		public static Type[] FindTypesInNamespace(string name)
 		{
-			List<Type> lst = new List<Type>();
-			if ( ns_types.TryGetValue(name, out var typs) )
-				return typs;
-			foreach (string s in types.Keys)
-			{
-				TypeInfo ti = types[s] as TypeInfo;
-				if (ti != null)
-				if (string.Compare(ti.type.Namespace,name, true) == 0)
-				{
-					lst.Add(ti.type);
-				}
-			}
-			if (lst.Count == 0) 
-			{
-				AddTypeToNamespace(name,new Type[0]);
-				return null;
-			}
-			typs = lst.ToArray();
-			AddTypeToNamespace(name,typs);
-			return typs;
+			if (!ns_types.TryGetValue(name, out var typs))
+            {
+                var foundTypes = new HashSet<Type>();
+                foreach (object value in types.Values)
+                {
+                    if (value is TypeInfo typeInfo)
+                        AddTypeFromNamespace(foundTypes, typeInfo.type, name);
+                    else if (value is List<TypeInfo> typeInfos)
+                        foreach (TypeInfo item in typeInfos)
+                            AddTypeFromNamespace(foundTypes, item.type, name);
+                }
+
+                typs = new Type[foundTypes.Count];
+                foundTypes.CopyTo(typs);
+                AddTypeToNamespace(name, typs);
+            }
+
+            var visibleTypes = new List<Type>();
+            foreach (Type type in typs)
+                if (cur_used_assemblies == null || cur_used_assemblies.Contains(type.Assembly))
+                    visibleTypes.Add(type);
+
+			return visibleTypes.Count == 0 ? null : visibleTypes.ToArray();
 		}
+
+        private static void AddTypeFromNamespace(HashSet<Type> result, Type type, string namespaceName)
+        {
+            if (type != null && string.Equals(type.Namespace, namespaceName,
+                StringComparison.CurrentCultureIgnoreCase))
+                result.Add(type);
+        }
 		
 		public static string[] FindSubNamespaces(string name)
 		{
@@ -2251,6 +2421,9 @@ namespace PascalABCCompiler.NetHelper
                 }
 					
 			}
+#if PABCNET_MODERN
+            WpfTypeIndex.Current?.AddChildren(name, lst);
+#endif
 			if (lst == null) return null;
 			return lst.ToArray();
 		}

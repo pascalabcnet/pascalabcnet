@@ -1,0 +1,6 @@
+﻿# Встроенный тип object (System.Object) в аннотациях параметров, возвращаемого значения и переменных
+def identity(x: object) -> object:
+    return x
+
+y: object = identity(42)
+print(y)

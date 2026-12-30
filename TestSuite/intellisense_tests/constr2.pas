@@ -7,12 +7,12 @@
    
   end;
 
-static constructor t1.Create{@static constructor t1();@};
+static constructor t1.Create{@static constructor t1;@};
 begin
   
 end;
 
-constructor t1.Create{@constructor t1();@};
+constructor t1.Create{@constructor t1;@};
 begin
   
 end;

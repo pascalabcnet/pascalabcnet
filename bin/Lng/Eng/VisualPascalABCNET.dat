@@ -194,6 +194,7 @@ AT_DLL=DLL
 RUN_DLL_WARNING_TEXT=Cannot run DLL
 
 RUN_PCU_WARNING_TEXT=Cannot run compiled unit
+COMPILE_LIBRARY_SOURCE_WARNING_TEXT=Sources in LibSource are provided for browsing. Select your program to compile it.
 
 SAVE_CHANGES_IN_FILE{0}=Save changes in file '{0}' ?
 SAVE_CHANGES_IN_PROJECT{0}=Save changes in project '{0}' ?
@@ -217,7 +218,7 @@ FTS_LOADING=Loading...
 FTS_KILLPROCESS=Kill process...
 FTS_CANCELLOADING=Abort loading...
 
-ER_NUM=
+ER_NUM=№
 ER_LINE=Line
 ER_FILE=File Name
 ER_DESCRIPTION=Description
@@ -352,9 +353,9 @@ UPDATE_CHECK_ERROR=An error occurred while checking for updates
 UPDATE_CHECK=Checking for updates
 PABC_DOWNLOAD_PAGE=http://pascalabc.net/en/download
 M_CHECKUPDATES=Check for updates
-FRAMEWORK_DOWNLOAD_PAGE=https://www.microsoft.com/en-US/download/details.aspx?id=56116
+FRAMEWORK_DOWNLOAD_PAGE=https://dotnet.microsoft.com/download/dotnet-framework/net472
 DOTNET_UPDATE_CHECK=Checking for updates of .NET Framework
-DOTNET_AVAILABLE=New version of .NET Framework is available(.NET Framework 4.7.1). Do you want to visit the download page?
+DOTNET_AVAILABLE=New version of .NET Framework is available (.NET Framework 4.7.2). Do you want to visit the download page?
 //Options
 %PREFIX%=VP_OC_VIEWOPTIONS_
 NAME=General
@@ -428,7 +429,7 @@ DEVELOPERS=Lead Developer
 DEVELOPERS1=Ivan Bondarev (SFedU, Germany)
 DEVELOPERS2=
 DEVELOPERS3=
-MADEIN=Russia, SFedU, mechmath; Germany
+MADEIN=Russia, Southern Federal University, MechMath
 CORE=Core:
 VISUAL=Visual:
 COMPONENTS=Components
@@ -482,6 +483,7 @@ OPERATOR_{0}_NOT_IN_TYPE=Cannot apply operator '{0}' to this type
 WRONG_NUMBER_ARGUMENTS_IN_{0}=Invalid number of arguments in the call '{0}'
 WRONG_TYPE_OF_ARGUMENT_IN_{0}=Invalid argument type in the call '{0}'
 UNKNOWN_NAME_{0}=Undefined name '{0}'
+OBJECT_METHOD_CALL_IN_WATCH=Method calls are not supported
 WRONG_TYPE_IN_INDEXER=Invalid type in indexer expression
 WRONG_INDEXERS_NUMBER=Invalid number of indexers
 NO_INDEXER_PROPERTY=Expression hasn't indexer property
@@ -492,6 +494,7 @@ INVALID_EXPRESSION_TYPE_IN_DIAPASON=Invalid expression type in subrange
 NO_SUITABLE_METHOD=No suitable method for such arguments
 
 %PREFIX%=DEBUG_VIEW_
+MORE_ELEMENTS=Show more…
 RAW_VIEW=Raw view
 BASE=Base
 MODULE=Globals

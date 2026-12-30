@@ -13,7 +13,8 @@ using PascalABCCompiler.TreeConverter;
 using PascalABCCompiler.TreeRealization;
 //using SymbolTable;
 using PascalABCCompiler.PCU;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using Languages.Facade;
 
 namespace CodeCompletion
 {
@@ -26,6 +27,7 @@ namespace CodeCompletion
 		private BinaryReader br;
 		private bool readDebugInfo;
 		private PCUFile pcu_file = new PCUFile();
+        private (int UnitId, string SourceName, string PublicName)[] reexports;
 		private SymScope root_scope;
 		private SymScope cur_scope;
 		private int ext_pos;
@@ -35,6 +37,38 @@ namespace CodeCompletion
 		private Hashtable ext_members = new Hashtable();
 		
 		private static Hashtable unit_cache = new Hashtable(CaseInsensitiveHashCodeProvider.Default, CaseInsensitiveComparer.Default);
+
+#if PABCNET_MODERN
+        internal IReadOnlyList<string> PreparedReferencePaths;
+        private readonly List<PascalABCCompiler.SyntaxTree.compiler_directive> referenceDirectives =
+            new List<PascalABCCompiler.SyntaxTree.compiler_directive>();
+
+        internal static List<PascalABCCompiler.SyntaxTree.compiler_directive> ReadReferenceDirectives(string path, out string[] modules)
+        {
+            var reader = new IntellisensePCUReader { FileName = path, unit_name = Path.GetFileNameWithoutExtension(path) };
+            using (reader.fs = File.OpenRead(path))
+            using (reader.br = new BinaryReader(reader.fs))
+            {
+                reader.ReadPCUHeader();
+                modules = reader.pcu_file.incl_modules;
+                return reader.referenceDirectives;
+            }
+        }
+
+        private string ResolvePreparedAssembly(string name)
+        {
+            if (PreparedReferencePaths != null)
+                foreach (string path in PreparedReferencePaths)
+                    if (string.Equals(AssemblyName.GetAssemblyName(path).Name, name, StringComparison.OrdinalIgnoreCase))
+                        return path;
+            return Compiler.GetReferenceFileName(name + ".dll", Path.GetDirectoryName(FileName));
+        }
+
+        public static void ReleaseReferenceGeneration()
+        {
+            unit_cache.Clear();
+        }
+#endif
 		
 		public IntellisensePCUReader()
 		{
@@ -60,6 +94,8 @@ namespace CodeCompletion
             	cur_scope = root_scope;
             	AddReferencedAssemblies();
             	ReadInterfacePart();
+                ReadInterfaceTypeSynonyms();
+                ReadReexports();
             	fs.Close();
 			}
 			catch (Exception e)
@@ -105,9 +141,8 @@ namespace CodeCompletion
 		{
             if (!ReadPCUHead(pcu_file, br) || PCUFile.SupportedVersion != pcu_file.Version)
                 InvalidUnitDetected();
-            if(pcu_file.IncludeDebugInfo)
-                pcu_file.SourceFileName = br.ReadString();
-            else
+            pcu_file.SourceFileName = br.ReadString();
+            if (string.IsNullOrEmpty(pcu_file.SourceFileName))
                 pcu_file.SourceFileName = Path.GetFileNameWithoutExtension(FileName);
 
             pcu_file.languageName = br.ReadString();
@@ -121,6 +156,8 @@ namespace CodeCompletion
                 pcu_file.names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.names[i].special_scope = br.ReadByte();
                 pcu_file.names[i].always_restore = br.ReadBoolean();
+                br.ReadByte(); // DeclarationKind
+                br.ReadUInt64(); // DeclarationHash
             }
             //ssyy
             num_names = br.ReadInt32();
@@ -132,13 +169,18 @@ namespace CodeCompletion
                 pcu_file.implementation_names[i].symbol_kind = (symbol_kind)br.ReadByte();
                 pcu_file.implementation_names[i].special_scope = br.ReadByte();
                 pcu_file.implementation_names[i].always_restore = br.ReadBoolean();
+                br.ReadByte(); // DeclarationKind
+                br.ReadUInt64(); // DeclarationHash
             }
             //\ssyy
 			int num_incl = br.ReadInt32();
 			pcu_file.incl_modules = new string[num_incl];
 			for (int i=0; i<num_incl; i++)
 			{
-				pcu_file.incl_modules[i] = br.ReadString();
+                string dependency = br.ReadString();
+                // Link-only dependencies carry a NUL prefix in the PCU header.
+                pcu_file.incl_modules[i] = dependency.Length != 0 && dependency[0] == '\0'
+                    ? dependency.Substring(1) : dependency;
 			}
 			int num_used_ns = br.ReadInt32();
 			pcu_file.used_namespaces = new string[num_used_ns];
@@ -148,6 +190,12 @@ namespace CodeCompletion
 			}
             //ssyy
             pcu_file.interface_uses_count = br.ReadInt32();
+#if PABCNET_MODERN
+            br.ReadInt32(); // SourceInterfaceUsesCount
+            int interfacePackageAssemblyCount = br.ReadInt32();
+            for (int i = 0; i < interfacePackageAssemblyCount; i++)
+                br.ReadString();
+#endif
             //\ssyy
 			int num_ref_ass = br.ReadInt32();
 			pcu_file.ref_assemblies = new string[num_ref_ass];
@@ -160,8 +208,13 @@ namespace CodeCompletion
             //pcu_file.compiler_directives = new List<compiler_directive>();
             for (int i = 0; i < num_directives; i++)
             {
-                br.ReadString(); 
-                br.ReadString(); 
+#if PABCNET_MODERN
+                referenceDirectives.Add(new PascalABCCompiler.SyntaxTree.compiler_directive(
+                    new token_info(br.ReadString()), new token_info(br.ReadString())));
+#else
+                br.ReadString();
+                br.ReadString();
+#endif
                 ReadDebugInfo();
             }
 
@@ -169,9 +222,15 @@ namespace CodeCompletion
 			ext_pos = (int)br.BaseStream.Position;
 			pcu_file.imp_entitles = new ImportedEntity[num_imp_entity];
 			br.BaseStream.Seek(num_imp_entity*ImportedEntity.GetClassSize(),SeekOrigin.Current);
+            int hashCount = br.ReadInt32();
+            if (hashCount < 0 || hashCount > 2L * num_imp_entity ||
+                hashCount > (br.BaseStream.Length - br.BaseStream.Position) / sizeof(ulong))
+                InvalidUnitDetected();
+            br.BaseStream.Seek((long)hashCount * sizeof(ulong), SeekOrigin.Current);
 
             pcu_file.interface_synonyms_offset = br.ReadInt32();
             pcu_file.implementation_synonyms_offset = br.ReadInt32();
+            reexports = PCUFile.ReadReexports(br);
 
             br.ReadInt32();
             br.ReadInt32();
@@ -202,6 +261,50 @@ namespace CodeCompletion
 			}
 		}
 		
+        private void ReadInterfaceTypeSynonyms()
+        {
+            br.BaseStream.Position = start_pos + pcu_file.interface_synonyms_offset;
+            int count = br.ReadInt32();
+            for (int i = 0; i < count; i++)
+            {
+                string name = br.ReadString();
+                long lengthPosition = br.BaseStream.Position;
+                long next = lengthPosition + br.ReadInt32();
+                try
+                {
+                    var type = GetTypeReference();
+                    if (type != null)
+                        root_scope.AddName(name, new TypeSynonim(new SymInfo(name, type.si.kind, name), type, type.generic_params)
+                        {
+                            declaringUnit = root_scope, topScope = root_scope
+                        });
+                }
+                finally { br.BaseStream.Position = next; }
+            }
+        }
+
+        private void ReadReexports()
+        {
+            if (reexports.Length == 0)
+                return;
+            var language = LanguageProvider.Instance.SelectLanguageByName(pcu_file.languageName);
+            var destination = (InterfaceUnitScope)root_scope;
+            foreach (var entry in reexports)
+            {
+                if (entry.UnitId < 0 || entry.UnitId >= pcu_file.incl_modules.Length)
+                    continue;
+                string path = DomSyntaxTreeVisitor.FindPCUFileName(pcu_file.incl_modules[entry.UnitId], dir, language);
+                if (path == null)
+                    continue;
+                var reader = new IntellisensePCUReader();
+#if PABCNET_MODERN
+                reader.PreparedReferencePaths = PreparedReferencePaths;
+#endif
+                if (reader.GetUnit(path) is InterfaceUnitScope source)
+                    destination.AddReexport(source, entry.SourceName, entry.PublicName);
+            }
+        }
+
 		private void ReadDebugInfo()
 		{
             if (pcu_file.IncludeDebugInfo)
@@ -286,6 +389,7 @@ namespace CodeCompletion
 			bool in_scope = false;
             if (name != null) in_scope = true;
             bool is_interface = br.ReadBoolean();                        
+            br.ReadInt32(); // entity index
             if (is_interface)//ïðîïóñêàåì ôëàã - èíòåðôåéñíîñòè
             {
                 name = GetString(br.ReadInt32());
@@ -298,19 +402,34 @@ namespace CodeCompletion
             //ssyy
             //×èòàåì, ÿâëÿåòñÿ ëè òèï èíòåðôåéñîì
             bool type_is_interface = (br.ReadByte() == 1);
+            br.ReadBoolean(); // class flag
 
             //×èòàåì, ÿâëÿåòñÿ ëè òèï äåëåãàòîì
             bool type_is_delegate = (br.ReadByte() == 1);
             //\ssyy
 			
             bool type_is_generic_definition = (br.ReadByte() == 1);
-            
+            var genericNames = new List<string>();
             if (type_is_generic_definition)
             {
-            	throw new Exception();
+                int count = br.ReadInt32();
+                for (int i = 0; i < count; i++)
+                    genericNames.Add(br.ReadString());
+            }
+            var tsk = (PascalABCCompiler.SemanticTree.type_special_kind)br.ReadByte();
+            SymbolKind kind = type_is_interface ? SymbolKind.Interface : type_is_delegate ? SymbolKind.Delegate :
+                tsk == PascalABCCompiler.SemanticTree.type_special_kind.record ? SymbolKind.Struct : SymbolKind.Class;
+            if (type_is_generic_definition)
+            {
+                // A base type or constraint can refer back to the generic parameters of this type.
+                ctn = new TypeScope(kind, cur_scope, null);
+                ctn.si.name = name;
+                foreach (string parameter in genericNames)
+                    ctn.AddGenericParameter(parameter, null);
+                AddMember(ctn, offset);
             }
             TypeScope base_type = GetTypeReference();
-            bool is_value_type = br.ReadBoolean();
+            br.ReadBoolean(); // value type flag
 
             //ssyy
             //×èòàåì ïîääåðæèâàåìûå èíòåðôåéñû
@@ -324,22 +443,35 @@ namespace CodeCompletion
 			object low_val=null;
 			object upper_val=null;
             PascalABCCompiler.SemanticTree.type_access_level tal = (PascalABCCompiler.SemanticTree.type_access_level)br.ReadByte();
-            PascalABCCompiler.SemanticTree.type_special_kind tsk = (PascalABCCompiler.SemanticTree.type_special_kind)br.ReadByte();
             bool is_sealed = br.ReadBoolean();
             bool is_abstract = br.ReadBoolean();
+            bool is_static = br.ReadBoolean();
+            br.ReadBoolean(); // partial flag
             if (tsk == PascalABCCompiler.SemanticTree.type_special_kind.diap_type)
             {
             	low_val = CreateExpression();
             	upper_val = CreateExpression();
             }
+
+            foreach (string parameter in genericNames)
+            {
+                br.ReadByte(); // generic parameter kind
+                GetTypeReference(); // base constraint
+                int count = br.ReadInt32();
+                for (int i = 0; i < count; i++)
+                    GetTypeReference(); // interface constraint
+                br.ReadBoolean(); // requires a default constructor
+            }
 	
             TypeScope element_type = null;
             if (CanReadObject())
                 element_type = GetTypeReference();
-            switch (tsk)
+            if (ctn != null)
+                ctn.baseScope = base_type;
+            else switch (tsk)
             {
-            	case PascalABCCompiler.SemanticTree.type_special_kind.none_kind : ctn = new TypeScope(SymbolKind.Class,cur_scope,base_type); break;
-            	case PascalABCCompiler.SemanticTree.type_special_kind.record : ctn = new TypeScope(SymbolKind.Struct,cur_scope,base_type); break;
+                case PascalABCCompiler.SemanticTree.type_special_kind.none_kind:
+                case PascalABCCompiler.SemanticTree.type_special_kind.record: ctn = new TypeScope(kind, cur_scope, base_type); break;
             	case PascalABCCompiler.SemanticTree.type_special_kind.array_wrapper : ctn = new ArrayScope(); break;
             	case PascalABCCompiler.SemanticTree.type_special_kind.enum_kind : ctn = new EnumScope(SymbolKind.Enum,cur_scope,base_type); break;
             	case PascalABCCompiler.SemanticTree.type_special_kind.set_type : ctn = new SetScope(element_type); break;
@@ -349,10 +481,12 @@ namespace CodeCompletion
             	case PascalABCCompiler.SemanticTree.type_special_kind.binary_file : ctn = new FileScope(null,null);break;
            		
             }
+            if (ctn == null) return null;
             ctn.declaringUnit = root_scope;
             ctn.si.name = name;
             ctn.is_abstract = is_abstract;
             ctn.is_final = is_sealed;
+            ctn.is_static = is_static;
             AddMember(ctn, offset);
             ctn.elementType = element_type;
 			
@@ -408,9 +542,8 @@ namespace CodeCompletion
             field = new ElementScope(new SymInfo(name, SymbolKind.Field,name),type,cur_scope);
             field.declaringUnit = root_scope;
             AddMember(field, offset);
-            object initv = null;
             if (CanReadObject())
-                initv = CreateExpression();
+                br.ReadInt32(); // initializer expression offset
             br.ReadInt32();
             PascalABCCompiler.SemanticTree.field_access_level fal = (PascalABCCompiler.SemanticTree.field_access_level)br.ReadByte();
             PascalABCCompiler.SemanticTree.polymorphic_state ps = (PascalABCCompiler.SemanticTree.polymorphic_state)br.ReadByte();
@@ -431,7 +564,6 @@ namespace CodeCompletion
             }
            
             //field = new class_field(name,type,cont,ps,fal,loc);
-            field.cnst_val = initv;
             //members[offset] = field;
             AddMember(field, offset);            
             return field;
@@ -491,7 +623,8 @@ namespace CodeCompletion
             bool is_generic = br.ReadBoolean();
             if (is_generic)
             {
-            	throw new NotSupportedException();
+                members.Remove(offset);
+                return null;
             }
             //ssyy
            
@@ -542,11 +675,10 @@ namespace CodeCompletion
             {
                 string name = br.ReadString();
                 int offset = br.ReadInt32();
+                br.ReadBytes(5); // access, symbol kind, node kind, restore flag, static flag
                 SymScope tmp = cur_scope;
                 cur_scope = scope;
                 SymScope ss = CreateInterfaceInClassMember(name,offset);
-                br.ReadByte();
-                br.ReadByte();
                 if (ht.ContainsKey(name) && ss is ProcScope)
                 {
                 	(ht[name] as ProcScope).nextProc = ss as ProcScope;
@@ -564,18 +696,19 @@ namespace CodeCompletion
 		
 		private ProcScope CreateInterfaceNamespaceFunction(string name, int offset)
 		{
-			//Console.WriteLine(name);
+			if (members[offset] is ProcScope cached)
+				return cached;
 			ProcScope cnfn = new ProcScope(name,cur_scope);
 			cnfn.declaringUnit = root_scope;
-            if (CanReadObject())
-            	br.ReadInt32();
+            // Type references in the signature and constraints can point back to this function.
+            AddMember(cnfn, offset);
+            // The offset is relative to the PCU data section, as in PCUReader.
+            int connectedTypeEnd = br.ReadInt32();
+            cnfn.is_extension = CanReadObject();
+            br.BaseStream.Seek(start_pos + connectedTypeEnd, SeekOrigin.Begin);
             br.ReadBoolean();//ïðîïóñêàåì ôëàã - èíòåðôåéñíîñòè
 			br.ReadInt32();//name index
-			bool is_generic = br.ReadBoolean();
-            if (is_generic)
-            {
-            	throw new NotSupportedException();
-            }
+            ReadFunctionTypeParameters(cnfn);
 			if (br.ReadByte() == 1)
 			{
 				cnfn.return_type = GetTypeReference();
@@ -588,22 +721,61 @@ namespace CodeCompletion
 			br.ReadInt32(); //attributes
 			cnfn.is_forward = br.ReadBoolean();
 			cnfn.Complete();
-			AddMember(cnfn, offset);
 			return cnfn;
 		}
+
+        private void ReadFunctionTypeParameters(ProcScope function)
+        {
+            if (!br.ReadBoolean())
+                return;
+
+            int count = br.ReadInt32();
+            var parameters = new TemplateParameterScope[count];
+            for (int i = 0; i < count; i++)
+            {
+                string name = br.ReadString();
+                function.AddTemplateParameter(name);
+                parameters[i] = new TemplateParameterScope(name, TypeTable.obj_type, function);
+                function.AddName(name, parameters[i]);
+            }
+
+            // All parameters must exist before resolving constraints such as IComparable<T>.
+            foreach (var parameter in parameters)
+            {
+                br.ReadByte(); // class/value constraint kind
+                parameter.baseScope = GetTypeReference() ?? TypeTable.obj_type;
+                int interfaceCount = br.ReadInt32();
+                for (int i = 0; i < interfaceCount; i++)
+                    if (GetTypeReference() is TypeScope constraint)
+                        parameter.AddImplementedInterface(constraint);
+                br.ReadBoolean(); // default constructor constraint
+            }
+        }
+
+        private TypeScope ReadFunctionTypeParameterReference()
+        {
+            // WriteFunctionReferenceWithDelay stores the local/import flag and the owner offset.
+            bool isLocal = CanReadObject();
+            int ownerOffset = br.ReadInt32();
+            int index = br.ReadInt32();
+            if (isLocal && members[ownerOffset] is ProcScope owner && owner.template_parameters != null &&
+                index >= 0 && index < owner.template_parameters.Count)
+                return owner.FindNameOnlyInType(owner.template_parameters[index]) as TemplateParameterScope;
+            return null;
+        }
 		
 		private ElementScope CreateInterfaceConstantDefinition(string name, int offset)
         {
             ElementScope ncd = members[offset] as ElementScope;
             if (ncd != null) return ncd;
             br.ReadBoolean();
-            br.ReadInt32();
-            //type_node tn = GetTypeReference();
-            br.ReadInt32();//namespace
-            //object en = CreateExpression();
-            br.ReadInt32();//init_value
+            br.ReadInt32(); // name index
+            br.ReadInt32(); // namespace
+            TypeScope type = GetTypeReference();
+            br.ReadInt32(); // value expression offset
+            br.ReadInt32(); // reserved
             ReadDebugInfo();
-            ncd = new ElementScope(new SymInfo(name, SymbolKind.Constant,name),null,cur_scope);
+            ncd = new ElementScope(new SymInfo(name, SymbolKind.Constant,name),type,cur_scope);
             ncd.declaringUnit = root_scope;
             //???
             AddMember(ncd, offset);
@@ -644,6 +816,7 @@ namespace CodeCompletion
 			TypeScope tn = GetTypeReference();
 			concrete_parameter_type cpt = (concrete_parameter_type)br.ReadByte();
             ElementScope p = new ElementScope(new SymInfo(s, SymbolKind.Parameter,s),tn,null,null);
+            br.ReadBoolean(); // captured by a nested routine
             bool is_params = br.ReadBoolean();
             if (is_params) p.param_kind = parametr_kind.params_parametr;
             else
@@ -653,7 +826,6 @@ namespace CodeCompletion
                 case concrete_parameter_type.cpt_var: p.param_kind = parametr_kind.var_parametr; break;
                 case concrete_parameter_type.cpt_none: p.param_kind = parametr_kind.none; break;
             }
-            br.ReadBoolean();
             if (CanReadObject())
 			{
 				br.ReadInt32();//CreateExpression();
@@ -701,6 +873,7 @@ namespace CodeCompletion
                 case 2://ýòî ìàññèâ
                 	//simple_array type = new simple_array(GetTypeReference(),br.ReadInt32());
                 	TypeScope type = new ArrayScope(GetTypeReference(),new TypeScope[0]);
+                    br.ReadInt32(); // length
                 	return type;
                 case 3://ýòî óêàçàòåëü
                 	TypeScope pointed_type = GetTypeReference();
@@ -708,6 +881,7 @@ namespace CodeCompletion
                 case 4://ýòî äèíàìè÷åñêèé ìàññèâ
 					ReadDebugInfo();
                	 	TypeScope elem_type = GetTypeReference();
+                    br.ReadInt32(); // rank
                	 	return new ArrayScope(elem_type,null);
                 case 6:
                 	//return GetTemplateInstance();
@@ -715,8 +889,15 @@ namespace CodeCompletion
                 case 7:
                     return GetGenericInstance();
                 case 8:
-                    //return GetShortStringType();
-                    return null;
+                    br.ReadInt32(); // maximum length
+                    return TypeTable.string_type;
+                case 9:
+                    TypeScope owner = GetTypeReference();
+                    int index = br.ReadInt32();
+                    return owner?.generic_params != null && index >= 0 && index < owner.generic_params.Count
+                        ? owner.FindNameOnlyInType(owner.generic_params[index]) as TypeScope : null;
+                case (byte)TypeKind.GenericParameterOfFunction:
+                    return ReadFunctionTypeParameterReference();
             }
 			return null;
 		}
@@ -725,12 +906,18 @@ namespace CodeCompletion
         {
             TypeScope ts = GetTypeReference();
             int params_count = br.ReadInt32();
-            ts.ClearInstances();
+            if (ts != null)
+            {
+                ts = (TypeScope)ts.CopyWithNewSymInfo();
+                ts.instances = new List<TypeScope>();
+            }
             for (int i = 0; i < params_count; i++)
             {
-               ts.AddGenericInstanciation(GetTypeReference());
+                TypeScope parameter = GetTypeReference();
+                ts?.AddGenericInstanciation(parameter);
             }
-            ts.si.description = ts.ToString();
+            if (ts != null)
+                ts.si.description = ts.ToString();
             return ts;
         }
 		
@@ -765,7 +952,12 @@ namespace CodeCompletion
 			if (a == null)
 			{
                 string tmp = s.Substring(0, s.IndexOf(','));
-                string name_with_path = Compiler.GetReferenceFileName(tmp+".dll");
+                string name_with_path =
+#if PABCNET_MODERN
+                    ResolvePreparedAssembly(tmp);
+#else
+                    Compiler.GetReferenceFileName(tmp+".dll");
+#endif
                     //a = Assembly.LoadFrom(name_with_path);
                 a = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(name_with_path);
                 PascalABCCompiler.NetHelper.NetHelper.init_namespaces(a);
@@ -795,7 +987,12 @@ namespace CodeCompletion
 			{
 				string s = pcu_file.ref_assemblies[i];
 				string tmp = s.Substring(0, s.IndexOf(','));
-				tmp = Compiler.GetReferenceFileName(tmp+".dll");
+                tmp =
+#if PABCNET_MODERN
+                    ResolvePreparedAssembly(tmp);
+#else
+                    Compiler.GetReferenceFileName(tmp+".dll");
+#endif
 				System.Reflection.Assembly assm = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(tmp);
             	PascalABCCompiler.NetHelper.NetHelper.init_namespaces(assm);
             	AssemblyDocCache.Load(assm,tmp);

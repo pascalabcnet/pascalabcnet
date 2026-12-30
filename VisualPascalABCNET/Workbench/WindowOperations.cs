@@ -2,6 +2,7 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -218,32 +219,12 @@ namespace VisualPascalABC
             return FindTab(FileName) != null;
         }
 
-        public void CloseBrowserTab(string text)
-        {
-            if (OpenBrowserDocuments.ContainsKey(text))
-                OpenBrowserDocuments.Remove(text);
-        }
-
         public void AddTabWithUrl(string title, string url)
         {
-            AddTabWithUrl(MainDockPanel, title, url);
+            Process.Start(url);
         }
 
-        public void AddTabWithUrl(DockPanel tabControl, string title, string url)
-        {
-            WebBrowserControl tp = null;//new WebBrowserControl();
-            if (!OpenBrowserDocuments.TryGetValue(title, out tp))
-            {
-                tp = new WebBrowserControl();
-                tp.OpenPage(title, url);
-                AddWindowToDockPanel(tp, tabControl, tp.Dock, DockState.Document, tp.IsFloat, null, 0);
-                OpenBrowserDocuments.Add(title, tp);
-            }
-            else
-                tp.Activate();
-        }
-
-        private CodeFileDocumentControl AddNewProgramToTab(DockPanel tabControl, string FileName)
+        private CodeFileDocumentControl AddNewProgramToTab(DockPanel tabControl, string FileName, bool notifyOpened = true)
         {
             CodeFileDocumentControl edit = AddNewTab(tabControl);
 
@@ -267,6 +248,8 @@ namespace VisualPascalABC
             //HostCallbackImplementation.Register(this);
 
             //\ivan
+            // File-opening callers notify after LoadFromFile, not for an empty editor.
+            if (notifyOpened) NotifyDocumentOpened(edit);
             return edit;
         }
 
@@ -391,19 +374,13 @@ namespace VisualPascalABC
         {
             if (HealthLabel.Text != "")
                 HealthLabel.Text = "";
-            if (BrowserTabSelected)
-            {
-                BottomTabsVisible = true;
-                BrowserTabSelected = false;
-                CurrentWebBrowserControl = null;
-                SetFocusToEditor();
-            }
-
-            CodeCompletion.CodeCompletionController.SetLanguage(CurrentCodeFileDocument.FileName);
+            // В Linux версии это в начале работы
+            if (CurrentCodeFileDocument != null)
+                CodeCompletion.CodeCompletionController.SetLanguage(CurrentCodeFileDocument.FileName);
 
             bool intellisenseAvailable = CodeCompletion.CodeCompletionController.IntellisenseAvailable();
 
-            SetFormatButtonsEnabled(intellisenseAvailable);
+            RefreshFormatButtons();
 
             if (!intellisenseAvailable)
                 SetDebugButtonsEnabled(false); // активация кнопок произойдет ниже, если возможно
@@ -485,6 +462,7 @@ namespace VisualPascalABC
             WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(tabName + ".pas");
             //edit.file_name = file_name;
             //SetTabPageText(edit);
+            NotifyDocumentOpened(edit);
         }
 
         public ICodeFileDocument GetTabPageForMainFile()
@@ -531,7 +509,8 @@ namespace VisualPascalABC
                 OutputWindow.Activate();
             }
             TextBoxBase textBox = OutputTextBoxs[WorkbenchServiceFactory.RunService.GetRunTab(ExeFileName) as CodeFileDocumentControl];
-            textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
+            // SSM 25.12.26 textBox.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), textBox, Text);
+            AppendTextInternalAsync(textBox, Text); // SSM 25.12.26
             if (textBox == OutputWindow.outputTextBox)
                 OutputWindow.OutputTextBoxScrolToEnd();
             if (WorkbenchServiceFactory.DebuggerManager.IsRun(ExeFileName))
@@ -540,7 +519,8 @@ namespace VisualPascalABC
                 {
                     TextBoxBase tb = OutputTextBoxs[TabStack[i]];
                     if (textBox != tb)
-                        tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
+                        AppendTextInternalAsync(tb, Text); // SSM 25.12.26
+                        // SSM 25.12.26 tb.BeginInvoke(new AppendTextInternalAsyncDelegate(AppendTextInternalAsync), tb, Text);
                 }
             }
             if (!WorkbenchServiceFactory.RunService.IsRun(ExeFileName))
@@ -549,47 +529,9 @@ namespace VisualPascalABC
 
         delegate void AppendTextInternalAsyncDelegate(TextBoxBase textBox, string Text);
 
-        private System.Drawing.Color ConvertCodeToColor(char c)
-        {
-            switch ((UInt32)c)
-            {
-                case 65535: return System.Drawing.Color.Green;
-                case 65534: return System.Drawing.Color.Red;
-                case 65533: return System.Drawing.Color.OrangeRed;
-                case 65532: return System.Drawing.Color.Magenta;
-                case 65531: return System.Drawing.Color.Gray;
-                default: return System.Drawing.Color.Black;
-            }
-        }
-
-        private const int lastColorCharCode = 65531;
         private void AppendTextInternalAsync(TextBoxBase textBox, string Text)
         {
-            var IsColored = Text.Any(c => (UInt32)c >= lastColorCharCode);
-            if (textBox is RichTextBox rtextBox && IsColored)
-            {
-                var lst = Text.ToList();
-
-                var ind0 = 0;
-                var ind = lst.FindIndex(c => (UInt32)c >= lastColorCharCode);
-                while (ind != -1)
-                {
-                    var ss = Text.Substring(ind0, ind - ind0);
-                    if (ss.Length > 0)
-                        rtextBox.AppendText(ss);
-
-                    rtextBox.SelectionColor = ConvertCodeToColor(lst[ind]);
-                    ind0 = ind + 1;
-                    if (ind0 == lst.Count)
-                        return;
-                    ind = lst.FindIndex(ind0, c => (UInt32)c >= lastColorCharCode);
-                } 
-                var ss1 = Text.Substring(ind0);
-                if (ss1.Length > 0)
-                    rtextBox.AppendText(ss1);
-            }
-            else
-                textBox.AppendText(Text);
+            ColoredOutput.Append(textBox, Text);
         }
 
         delegate void InternalWriteToOutputBoxDel(string exc);
@@ -609,7 +551,11 @@ namespace VisualPascalABC
         public void AddTextToOutputWindowSync(string fileName, string text)
         {
             //BeginInvoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), file_name, text);
-            Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            //Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            if (InvokeRequired)
+                Invoke(new SetFileNameAndTextDelegate(AddTextToOutputWindow), fileName, text);
+            else
+                AddTextToOutputWindow(fileName, text);
         }
 
         private void AppendTextToConsoleCompiler(object text)

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
+using PascalABCCompiler;
 using PascalABCCompiler.SyntaxTree;
 
 namespace SyntaxVisitors.SugarVisitors
@@ -24,7 +25,7 @@ namespace SyntaxVisitors.SugarVisitors
             var sc = sl.source_context;
             foreach (var slice in sl.slices)
             {
-                var tup = new dot_node(new dot_node(new ident("?System",sc), new ident("Tuple",sc), sc), new ident("Create",sc), sc);
+                var tup = new dot_node(new dot_node(new ident("?System",sc), new ident(StringConstants.tuple_type_name, sc), sc), new ident("Create",sc), sc);
                 var eel = new expression_list();
                 // пытаемся разобраться с ^1
 

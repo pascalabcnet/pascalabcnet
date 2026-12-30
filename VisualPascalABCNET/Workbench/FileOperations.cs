@@ -19,7 +19,6 @@ namespace VisualPascalABC
         public List<string> LastOpenFiles;
         private VisualStates visualStates = new VisualStates();
         internal Dictionary<string, CodeFileDocumentControl> OpenDocuments = new Dictionary<string, CodeFileDocumentControl>();
-        internal Dictionary<string, WebBrowserControl> OpenBrowserDocuments = new Dictionary<string, WebBrowserControl>();
         private int MaxLastOpenFiles = 10;
         private int MaxCharsInLastOpenFileName = 80;
 
@@ -28,11 +27,12 @@ namespace VisualPascalABC
             CodeFileDocumentControl tp = FindTab(FileName);
             if (tp != null)
                 return tp;
-            tp = AddNewProgramToTab(MainDockPanel, FileName);
+            tp = AddNewProgramToTab(MainDockPanel, FileName, false);
             AddLastFile(FileName);
             tp.LoadFromFile(FileName);
             tp.DocumentSavedToDisk = true;
             ShowAddedBreakpoints(tp);
+            NotifyDocumentOpened(tp);
             return tp;
         }
 
@@ -40,6 +40,8 @@ namespace VisualPascalABC
         {
             CodeFileDocumentControl tp = FindTab(FileName);
             bool IsNewFile = FileName == null;
+            bool addedDocument = false;
+            string previousFileName = null;
             if (tp == null)
             {
                 if (!IsNewFile && !File.Exists(FileName))
@@ -57,7 +59,8 @@ namespace VisualPascalABC
                             FileName = InstNameNewProgramm(MainDockPanel);
                         else
                             FileName = PreferedFileName;
-                    tp = AddNewProgramToTab(MainDockPanel, FileName);
+                    tp = AddNewProgramToTab(MainDockPanel, FileName, false);
+                    addedDocument = true;
 
                 }
                 else
@@ -66,6 +69,7 @@ namespace VisualPascalABC
                         CheckErrorListAndClear(CurrentCodeFileDocument.FileName);
                         WorkbenchServiceFactory.CodeCompletionParserController.CloseFile(CurrentCodeFileDocument.FileName);
                         OpenDocuments.Remove(Tools.FileNameToLower(CurrentCodeFileDocument.FileName));
+                        previousFileName = CurrentCodeFileDocument.FileName;
                         CurrentCodeFileDocument.FileName = FileName;
                         SetTabPageText(CurrentCodeFileDocument);
                         if (!WorkbenchServiceFactory.RunService.HasRunArgument(FileName.ToLower()))
@@ -87,10 +91,6 @@ namespace VisualPascalABC
                 }
                 //CloseButtonsEnabled = OpenDocuments.Count > 1;
                 ChangedSelectedTab();
-                if (FileName != null // SS 09.08.08
-                    && CodeCompletion.CodeCompletionController.IntellisenseAvailable()) 
-                    WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(FileName);
-
             }
             if (tp != null)
             {
@@ -109,6 +109,10 @@ namespace VisualPascalABC
                 CloseButtonsEnabled = OpenDocuments.Count > 1;//Ivan 09.08.08 err 195 
             }
             visualStates.FileOpened = false;
+            // The parser may wake immediately. Register after the source provider can see the document.
+            if ((addedDocument || previousFileName != null) && FileName != null &&
+                CodeCompletion.CodeCompletionController.CurrentLanguage?.LanguageIntellisenseSupport != null)
+                WorkbenchServiceFactory.CodeCompletionParserController.RegisterFileForParsing(FileName);
 
             //ssyy
             if (!IsNewFile)
@@ -134,6 +138,8 @@ namespace VisualPascalABC
                 }
             }
 
+            if (addedDocument) NotifyDocumentOpened(tp);
+            else if (previousFileName != null) NotifyDocumentRenamed(tp, previousFileName);
             return true;
         }
 
@@ -147,6 +153,8 @@ namespace VisualPascalABC
         {
             CodeFileDocumentControl tp = FindTab(FileName);
             bool IsNewFile = FileName == null;
+            bool addedDocument = false;
+            string previousFileName = null;
             if (tp == null)
             {
                 visualStates.FileOpened = true;//?????
@@ -186,12 +194,14 @@ namespace VisualPascalABC
                 {
                     if (IsNewFile)
                         FileName = InstNameNewProgramm(MainDockPanel);
-                    tp = AddNewProgramToTab(MainDockPanel, FileName);
+                    tp = AddNewProgramToTab(MainDockPanel, FileName, false);
+                    addedDocument = true;
                 }
                 else
                     if (!IsNewFile)
                     {
                         //CheckErrorListAndClear((tabControl1.TabPages[TabIndex].ag as CodeFileDocumentControl).file_name);
+                        previousFileName = CurrentCodeFileDocument.FileName;
                         CurrentCodeFileDocument.FileName = FileName;
                         if (!ProjectFactory.Instance.ProjectLoaded)
                             SetTabPageText(CurrentCodeFileDocument);
@@ -219,6 +229,8 @@ namespace VisualPascalABC
             visualStates.FileOpened = false;
             AddDebugPage(CurrentCodeFileDocument);
             //CahngedSelectedTab();
+            if (addedDocument) NotifyDocumentOpened(tp);
+            else if (previousFileName != null) NotifyDocumentRenamed(tp, previousFileName);
             return CurrentCodeFileDocument;
         }
 
@@ -274,6 +286,7 @@ namespace VisualPascalABC
             OutputTextBoxs.Remove(tp);
             OpenDocuments.Remove(Tools.FileNameToLower(tp.FileName));
             //RunArgumentsTable.Remove(tp);
+            NotifyDocumentClosed(tp);
             tp.Dispose();
             CheckErrorListAndClear(FileName);
             WatcherService.RemoveWatcher(FileName);
@@ -316,11 +329,16 @@ namespace VisualPascalABC
 
         public void ReloadFile(string FileName)
         {
-            CodeFileDocumentControl tab = FindTab(FileName);
+            CodeFileDocumentControl tab = FindTab(FileName); 
             if (tab != null)
             {
+                var CaretLine = tab.TextEditor.CaretLine;
+
                 tab.LoadFromFile(FileName);
                 tab.DocumentChanged = false;
+                tab.TextEditor.ActiveTextAreaControl.Update();
+                tab.TextEditor.ActiveTextAreaControl.CenterViewOn(CaretLine + 2, 0);
+                tab.TextEditor.CaretLine = CaretLine;
                 SetTabPageText(tab);
             }
         }
@@ -362,6 +380,7 @@ namespace VisualPascalABC
 
         internal void SaveFileAs(CodeFileDocumentControl TbPage, string FileName)
         {
+            string previousFileName = TbPage.FileName;
             try
             {
                 if (TbPage.DesignerAndCodeTabs != null)
@@ -393,6 +412,7 @@ namespace VisualPascalABC
                     WorkbenchServiceFactory.RunService.AddRunArgument(FileName.ToLower(), "");
                 if (TbPage == CurrentCodeFileDocument)
                     UpdateSaveButtonsEnabled();
+                NotifyDocumentRenamed(TbPage, previousFileName);
             }
             catch (Exception)
             {
@@ -457,12 +477,6 @@ namespace VisualPascalABC
             if (bakTab != null)
                 if (bakTab != CurrentCodeFileDocument)
                     CurrentCodeFileDocument = bakTab;
-            List<WebBrowserControl> todelete = new List<WebBrowserControl>();
-            foreach (WebBrowserControl browserTab in OpenBrowserDocuments.Values)
-                todelete.Add(browserTab);
-            foreach (WebBrowserControl browserTab in todelete)
-                browserTab.Close();
-            //OpenBrowserDocuments.Clear();
         }
 
         bool QuestionAndSaveFile(CodeFileDocumentControl tp)

@@ -22,7 +22,14 @@ namespace AdvancedDataGridView
 	{
 		private const int INDENT_WIDTH = 20;
 		private const int INDENT_MARGIN = 5;
-		private int glyphWidth;
+        private int IndentWidth => ScalePixels(INDENT_WIDTH);
+        private int IndentMargin => ScalePixels(INDENT_MARGIN);
+        private int glyphWidth => ScalePixels(15);
+
+        private int ScalePixels(int pixels)
+        {
+            return OwningNode?._grid?.ScaleTreePixels(pixels) ?? pixels;
+        }
 		private int calculatedLeftPadding;
 		internal bool IsSited;
 		private Padding _previousPadding;
@@ -31,7 +38,6 @@ namespace AdvancedDataGridView
 
 		public TreeGridCell()
 		{			
-			glyphWidth = 15;
 			calculatedLeftPadding = 0;
 			this.IsSited = false;
 
@@ -41,7 +47,6 @@ namespace AdvancedDataGridView
         {
 			TreeGridCell c = (TreeGridCell)base.Clone();
 			
-            c.glyphWidth = this.glyphWidth;
             c.calculatedLeftPadding = this.calculatedLeftPadding;
 
             return c;
@@ -92,8 +97,8 @@ namespace AdvancedDataGridView
 			if (image != null)
 			{
 				// calculate image size
-				_imageWidth = image.Width+2;
-				_imageHeight = image.Height+2;
+                _imageWidth = this.OwningNode._grid.ScaleTreePixels(image.Width) + 2;
+                _imageHeight = this.OwningNode._grid.ScaleTreePixels(image.Height) + 2;
 
 			}
 			else
@@ -117,23 +122,23 @@ namespace AdvancedDataGridView
 //												 p.Top , p.Right, p.Bottom );
 //
 //			}
-			if (preferredSize.Height < _imageHeight)
+			if (OwningNode._grid.TreeScale <= 1f && preferredSize.Height < _imageHeight)
 			{
 
-				pad = new Padding(p.Left + (level * INDENT_WIDTH) + _imageWidth + INDENT_MARGIN,
+				pad = new Padding(p.Left + (level * IndentWidth) + _imageWidth + IndentMargin,
 												 p.Top + (_imageHeight / 2), p.Right, p.Bottom + (_imageHeight / 2));
 				_imageHeightOffset = 2;// (_imageHeight - preferredSize.Height) / 2;
 			}
 			else
 			{
-				pad = new Padding(p.Left + (level * INDENT_WIDTH) + _imageWidth + INDENT_MARGIN,
+				pad = new Padding(p.Left + (level * IndentWidth) + _imageWidth + IndentMargin,
 												 p.Top , p.Right, p.Bottom );
 
 			}
             if (_imageHeight == 0)
-                pad = new Padding(p.Left + INDENT_MARGIN,
+                pad = new Padding(p.Left + IndentMargin,
                                                  p.Top, p.Right, p.Bottom);
-			calculatedLeftPadding = ((level - 1) * glyphWidth) + _imageWidth + INDENT_MARGIN;
+			calculatedLeftPadding = ((level - 1) * glyphWidth) + _imageWidth + IndentMargin;
 		}
 
 		public int Level
@@ -154,9 +159,9 @@ namespace AdvancedDataGridView
 		{
 			get
 			{
-				if (this.Level == 0) return INDENT_MARGIN;
+				if (this.Level == 0) return IndentMargin;
 //				if (this.Level == 1)
-				return ((this.Level - 1) * INDENT_WIDTH) + INDENT_MARGIN;
+				return ((this.Level - 1) * IndentWidth) + IndentMargin;
 //				else return ((this.Level - 2) * INDENT_WIDTH) + INDENT_MARGIN;
 			}
 		}
@@ -167,7 +172,7 @@ namespace AdvancedDataGridView
 			{
 				if (this.Level == 0) return 0;
 //				if (this.Level == 1)
-				return ((this.Level - 1) * INDENT_WIDTH);
+				return ((this.Level - 1) * IndentWidth);
 //				else return ((this.Level - 2) * INDENT_WIDTH);
 			}
 		}
@@ -193,8 +198,12 @@ namespace AdvancedDataGridView
 			base.Paint(graphics, clipBounds, cellBounds, rowIndex, cellState, value, formattedValue, errorText, cellStyle, advancedBorderStyle, paintParts);
 
             // TODO: Indent width needs to take image size into account
-			Rectangle glyphRect = new Rectangle(cellBounds.X + this.GlyphMargin, cellBounds.Y, INDENT_WIDTH, cellBounds.Height - 1);
-			int glyphHalf = glyphRect.Width / 2;
+			Rectangle glyphRect = new Rectangle(cellBounds.X + this.GlyphMargin, cellBounds.Y, IndentWidth, cellBounds.Height - 1);
+            bool highDpi = node._grid != null && node._grid.TreeScale > 1f;
+            bool showGlyph = node._grid != null && (node.HasChildren || node._grid.VirtualNodes);
+            int glyphSize = VisualPascalABC.DynamicTreeRow.ExpansionGlyphSize(node._grid?.TreeScale ?? 1f);
+            int glyphCenterOffset = glyphSize / 2;
+            int centerY = glyphRect.Y + glyphRect.Height / 2;
 
 			//TODO: This painting code needs to be rehashed to be cleaner
 			int level = this.Level;
@@ -222,7 +231,7 @@ namespace AdvancedDataGridView
                         //graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right, cellBounds.Top + cellBounds.Height / 2);
                     	// the Root nodes display their lines differently
                     	if (node.IsExpanded)
-                    	graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
+                        graphics.DrawLine(linePen, glyphRect.X + glyphCenterOffset, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
                         //graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2, glyphRect.X + 4, cellBounds.Bottom);
                         /*if (isFirstSibling && isLastSibling)
                         {
@@ -253,21 +262,21 @@ namespace AdvancedDataGridView
                         if (isLastSibling)
                         {
                             // last sibling doesn't draw the line extended below. Paint horizontal then vertical
-                            graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
-                            graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2);
+                            graphics.DrawLine(linePen, glyphRect.X + glyphCenterOffset, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
+                            graphics.DrawLine(linePen, glyphRect.X + glyphCenterOffset, cellBounds.Top, glyphRect.X + glyphCenterOffset, cellBounds.Top + cellBounds.Height / 2);
                         }
                         else
                         {
                             // normal drawing draws extended from top to bottom. Paint horizontal then vertical
-                            graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
-                            graphics.DrawLine(linePen, glyphRect.X + 4, cellBounds.Top, glyphRect.X + 4, cellBounds.Bottom);
+                            graphics.DrawLine(linePen, glyphRect.X + glyphCenterOffset, cellBounds.Top + cellBounds.Height / 2, glyphRect.Right-3, cellBounds.Top + cellBounds.Height / 2);
+                            graphics.DrawLine(linePen, glyphRect.X + glyphCenterOffset, cellBounds.Top, glyphRect.X + glyphCenterOffset, cellBounds.Bottom);
                         }
 
                         // paint lines of previous levels to the root
                         TreeGridNode previousNode = node.Parent;
                         if (previousNode != null)
                         {
-                        int horizontalStop = (glyphRect.X + 4) - INDENT_WIDTH;
+                        int horizontalStop = (glyphRect.X + glyphCenterOffset) - IndentWidth;
 
                         while (previousNode != null && !previousNode.IsRoot)
                         {
@@ -277,7 +286,7 @@ namespace AdvancedDataGridView
                                 graphics.DrawLine(linePen, horizontalStop, cellBounds.Top, horizontalStop, cellBounds.Bottom);
                             }
                             previousNode = previousNode.Parent;
-                            horizontalStop = horizontalStop - INDENT_WIDTH;
+                            horizontalStop = horizontalStop - IndentWidth;
                         }
                         }
                     }
@@ -300,45 +309,31 @@ namespace AdvancedDataGridView
 				System.Drawing.Drawing2D.GraphicsContainer gc = graphics.BeginContainer();
 				{
 					graphics.SetClip(cellBounds);
-					graphics.DrawImageUnscaled(image, pp);
+                    var size = new Size(_imageWidth - 2, _imageHeight - 2);
+                    if (highDpi && showGlyph && node._grid.ShowLines)
+                        graphics.DrawLine(SystemPens.ControlDark, glyphRect.X + glyphCenterOffset, centerY,
+                            pp.X + size.Width / 2, centerY);
+                    if (node._grid == null || node._grid.TreeScale <= 1f || size == image.Size)
+                        graphics.DrawImageUnscaled(image, pp);
+                    else if (node.Content is VisualPascalABC.ListItem item)
+                    {
+                        var images = VisualPascalABC.CodeCompletionProvider.ImagesProvider;
+                        int index = item.ImageIndex >= 0 ? item.ImageIndex : images.IconNumberField;
+                        images.DrawIcon(graphics, index, pp.X, pp.Y, size);
+                    }
+                    else
+                        graphics.DrawImage(image, new Rectangle(pp, size));
 				}
 				graphics.EndContainer(gc);
 			}
 		    
-            if (node._grid != null)
-            if (node.HasChildren || node._grid.VirtualNodes)
+            if (showGlyph)
             {
-                // Paint node glyphs				
-                //if (node.IsExpanded)
-                //    node._grid.rOpen.DrawBackground(graphics, new Rectangle(glyphRect.X, glyphRect.Y + (glyphRect.Height / 2) - 4, 10, 10));
-                //else
-                //    node._grid.rClosed.DrawBackground(graphics, new Rectangle(glyphRect.X, glyphRect.Y + (glyphRect.Height / 2) - 4, 10, 10));
-                
-                using (Pen linePen = new Pen(SystemBrushes.ControlDark, 1.0f))
-                {
-                    using (Pen plusPen = new Pen(SystemBrushes.WindowText, 1.0f))
-                    {
-                    	graphics.FillRectangle(Brushes.White,new Rectangle(glyphRect.X, glyphRect.Y + (glyphRect.Height / 2) - 4, 8, 8));
-                    	if (node.IsExpanded)
-                        {
-                            graphics.DrawRectangle(linePen, new Rectangle(glyphRect.X, glyphRect.Y + (glyphRect.Height / 2) - 4, 8, 8));
-                            //graphics.DrawLine(linePen, glyphRect.X + 4, glyphRect.Y + (glyphRect.Height / 2) - 4, glyphRect.X + 4, glyphRect.Y + (glyphRect.Height / 2)+6);
-                            graphics.DrawLine(plusPen, glyphRect.X+2, glyphRect.Y + (glyphRect.Height / 2), glyphRect.X + 8-2, glyphRect.Y + (glyphRect.Height / 2));
-                        }
-                        else
-                        {
-                            graphics.DrawRectangle(linePen, new Rectangle(glyphRect.X, glyphRect.Y + (glyphRect.Height / 2) - 4, 8, 8));
-                            graphics.DrawLine(plusPen, glyphRect.X + 4, glyphRect.Y + (glyphRect.Height / 2) - 4+2, glyphRect.X + 4, glyphRect.Y + (glyphRect.Height / 2) - 4 + 8-2);
-                            graphics.DrawLine(plusPen, glyphRect.X+2, glyphRect.Y + (glyphRect.Height / 2), glyphRect.X + 8-2, glyphRect.Y + (glyphRect.Height / 2));
-                        }
-                    }
-                }
+                var box = new Rectangle(glyphRect.X, centerY - glyphCenterOffset, glyphSize, glyphSize);
+                VisualPascalABC.DynamicTreeRow.DrawPlusSign(graphics, box, node.IsExpanded);
             }
+        }
 
-
-		}
-		
-		
         protected override void OnMouseUp(DataGridViewCellMouseEventArgs e)
         {
             base.OnMouseUp(e);

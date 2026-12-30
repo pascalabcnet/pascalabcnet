@@ -24,6 +24,12 @@ namespace AdvancedDataGridView
 		private TreeGridColumn _expandableColumn;
 		private bool _disposing = false;
 		internal ImageList _imageList;
+        internal float TreeScale { get; set; } = 1f;
+
+        internal int ScaleTreePixels(int pixels)
+        {
+            return (int)Math.Round(pixels * TreeScale, MidpointRounding.AwayFromZero);
+        }
 		private bool _inExpandCollapse = false;
         internal bool _inExpandCollapseMouseCapture = false;
 		private Control hideScrollBarControl;

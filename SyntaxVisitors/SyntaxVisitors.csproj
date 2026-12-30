@@ -1,9 +1,9 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net40</TargetFramework>
+    <TargetFrameworks Condition="'$(PABCNET_LEGACY_ONLY)' != 'true'">net472;net10.0</TargetFrameworks>
+    <TargetFramework Condition="'$(PABCNET_LEGACY_ONLY)' == 'true'">net472</TargetFramework>
     
-    <OutputPath>..\bin\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -13,7 +13,7 @@
     <ProjectReference Include="..\Errors\Errors.csproj" />
     <ProjectReference Include="..\Localization\Localization.csproj" />
     <ProjectReference Include="..\SyntaxTree\SyntaxTree.csproj" />
-    <ProjectReference Include="..\Yield\YieldHelpers\YieldHelpers.csproj" />
+    <ProjectReference Include="..\CoreUtils\PABCCoreUtils.csproj" />
     <ProjectReference Include="..\ParserTools\ParserTools.csproj" />
   </ItemGroup>
 </Project>

@@ -660,7 +660,11 @@ namespace VisualPascalABC
             workbench.WidgetController.SetDebugTabsVisible(false);
             WorkbenchServiceFactory.OperationsService.ClearTabStack();
             workbench.WidgetController.EnableCodeCompletionToolTips(true);
+            // ProcessExited comes before NDebugger resets the native bindings.
+            if (dbg.Processes.Count == 0)
+                dbg.ResetBreakpoints();
             RemoveGotoBreakpoints();
+            currentBreakpoint = null;
             AssemblyHelper.Unload();
             CloseOldToolTip();
             workbench.ServiceContainer.EditorService.SetEditorDisabled(false);
@@ -718,7 +722,7 @@ namespace VisualPascalABC
         private NamedValue GetNullBasedArray(Value val)
         {
             IList<FieldInfo> flds = val.Type.GetFields();
-            if (flds.Count != 3) return null;
+            //if (flds.Count != 3) return null;
             foreach (FieldInfo fi in flds)
                 if (fi.Name == "NullBasedArray") return fi.GetValue(val);
             return null;
@@ -735,27 +739,13 @@ namespace VisualPascalABC
                 by_ref = true;
                 val = val.Dereference;
             }
+            if (SetValueView.IsSet(val.Type))
+                return SetValueView.Describe(val);
             int v = 0;
             NamedValue nv = GetNullBasedArray(val);//mozhet eto massiv
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
-            if (nv != null)//staticheskij massiv
-            {
-                sb.Append('(');
-                NamedValueCollection nvc = nv.GetArrayElements();
-                for (int i = 0; i < nvc.Count; i++)
-                {
-                    if (i > 10)
-                    {
-                        sb.Append("...");
-                        break;
-                    }
-                    sb.Append(MakeValueView(nvc[i]));
-                    if (i < nvc.Count - 1) sb.Append(',');
-                }
-                sb.Append(')');
-                //sb.AppendLine();
-                //sb.Remove(
-            }
+            if (nv != null)
+                return ArrayValueView.Describe(nv, pascalWrapper: true);
             else if (val.IsPrimitive)
             {
                 if (val.Type.ManagedType == typeof(string) || val.Type.ManagedType == typeof(char))
@@ -782,23 +772,8 @@ namespace VisualPascalABC
                 }
                 sb.Append('}');
             }
-            else if (val.IsArray)//dinamicheskij massiv
-            {
-                NamedValueCollection nvc = val.GetArrayElements();
-                sb.Append('(');
-                for (int i = 0; i < nvc.Count; i++)
-                {
-                    if (i > 10)
-                    {
-                        sb.Append("...");
-                        break;
-                    }
-                    sb.Append(MakeValueView(nvc[i]));
-                    if (i < nvc.Count - 1) sb.Append(',');
-                }
-                sb.Append(')');
-                //sb.AppendLine();
-            }
+            else if (val.IsArray)
+                return ArrayValueView.Describe(val);
             else if (val.IsObject)
             {
                 if (val.Type.FullName == "PABCSystem.TypedSet")
@@ -1238,7 +1213,7 @@ namespace VisualPascalABC
             if (is_dot)
             {
                 sb.Insert(0, '.');
-                PascalABCCompiler.Parsers.KeywordKind keyw = PascalABCCompiler.Parsers.KeywordKind.None;
+                var keyw = PascalABCCompiler.Contracts.Parsers.KeywordKind.None;
                 string s = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.
                     FindExpression(i, text, 0, 0, out keyw);
                 if (s != null)

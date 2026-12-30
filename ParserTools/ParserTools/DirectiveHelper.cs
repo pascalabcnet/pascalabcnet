@@ -4,36 +4,42 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using PascalABCCompiler.Errors;
+using PascalABCCompiler.Contracts.Parsers;
 
 namespace PascalABCCompiler.ParserTools.Directives
 {
     /// <summary>
     /// Класс для хранения информации о директиве компилятора (количество параметров, проверки для параметров и др.)
     /// </summary>
-    public class DirectiveInfo
+    public class DirectiveInfo : IDirectiveInfo
     {
         private readonly ParamChecksCollection checks;
 
-        public int[] paramsNums = new int[1] { 1 }; // по умолчанию один параметр
+        public int[] ParamsNums { get; } = new int[1] { 1 }; // по умолчанию один параметр
         
-        public bool checkParamsNumNeeded; // false, если параметров неограниченное кол-во
+        public bool CheckParamsNumNeeded { get; } // false, если параметров неограниченное кол-во
         
-        public bool quotesAreSpecialSymbols; // true, если нужно ставить кавычки для объединения нескольких слов в одно (как в пути к файлу с пробелами)
+        public bool QuotesAreSpecialSymbols { get; } // true, если нужно ставить кавычки для объединения нескольких слов в одно (как в пути к файлу с пробелами)
+
+        public DirectiveProcessingStage ProcessingStage { get; }
 
         // по умолчанию никаких проверок параметров, но включена проверка их кол-ва
-        public DirectiveInfo(ParamChecksCollection paramChecks = null, bool quotesAreSpecialSymbols = false, bool checkParamsNumNeeded = true, int[] paramsNums = null)
+        public DirectiveInfo(ParamChecksCollection paramChecks = null, bool quotesAreSpecialSymbols = false,
+            bool checkParamsNumNeeded = true, int[] paramsNums = null,
+            DirectiveProcessingStage processingStage = DirectiveProcessingStage.Compilation)
         {
             this.checks = paramChecks;
-            this.quotesAreSpecialSymbols = quotesAreSpecialSymbols;
+            this.QuotesAreSpecialSymbols = quotesAreSpecialSymbols;
             if (paramsNums != null)
-                this.paramsNums = paramsNums;
-            this.checkParamsNumNeeded = checkParamsNumNeeded;
+                this.ParamsNums = paramsNums;
+            this.CheckParamsNumNeeded = checkParamsNumNeeded;
+            this.ProcessingStage = processingStage;
         }
 
         /// <summary>
         /// Функция для проверки всех параметров директивы
         /// </summary>
-        public bool ParamsValid(List<string> directiveParams, out int indexOfMismatch, out string errorMessage)
+        public bool ParamsValid(IEnumerable<string> directiveParams, out int indexOfMismatch, out string errorMessage)
         {
             // если проверки не нужны
             if (checks == null)
@@ -142,7 +148,7 @@ namespace PascalABCCompiler.ParserTools.Directives
 
         public override bool CheckParam(string param)
         {
-            return paramVariants.Contains(param.ToLower());
+            return paramVariants.Contains(param, StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -163,7 +169,7 @@ namespace PascalABCCompiler.ParserTools.Directives
 
         public override bool CheckParam(string param)
         {
-            return extVariants.Contains(Path.GetExtension(param.ToLower()));
+            return extVariants.Contains(Path.GetExtension(param), StringComparer.OrdinalIgnoreCase);
         }
     }
 
@@ -179,7 +185,7 @@ namespace PascalABCCompiler.ParserTools.Directives
             this.checks = checks;
         }
 
-        public bool CheckParams(List<string> directiveParams, out int indexOfMismatch, out string errorMessage)
+        public bool CheckParams(IEnumerable<string> directiveParams, out int indexOfMismatch, out string errorMessage)
         {
             int directivesChecked = 0;
             for (var i = 0; i < checks.Length; i++)
@@ -225,11 +231,22 @@ namespace PascalABCCompiler.ParserTools.Directives
         {
             return new ParamChecksCollection(new FuncCheck(s => Regex.IsMatch(s, @"^\d+\.\d+\.\d+$"), ParserErrorsStringResources.Get("INVALID_VERSION")));
         }
+
+        public static ParamChecksCollection PackageIdAndExactVersionCheck()
+        {
+            const string packageIdPattern = @"^[A-Za-z0-9._-]+$";
+            const string exactVersionPattern = @"^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$";
+
+            return new ParamChecksCollection(
+                new FuncCheck(s => Regex.IsMatch(s, packageIdPattern)),
+                new FuncCheck(s => Regex.IsMatch(s, exactVersionPattern)));
+        }
         #endregion
 
-        public static DirectiveInfo NoParamsDirectiveInfo()
+        public static DirectiveInfo NoParamsDirectiveInfo(
+            DirectiveProcessingStage processingStage = DirectiveProcessingStage.Compilation)
         {
-            return new DirectiveInfo(paramsNums: new int[1] { 0 });
+            return new DirectiveInfo(paramsNums: new int[1] { 0 }, processingStage: processingStage);
         }
     }
 }

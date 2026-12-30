@@ -144,9 +144,12 @@
 using Languages.Facade;
 using PascalABCCompiler.Errors;
 using PascalABCCompiler.PCU;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.References;
 using PascalABCCompiler.SemanticTreeConverters;
 using PascalABCCompiler.SyntaxTreeConverters;
 using PascalABCCompiler.TreeRealization;
+using PascalABCCompiler.CoreUtils;
 using System;
 using System.CodeDom.Compiler;
 using System.Collections;
@@ -154,6 +157,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+#if PABCNET_MODERN
+using PascalABCNet.PackageServices;
+using NuGetPackageRequirement = PascalABCNet.PackageServices.PackageRequirement;
+#endif
 
 namespace PascalABCCompiler
 {
@@ -161,6 +168,9 @@ namespace PascalABCCompiler
 
     public class CompilationUnit
     {
+#if PABCNET_MODERN
+        internal string[] InterfacePackageAssemblies = Array.Empty<string>();
+#endif
         internal bool CaseSensitive = false;
         /// <summary>
         /// поле для проверки на циклическую зависимость интерфейсов модулей
@@ -243,6 +253,11 @@ namespace PascalABCCompiler
         /// </summary>
         public Dictionary<string, Dictionary<string, bool>> NamesFromUsedUnits { get; } = new Dictionary<string, Dictionary<string, bool>>();
 
+        /// <summary>
+        /// Объект, хранящий счетчики сгенерированных имен для текущего модуля (используется на семантике)
+        /// </summary>
+        public CoreUtils.GeneratedNamesManager GeneratedNamesManager { get; } = new CoreUtils.GeneratedNamesManager();
+
         public UnitState State = UnitState.BeginCompilation;
     }
 
@@ -276,6 +291,7 @@ namespace PascalABCCompiler
         public bool Debug = false;
         public bool ForDebugging = false;
         public bool ForIntellisense = false;
+        public bool CollectIntellisenseStatements = false;
         public bool Rebuild = false;
         public bool Optimise = false;
         public bool DisableStandardUnits = false; // true устанавливается соответствующей директивой
@@ -331,7 +347,11 @@ namespace PascalABCCompiler
                     case OutputType.ConsoleApplicaton:
                     case OutputType.WindowsApplication: FileName = FileName + ".exe"; break;
                     case OutputType.ClassLibrary: FileName = FileName + ".dll"; break;
-                    case OutputType.PascalCompiledUnit: FileName = FileName + CompiledUnitExtension; break;
+                    case OutputType.PascalCompiledUnit:
+                        FileName += CompiledUnitExtension;
+                        if (LibraryLayout != null && LibraryLayout.ContainsSource(SourceFileName))
+                            return LibraryLayout.GetCompiledPath(Path.ChangeExtension(SourceFileName, CompiledUnitExtension));
+                        break;
                 }
                 if (Path.GetDirectoryName(FileName) == "") FileName = Path.Combine(OutputDirectory, FileName);
                 return FileName;
@@ -358,6 +378,11 @@ namespace PascalABCCompiler
             }
             set
             {
+#if PABCNET_MODERN
+                // PABCRtl is a .NET Framework runtime, not a net10 system unit provider.
+                // Modern compilation always uses the target platform's Pascal units.
+                value = false;
+#endif
                 useDllForSystemUnits = value;
                 NetHelper.NetHelper.UsePABCRtl = value;
             }
@@ -443,13 +468,28 @@ namespace PascalABCCompiler
                 useOutputDirectory = outputDirectory != null;
             }
         }
+#if PABCNET_MODERN
+        // The IDE keeps executable outputs disposable. Libraries go either
+        // beside their source or into the user's explicitly selected directory.
+        public string LibraryOutputDirectory { get; set; }
+#endif
         //для поиска pcu в третью очередь исп. путь к pas файлу
 
         public Dictionary<string, string> StandardDirectories;
+        internal StandardLibraryLayout LibraryLayout { get; private set; }
+        public string StandardLibrarySourceDirectory => LibraryLayout?.SourceDirectory;
+        public string TargetLibrarySourceDirectory => LibraryLayout?.TargetSourceDirectory;
+
+        public string GetCompilationUnitKey(string fileName)
+        {
+            string stem = Path.ChangeExtension(fileName, null);
+            return LibraryLayout?.GetCompiledPath(stem) ?? stem;
+        }
 
         private void SetDirectories()
         {
             SystemDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().ManifestModule.FullyQualifiedName);
+            LibraryLayout = StandardLibraryLayout.Load(SystemDirectory);
 
             StandardDirectories = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase)
             {
@@ -479,7 +519,11 @@ namespace PascalABCCompiler
         Ready, CompilationStarting, Reloading, ParserConnected,
         BeginCompileFile, BeginParsingFile, EndParsingFile, CompileInterface, CompileImplementation, EndCompileFile,
         ReadDLL, ReadPCUFile, SavePCUFile, CodeGeneration, CompilationFinished, PCUReadingError, PCUWritingError,
-        SemanticTreeConverterConnected, SemanticTreeConversion, SyntaxTreeConversion
+        SemanticTreeConverterConnected, SemanticTreeConversion, SyntaxTreeConversion,
+        CompilerProcessRestarted,
+#if PABCNET_MODERN
+        NuGetRestoreStarting, NuGetPackagesInstalled, NuGetPackageInstalled
+#endif
     }
 
     [Serializable()]
@@ -512,6 +556,11 @@ namespace PascalABCCompiler
 
     public class Compiler : MarshalByRefObject, ICompiler
     {
+        // Compiler only asks for a usable reference. The selected provider owns
+        // the lookup and staging policy; currently it preserves the classic
+        // direct-DLL behaviour for both target frameworks.
+        private readonly IReferenceProvider referenceProvider = new ClassicReferenceProvider();
+
         int pABCCodeHealth = 0;
         public int PABCCodeHealth { get { return pABCCodeHealth; } }
 
@@ -560,7 +609,7 @@ namespace PascalABCCompiler
             }
         }
 
-        private Hashtable BadNodesInSyntaxTree = new Hashtable();
+        private HashSet<SyntaxTree.syntax_tree_node> BadNodesInSyntaxTree = new HashSet<SyntaxTree.syntax_tree_node>();
 
         program_node semanticTree = null;
         public SemanticTree.IProgramNode SemanticTree
@@ -572,6 +621,7 @@ namespace PascalABCCompiler
         }
 
         public List<var_definition_node> CompiledVariables = new List<var_definition_node>();
+        public readonly List<(location Location, SyntaxTree.named_type_reference Reference, type_node Type)> CompiledTypeReferences = new List<(location, SyntaxTree.named_type_reference, type_node)>();
 
         private uint linesCompiled;
         public uint LinesCompiled
@@ -692,6 +742,9 @@ namespace PascalABCCompiler
         }
 
         public event ChangeCompilerStateEventDelegate OnChangeCompilerState;
+#if PABCNET_MODERN
+        public event Action<string> OnCompilerMessage;
+#endif
         private void ChangeCompilerStateEvent(ICompiler sender, CompilerState State, string FileName)
         {
             this.state = State;
@@ -801,15 +854,406 @@ namespace PascalABCCompiler
 
         #region COMPILER DIRECTIVES
 
+        private sealed class PackageRequirement
+        {
+            public readonly string Id;
+            public readonly string Version;
+            public readonly compiler_directive Origin;
+
+            public PackageRequirement(string id, string version, compiler_directive origin)
+            {
+                Id = id;
+                Version = version;
+                Origin = origin;
+            }
+        }
+
+        private Dictionary<string, PackageRequirement> packageRequirements =
+            new Dictionary<string, PackageRequirement>(StringComparer.OrdinalIgnoreCase);
+
+#if PABCNET_MODERN
+        private readonly Dictionary<string, string> implicitSystemReferencePaths =
+            new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PreparedReference> preparedImplicitSystemReferences =
+            new Dictionary<string, PreparedReference>(StringComparer.Ordinal);
+
+        // Mark only references generated here, never a {$reference} from
+        // source or a directive read from a PCU.
+        private sealed class ImplicitSystemReference : compiler_directive
+        {
+            internal ImplicitSystemReference(string text, location loc, string sourceFile)
+                : base(StringConstants.compiler_directive_reference, text, loc, sourceFile)
+            {
+            }
+        }
+
+        private ResolvedPackageGraph restoredPackageGraph;
+        private string packageTargetFramework = "net10.0";
+        private PreparedReference[] packagePreparedReferences = Array.Empty<PreparedReference>();
+        private bool platformCompileReferencesPrepared;
+        private ResolvedPackageGraph platformRuntimeGraph;
+        private PreparedReference[] platformPreparedReferences = Array.Empty<PreparedReference>();
+        private Dictionary<string, string> platformAssemblyPaths =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Lazy<PlatformPackCatalog> platformPackCatalog =
+            new Lazy<PlatformPackCatalog>(PlatformPackCatalogReader.ReadNet10);
+        private Dictionary<string, string> packageAssemblyPaths =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, compiler_directive> packageGraphOrigins =
+            new Dictionary<string, compiler_directive>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> packageResolutionMessages = new HashSet<string>();
+        private string[] packageCompileAssets = Array.Empty<string>();
+        private HashSet<string> packageCompileAssetSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        internal string GetRestoredPackageAssemblyPath(string assemblySimpleName)
+        {
+            return packageAssemblyPaths.TryGetValue(assemblySimpleName + ".dll", out string path)
+                ? path : platformAssemblyPaths.TryGetValue(assemblySimpleName + ".dll", out path) ? path : null;
+        }
+
+        private void RememberPackageCompileAssets(ResolvedPackageGraph graph)
+        {
+            packageCompileAssets = graph.Packages
+                .SelectMany(package => package.CompileAssemblies.Select(path =>
+                    package.Id + "/" + package.Version + "/" +
+                    Path.GetRelativePath(package.Directory, path).Replace('\\', '/')))
+                .ToArray();
+            packageCompileAssetSet = new HashSet<string>(packageCompileAssets, StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal bool HasInterfacePackageAssemblies(string[] required) =>
+            required.Length == 0 || packageCompileAssetSet.IsSupersetOf(required);
+
+        internal void RestoreModulePackages(string unitFileName, IEnumerable<compiler_directive> unitDirectives)
+        {
+            if (CompilerOptions.ForIntellisense)
+                return;
+
+            // The target belongs to the main program and must be known before
+            // its first package is restored (well before code generation).
+            if (firstCompilationUnit == currentCompilationUnit)
+                packageTargetFramework = firstCompilationUnit.SyntaxTree.compiler_directives.Any(d =>
+                    string.Equals(d.Name.text, StringConstants.compiler_directive_target, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(d.Directive?.text, "windows", StringComparison.OrdinalIgnoreCase))
+                    ? "net10.0-windows10.0.19041.0" : "net10.0";
+
+            EnsurePlatformCompileReferences(unitFileName);
+
+            var directives = unitDirectives
+                .Where(d => string.Equals(d.name, StringConstants.compiler_directive_package,
+                    StringComparison.OrdinalIgnoreCase))
+                .Reverse().ToList();
+            if (directives.Count == 0)
+                return;
+
+            var compilationDirectives = new Dictionary<string, List<compiler_directive>>(
+                StringComparer.OrdinalIgnoreCase)
+            {
+                { StringConstants.compiler_directive_package, directives }
+            };
+            var additions = GetPackageRequirements(compilationDirectives);
+            var requirements = new Dictionary<string, PackageRequirement>(packageRequirements,
+                StringComparer.OrdinalIgnoreCase);
+            PackageRequirement firstAddition = null;
+            foreach (var addition in additions.Values)
+            {
+                if (requirements.TryGetValue(addition.Id, out var previous))
+                {
+                    if (!string.Equals(previous.Version, addition.Version, StringComparison.OrdinalIgnoreCase))
+                        throw new PackageRestoreFailed(
+                            string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_VERSION_ALREADY_REQUESTED{0}{1}{2}{3}{4}"),
+                                addition.Id, addition.Version, unitFileName, previous.Version, previous.Origin.source_file),
+                            unitFileName, GetSourceContext(addition.Origin));
+                    continue;
+                }
+                requirements.Add(addition.Id, addition);
+                if (firstAddition == null)
+                    firstAddition = addition;
+            }
+            // Repeated declarations, including a second visit through a PCU, do
+            // not restore or replace the graph that semantics is already using.
+            if (firstAddition == null)
+                return;
+
+            var request = new PackageRestoreRequest
+            {
+                Packages = requirements.Values.Select(p =>
+                    new NuGetPackageRequirement(p.Id, p.Version)).ToArray(),
+                ProgramFilePath = firstCompilationUnit?.UnitFileName ?? CompilerOptions.SourceFileName,
+                TargetFramework = packageTargetFramework
+            };
+            try
+            {
+                OnChangeCompilerState(this, CompilerState.NuGetRestoreStarting,
+                    string.Join(", ", requirements.Values
+                        .OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+                        .Select(p => p.Id + " " + p.Version)));
+                var graph = new PackageRestoreService().RestoreAsync(request)
+                    .GetAwaiter().GetResult();
+                // TEST-NET10-MODULE-PACKAGES: restore is speculative until every
+                // previously selected package and DLL has survived validation.
+                if (restoredPackageGraph != null)
+                    foreach (var selected in restoredPackageGraph.Packages)
+                    {
+                        var next = graph.Packages.FirstOrDefault(p =>
+                            string.Equals(p.Id, selected.Id, StringComparison.OrdinalIgnoreCase));
+                        if (next == null || next.Version != selected.Version)
+                            throw new PackageRestoreFailed(
+                                next == null
+                                    ? string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_DEPENDENCY_REMOVAL{0}{1}{2}{3}"),
+                                        selected.Id, selected.Version, packageGraphOrigins[selected.Id].source_file, unitFileName)
+                                    : string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_DEPENDENCY_REPLACEMENT{0}{1}{2}{3}{4}"),
+                                        selected.Id, selected.Version, packageGraphOrigins[selected.Id].source_file, unitFileName, next.Version),
+                                unitFileName, GetSourceContext(firstAddition.Origin));
+                    }
+                foreach (var package in graph.Packages)
+                    foreach (var dependency in package.Dependencies)
+                    {
+                        var selected = graph.Packages.FirstOrDefault(p =>
+                            string.Equals(p.Id, dependency.Id, StringComparison.OrdinalIgnoreCase));
+                        if (selected != null && !NuGet.Versioning.VersionRange.Parse(dependency.VersionRange)
+                                .Satisfies(NuGet.Versioning.NuGetVersion.Parse(selected.Version)))
+                        {
+                            // Prefer the directive that pins the incompatible version.
+                            requirements.TryGetValue(dependency.Id, out var declaredDependency);
+                            requirements.TryGetValue(package.Id, out var declaringPackage);
+                            var origin = declaredDependency?.Origin ?? declaringPackage?.Origin;
+                            throw new PackageRestoreFailed(
+                                string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_DEPENDENCY_RANGE_UNSATISFIED{0}{1}{2}{3}"),
+                                    package.Id, dependency.Id, dependency.VersionRange, selected.Version),
+                                origin?.source_file ?? unitFileName, origin == null ? null : GetSourceContext(origin));
+                        }
+                    }
+                ValidateNativePackageFiles(graph, unitFileName, firstAddition.Origin);
+                var references = PreparePackageSemanticReferences(graph, unitFileName,
+                    firstAddition.Origin, out var assemblyPaths);
+                NetHelper.NetHelper.ValidateCollectibleReferencesForCompilation(
+                    packagePreparedReferences.Concat(references).Concat(platformPreparedReferences)
+                        .Select(r => r.ResolvedReference.FileName));
+
+                packageRequirements = requirements;
+                restoredPackageGraph = graph;
+                packagePreparedReferences = references;
+                packageAssemblyPaths = assemblyPaths;
+                RememberPackageCompileAssets(graph);
+                foreach (var package in graph.Packages)
+                    if (!packageGraphOrigins.ContainsKey(package.Id))
+                        packageGraphOrigins.Add(package.Id, firstAddition.Origin);
+                foreach (var diagnostic in graph.Diagnostics.Where(d => d.Severity == "Warning"))
+                    warnings.Add(new CommonWarning("NuGet " + diagnostic.Code + ": " + diagnostic.Message,
+                        unitFileName, firstAddition.Origin.location?.begin_line_num ?? 0,
+                        firstAddition.Origin.location?.begin_column_num ?? 0));
+                // Different compatible constraints in the same new batch may
+                // select one version. Make this resolution visible to the user.
+                foreach (var group in graph.Packages.SelectMany(p => p.Dependencies.Select(d =>
+                    new { Package = p.Id, Dependency = d })).GroupBy(p => p.Dependency.Id, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (group.Select(p => p.Dependency.VersionRange).Distinct().Count() < 2)
+                        continue;
+                    var selected = graph.Packages.FirstOrDefault(p =>
+                        string.Equals(p.Id, group.Key, StringComparison.OrdinalIgnoreCase));
+                    if (selected == null)
+                        continue;
+                    string message = string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_DEPENDENCY_RESOLVED{0}{1}{2}"),
+                        selected.Id, selected.Version, string.Join(", ", group.Select(p => p.Package + " " + p.Dependency.VersionRange)));
+                    if (packageResolutionMessages.Add(message))
+                        OnCompilerMessage?.Invoke(message);
+                }
+                if (graph.InstalledPackageCount > 0)
+                {
+                    OnChangeCompilerState(this, CompilerState.NuGetPackagesInstalled,
+                        graph.InstalledPackageCount.ToString());
+                    if (graph.InstalledPackages.Count == graph.InstalledPackageCount)
+                        foreach (var package in graph.InstalledPackages)
+                            OnChangeCompilerState(this, CompilerState.NuGetPackageInstalled,
+                                package.Id + " " + package.Version);
+                }
+            }
+            catch (PackageRestoreException error)
+            {
+                var origin = FindPackageRestoreErrorOrigin(error, requirements);
+                throw new PackageRestoreFailed(FormatPackageRestoreFailure(error),
+                    origin?.source_file ?? unitFileName, origin == null ? null : GetSourceContext(origin));
+            }
+            catch (ArgumentException error)
+            {
+                throw new PackageRestoreFailed(string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_RESTORE_FAILED{0}"),
+                    error.Message), unitFileName, null);
+            }
+            catch (FileLoadException error)
+            {
+                throw new PackageRestoreFailed(error.Message, unitFileName, null);
+            }
+        }
+
+        private void ValidateNativePackageFiles(ResolvedPackageGraph graph, string unitFileName, compiler_directive origin)
+        {
+            try { NativePackageConflictValidator.Validate(graph); }
+            catch (NativePackageConflictException error)
+            {
+                throw new PackageRestoreFailed(string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_NATIVE_CONFLICT{0}{1}{2}{3}{4}"),
+                    error.FileName, error.FirstPackage.Id + "/" + error.FirstPackage.Version, error.FirstPath,
+                    error.SecondPackage.Id + "/" + error.SecondPackage.Version, error.SecondPath),
+                    origin?.source_file ?? unitFileName, origin == null ? null : GetSourceContext(origin));
+            }
+            catch (IOException error)
+            {
+                throw new PackageRestoreFailed(error.Message, origin?.source_file ?? unitFileName,
+                    origin == null ? null : GetSourceContext(origin));
+            }
+        }
+
+        private void EnsurePlatformCompileReferences(string unitFileName)
+        {
+            if (platformCompileReferencesPrepared)
+                return;
+            // Preserve the existing Core-only path: no catalog read, restore or extra DLLs.
+            if (packageTargetFramework == "net10.0")
+            {
+                platformCompileReferencesPrepared = true;
+                return;
+            }
+            try
+            {
+                var selection = PlatformPackSelector.Select(platformPackCatalog.Value, packageTargetFramework);
+                var cached = new PlatformPackDownloadService().DownloadAsync(new PlatformPackDownloadRequest {
+                    Selection = selection,
+                    ProgramFilePath = firstCompilationUnit?.UnitFileName ?? CompilerOptions.SourceFileName
+                }).GetAwaiter().GetResult();
+                var assemblies = PlatformPackAssemblyResolver.Resolve(selection, cached);
+                var configuration = new PackageRestoreService().GetConfiguration(new PackageRestoreRequest {
+                    Packages = Array.Empty<NuGetPackageRequirement>(),
+                    ProgramFilePath = firstCompilationUnit?.UnitFileName ?? CompilerOptions.SourceFileName,
+                    LocalPackagesOnly = true
+                });
+                var runtimeGraph = PlatformPackRuntimeGraph.FromPacks(selection, cached, configuration);
+                var references = assemblies.Select(assembly => {
+                    var specification = new ReferenceSpec(assembly.Path, Path.GetDirectoryName(assembly.Path),
+                        unitFileName, null);
+                    return new PreparedReference(new ResolvedReference(specification, assembly.Path, false), assembly.Path);
+                }).ToArray();
+                // Publish nothing until the complete speculative reference set passes the
+                // normal conflict/unload checks. Keep ordinary package restore separate;
+                // merge runtime assets only after successful executable generation.
+                NetHelper.NetHelper.ValidateCollectibleReferencesForCompilation(
+                    packagePreparedReferences.Concat(references).Select(r => r.ResolvedReference.FileName));
+                platformAssemblyPaths = assemblies.ToDictionary(a => a.Name + ".dll", a => a.Path,
+                    StringComparer.OrdinalIgnoreCase);
+                platformPreparedReferences = references;
+                platformRuntimeGraph = runtimeGraph;
+                platformCompileReferencesPrepared = true;
+            }
+            catch (PackageRestoreException error)
+            {
+                throw new PackageRestoreFailed(FormatPackageRestoreFailure(error), unitFileName, null);
+            }
+            catch (Exception error) when (error is IOException || error is ArgumentException || error is NotSupportedException)
+            {
+                throw new PackageRestoreFailed(error.Message, unitFileName, null);
+            }
+        }
+
+        private static compiler_directive FindPackageRestoreErrorOrigin(PackageRestoreException error,
+            Dictionary<string, PackageRequirement> requirements)
+        {
+            compiler_directive origin = null;
+            foreach (var diagnostic in error.Diagnostics)
+            {
+                if (!string.Equals(diagnostic.Severity, "Error", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                // A feed failure is not an error in a package declaration, even
+                // when NuGet also reports a package missing from that feed.
+                if (diagnostic.Code == "NU1301" || string.IsNullOrEmpty(diagnostic.PackageId) ||
+                    !requirements.TryGetValue(diagnostic.PackageId, out var requirement) ||
+                    (origin != null && origin != requirement.Origin))
+                    return null;
+                origin = requirement.Origin;
+            }
+            return origin;
+        }
+
+        private static string FormatPackageRestoreFailure(PackageRestoreException error)
+        {
+            var diagnostics = error.Diagnostics.Where(d =>
+                string.Equals(d.Severity, "Error", StringComparison.OrdinalIgnoreCase)).ToArray();
+            string details = string.Join(Environment.NewLine,
+                diagnostics.Select(d => d.Code + ": " + d.Message));
+            // A feed failure can also produce a misleading "package not found" diagnostic.
+            // Prefer the source failure, then an unavailable version, then a missing ID.
+            string key = diagnostics.Any(d => d.Code == "NU1301")
+                ? "COMPILATIONERROR_PACKAGE_SOURCE_UNAVAILABLE{0}"
+                : diagnostics.Any(d => d.Code == "NU1102")
+                    ? "COMPILATIONERROR_PACKAGE_VERSION_UNAVAILABLE{0}"
+                    : diagnostics.Any(d => d.Code == "NU1101")
+                        ? "COMPILATIONERROR_PACKAGE_NOT_FOUND{0}"
+                        : "COMPILATIONERROR_PACKAGE_RESTORE_FAILED{0}";
+            return string.Format(StringResources.Get(key), details);
+        }
+
+        private PreparedReference[] PreparePackageSemanticReferences(ResolvedPackageGraph graph,
+            string unitFileName, compiler_directive directive, out Dictionary<string, string> pathsByAssemblyName)
+        {
+            var result = new List<PreparedReference>();
+            pathsByAssemblyName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var origin = GetSourceContext(directive);
+            foreach (var package in graph.Packages)
+            {
+                // The existing semantic reader loads assemblies for reflection. A NuGet
+                // ref/ assembly cannot be loaded for execution, so use its matching
+                // runtime implementation until metadata-only reading is supported.
+                if (package.CompileAssemblies.Count != 0 && package.RuntimeAssemblies.Count == 0)
+                    throw new PackageRestoreFailed(
+                        string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_REQUIRES_RUNTIME_ASSEMBLY{0}"), package.Id),
+                        unitFileName, origin);
+
+                foreach (string path in package.RuntimeAssemblies)
+                {
+                    string assemblyName = Path.GetFileName(path);
+                    if (pathsByAssemblyName.TryGetValue(assemblyName, out string previousPath))
+                    {
+                        if (!string.Equals(previousPath, path,
+                                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                            throw new PackageRestoreFailed(
+                                string.Format(StringResources.Get("COMPILATIONERROR_PACKAGE_DUPLICATE_ASSEMBLY{0}"), assemblyName),
+                                unitFileName, origin);
+                        continue;
+                    }
+                    pathsByAssemblyName.Add(assemblyName, path);
+                    var specification = new ReferenceSpec(path, Path.GetDirectoryName(path),
+                        unitFileName, origin);
+                    result.Add(new PreparedReference(new ResolvedReference(specification, path, false), path));
+                }
+            }
+            return result.ToArray();
+        }
+
+        internal void PreparePcuReferences(IEnumerable<string> paths, string unitFileName)
+        {
+            var availablePaths = paths.Where(p => p != null)
+                .Concat(platformPreparedReferences.Select(r => r.ResolvedReference.FileName)).ToArray();
+            try
+            {
+                NetHelper.NetHelper.PrepareCollectibleReferenceSetForCompilation(availablePaths, availablePaths);
+            }
+            catch (FileLoadException error)
+            {
+                throw new PackageRestoreFailed(error.Message, unitFileName, null);
+            }
+        }
+#endif
+
         /// <summary>
-        /// Формирует словарь директив компилятора, собирая их из всех переданных модулей
+        /// Формирует словарь директив, относящихся ко всей итоговой компиляции.
+        /// Директивы лексера, отдельного модуля и редактора уже обработаны на
+        /// своих этапах и не должны случайно участвовать в выборе параметров
+        /// выходной сборки.
         /// </summary>
         /// <param name="Units"></param>
         /// <returns></returns>
         /// <exception cref="DuplicateDirective"></exception>
-        private Dictionary<string, List<compiler_directive>> GetCompilerDirectives(List<CompilationUnit> Units)
+        private Dictionary<string, List<compiler_directive>> GetCompilationDirectives(List<CompilationUnit> Units)
         {
-            Dictionary<string, List<compiler_directive>> directives = new Dictionary<string, List<compiler_directive>>(StringComparer.CurrentCultureIgnoreCase);
+            Dictionary<string, List<compiler_directive>> directives = new Dictionary<string, List<compiler_directive>>(StringComparer.OrdinalIgnoreCase);
 
             for (int i = 0; i < Units.Count; i++)
             {
@@ -818,11 +1262,20 @@ namespace PascalABCCompiler
                 {
                     foreach (compiler_directive cd in unitNode.compiler_directives)
                     {
+                        var directiveCatalog = Units[i].Language?.LanguageInformation.ValidDirectives;
+                        IDirectiveInfo directiveInfo;
+                        if (directiveCatalog != null &&
+                            directiveCatalog.TryGetValue(cd.name, out directiveInfo) &&
+                            (directiveInfo.ProcessingStage & DirectiveProcessingStage.Compilation) == 0)
+                            continue;
+
                         if (!directives.ContainsKey(cd.name))
                             directives.Add(cd.name, new List<compiler_directive>());
                         // TODO: сделать проверку на дубликаты централизованной (в другом месте)  EVA
-                        else if (cd.name.Equals("mainresource", StringComparison.CurrentCultureIgnoreCase))
-                            throw new DuplicateDirective(cd.location.file_name, "mainresource", cd.location);
+                        else if (cd.name.Equals(StringConstants.compiler_directive_main_resource_string,
+                            StringComparison.OrdinalIgnoreCase))
+                            throw new DuplicateDirective(cd.location.file_name,
+                                StringConstants.compiler_directive_main_resource_string, cd.location);
                         directives[cd.name].Insert(0, cd);
                     }
                 }
@@ -854,6 +1307,41 @@ namespace PascalABCCompiler
                     unitFileName));
             }
             return list;
+        }
+
+        private Dictionary<string, PackageRequirement> GetPackageRequirements(
+            Dictionary<string, List<compiler_directive>> compilerDirectives)
+        {
+            var result = new Dictionary<string, PackageRequirement>(StringComparer.OrdinalIgnoreCase);
+            List<compiler_directive> packageDirectives;
+            if (!compilerDirectives.TryGetValue(StringConstants.compiler_directive_package, out packageDirectives))
+                return result;
+
+            // GetCompilationDirectives stores declarations in reverse order so
+            // that traditional single-value directives keep their old priority.
+            // Package requirements are a set, therefore process them in source
+            // order and report a conflict at the later declaration.
+            for (int i = packageDirectives.Count - 1; i >= 0; i--)
+            {
+                compiler_directive directive = packageDirectives[i];
+                string[] parts = directive.directive.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 2)
+                    continue; // Количество параметров уже проверено парсером.
+
+                var requirement = new PackageRequirement(parts[0], parts[1], directive);
+                PackageRequirement existing;
+                if (!result.TryGetValue(requirement.Id, out existing))
+                {
+                    result.Add(requirement.Id, requirement);
+                    continue;
+                }
+
+                if (!string.Equals(existing.Version, requirement.Version, StringComparison.OrdinalIgnoreCase))
+                    throw new ConflictingPackageVersions(existing.Id, existing.Version,
+                        requirement.Version, directive.source_file, GetSourceContext(directive));
+            }
+
+            return result;
         }
 
         #endregion
@@ -901,6 +1389,23 @@ namespace PascalABCCompiler
             UnitsToCompileDelayedList.Clear();
             DLLCache.Clear();
             project = null;
+            packageRequirements.Clear();
+#if PABCNET_MODERN
+            restoredPackageGraph = null;
+            packageTargetFramework = "net10.0";
+            implicitSystemReferencePaths.Clear();
+            preparedImplicitSystemReferences.Clear();
+            packagePreparedReferences = Array.Empty<PreparedReference>();
+            platformCompileReferencesPrepared = false;
+            platformRuntimeGraph = null;
+            platformPreparedReferences = Array.Empty<PreparedReference>();
+            platformAssemblyPaths.Clear();
+            packageAssemblyPaths.Clear();
+            packageCompileAssets = Array.Empty<string>();
+            packageCompileAssetSet.Clear();
+            packageGraphOrigins.Clear();
+            packageResolutionMessages.Clear();
+#endif
 
             // обнуляем здесь, чтобы значение не сохранялось между запусками  EVA
             CompilerOptions.DisableStandardUnits = false;
@@ -943,6 +1448,7 @@ namespace PascalABCCompiler
 
         }*/
 
+#if PABCNET_LEGACY
         public string CompileCS()
         {
             OnChangeCompilerState(this, CompilerState.CompilationStarting, CompilerOptions.SourceFileName);
@@ -972,7 +1478,7 @@ namespace PascalABCCompiler
                     if (s == null)
                         break;
 
-                    if (s.ToLower().StartsWith("//#reference "))
+                    if (s.StartsWith("//#reference ", StringComparison.OrdinalIgnoreCase))
                     {
                         s = s.Remove(0, 13);
                         s = s.Trim();
@@ -1014,6 +1520,7 @@ namespace PascalABCCompiler
             else
                 return res.PathToAssembly;
         }
+#endif
 
         private ProjectInfo project;
 
@@ -1039,7 +1546,15 @@ namespace PascalABCCompiler
 
         public static bool CheckPathValid(string path)
         {
-            return !Path.GetInvalidPathChars().Any(path.Contains);
+            if (Path.GetInvalidPathChars().Any(path.Contains))
+                return false;
+#if PABCNET_MODERN
+            // NET10-TESTFIX [err0528_invalid_path]: modern Path.GetInvalidPathChars()
+            // no longer reports several characters rejected by assembly-reference paths.
+            if (path.IndexOfAny(new char[] { '*', '?', '"', '<', '>', '|' }) >= 0)
+                return false;
+#endif
+            return true;
         }
 
         public static void TryThrowInvalidPath(string path, SyntaxTree.SourceContext loc)
@@ -1104,7 +1619,7 @@ namespace PascalABCCompiler
         {
             if (compilerDirectives.ContainsKey(StringConstants.compiler_directive_apptype))
             {
-                string outputFileType = compilerDirectives[StringConstants.compiler_directive_apptype][0].directive.ToLower();
+                string outputFileType = compilerDirectives[StringConstants.compiler_directive_apptype][0].directive.ToLowerInvariant();
                 switch (outputFileType)
                 {
                     case "console":
@@ -1139,7 +1654,7 @@ namespace PascalABCCompiler
             List<compiler_directive> compilerDirectivesList = new List<compiler_directive>();
             if (compilerDirectives.TryGetValue(StringConstants.compiler_directive_platformtarget, out compilerDirectivesList))
             {
-                string platformName = compilerDirectivesList[0].directive.ToLower();
+                string platformName = compilerDirectivesList[0].directive.ToLowerInvariant();
                 switch (platformName)
                 {
                     case "x86":
@@ -1183,12 +1698,18 @@ namespace PascalABCCompiler
             }
             if (compilerDirectives.TryGetValue(StringConstants.compiler_directive_targetframework, out compilerDirectivesList))
             {
+#if PABCNET_MODERN
+                var directive = compilerDirectivesList[0];
+                throw new TargetFrameworkDirectiveRequiresFramework(directive.directive,
+                    directive.source_file, directive.location);
+#else
                 netCompilerOptions.TargetFramework = compilerDirectivesList[0].directive;
                 if (!(new string[] { "net40", "net403", "net45", "net451", "net452", "net46", "net461", "net462", "net47", "net471", "net472", "net48", "net481" })
                     .Contains(netCompilerOptions.TargetFramework))
                 {
                     ErrorsList.Add(new UnsupportedTargetFramework(netCompilerOptions.TargetFramework, compilerDirectivesList[0].location));
                 }
+#endif
             }
         }
 
@@ -1367,11 +1888,13 @@ namespace PascalABCCompiler
         {
             try
             {
+#if PABCNET_LEGACY
                 // компиляция C#
                 if (Path.GetExtension(CompilerOptions.SourceFileName) == ".cs")
                 {
                     return CompileCS();
                 }
+#endif
 
                 // вызов события смены состояния компилятора - начало компиляции
                 // информация о состояниях выводится в сообщениях компилятора
@@ -1379,6 +1902,11 @@ namespace PascalABCCompiler
 
                 // очистка всех переменных и списков, используемых в процессе
                 Reset();
+
+#if PABCNET_MODERN
+                NetHelper.NetHelper.PrepareCollectibleReferencesForCompilation(
+                    CompilerOptions.Rebuild);
+#endif
 
                 // если проект скомпилирован, то заполнение информации о проекте в опциях компилятора
                 if (CompilerOptions.ProjectCompiled)
@@ -1388,11 +1916,21 @@ namespace PascalABCCompiler
 
                 #region CONSTRUCTING SYNTAX AND SEMANTIC TREES
 
+                string mainFile = Path.GetFullPath(CompilerOptions.SourceFileName);
+                var libraryLayout = CompilerOptions.LibraryLayout;
+                if (libraryLayout?.NavigationSourcesOnly == true && libraryLayout.ContainsSource(mainFile))
+                    throw new CommonCompilerError("Installed library sources are available for navigation. Copy the file to a working directory to compile it.", mainFile, 1, 1);
+                if (libraryLayout?.IsOtherTargetSource(mainFile) == true)
+                    throw new CommonCompilerError("This library source belongs to a different target.", mainFile, 1, 1);
+                if (libraryLayout?.ContainsSource(mainFile) == true)
+                    mainFile = libraryLayout.GetSourceCandidates(libraryLayout.GetCompiledPath(mainFile))
+                        .FirstOrDefault(SourceFileExists) ?? mainFile;
+
                 // компиляция всех юнитов произойдет рекурсивно (кроме отложенных)
                 CompileUnit(
                     new unit_node_list(),
                     new Dictionary<unit_node, CompilationUnit>(),
-                    new SyntaxTree.uses_unit_in(null, new SyntaxTree.string_const(Path.GetFullPath(CompilerOptions.SourceFileName))),
+                    new SyntaxTree.uses_unit_in(null, new SyntaxTree.string_const(mainFile)),
                     null);
 
                 // компиляция юнитов из списка отложенной компиляции, если он не пуст
@@ -1423,7 +1961,28 @@ namespace PascalABCCompiler
                         if (CompilerOptions.UseDllForSystemUnits)
                             netCompilerOptions.RtlPABCSystemType = NetHelper.NetHelper.FindRtlType("PABCSystem.PABCSystem");
 
+#if PABCNET_MODERN
+                        var nativeGraph = platformRuntimeGraph == null ? restoredPackageGraph
+                            : PlatformPackRuntimeGraph.Merge(restoredPackageGraph, platformRuntimeGraph);
+                        if (nativeGraph != null)
+                            ValidateNativePackageFiles(nativeGraph, CompilerOptions.SourceFileName, null);
+#endif
                         GenerateILCode(semanticTree, netCompilerOptions, resourceFiles);
+#if PABCNET_MODERN
+                        if (!CompilerOptions.ForIntellisense &&
+                            (CompilerOptions.OutputFileType == CompilerOptions.OutputType.ConsoleApplicaton ||
+                             CompilerOptions.OutputFileType == CompilerOptions.OutputType.WindowsApplication))
+                        {
+                            var runtimeGraph = platformRuntimeGraph == null ? restoredPackageGraph
+                                : PlatformPackRuntimeGraph.Merge(restoredPackageGraph, platformRuntimeGraph);
+                            if (runtimeGraph != null)
+                                PackageRuntimeManifestWriter.WriteForExecutable(
+                                    runtimeGraph, CompilerOptions.OutputFileName);
+                            else
+                                PackageRuntimeManifestWriter.RemoveGeneratedManifest(
+                                    CompilerOptions.OutputFileName);
+                        }
+#endif
                     }
                 }
                 #endregion
@@ -1496,7 +2055,9 @@ namespace PascalABCCompiler
                 SaveDocumentationsForUnits();
             }
 
-            Dictionary<string, List<TreeRealization.compiler_directive>> compilerDirectives = GetCompilerDirectives(UnitsTopologicallySortedList);
+            Dictionary<string, List<TreeRealization.compiler_directive>> compilerDirectives = GetCompilationDirectives(UnitsTopologicallySortedList);
+
+            packageRequirements = GetPackageRequirements(compilerDirectives);
 
             // выяснение типа выходного файла по соотв. директиве компилятора
             SetOutputFileTypeOption(compilerDirectives);
@@ -1505,6 +2066,15 @@ namespace PascalABCCompiler
             // MoveSystemUnitForwardInUnitsTopologicallySortedList();
 
             netCompilerOptions = new NETGenerator.CompilerOptions();
+#if PABCNET_MODERN
+            // Include directives inherited from units/PCUs, not just the main file.
+            netCompilerOptions.UseWindowsDesktop = compilerDirectives.TryGetValue(
+                StringConstants.compiler_directive_platform, out var platforms)
+                && platforms.Any(d => string.Equals(d.directive, "winforms", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(d.directive, "wpf", StringComparison.OrdinalIgnoreCase));
+            netCompilerOptions.UseWindowsDesktop |= assemblyResolveScope?.HasWindowsDesktopReferences == true;
+            netCompilerOptions.TargetWindows = packageTargetFramework != "net10.0";
+#endif
 
             // выяснение TargetFramework и целевой платформы
             SetOutputPlatformOption(netCompilerOptions, compilerDirectives);
@@ -1692,6 +2262,11 @@ namespace PascalABCCompiler
             try
             {
                 n = 2;
+#if PABCNET_MODERN
+                // A standalone unit only saves a PCU beside its source. Create
+                // the requested binary directory only when actually emitting EXE/DLL.
+                Directory.CreateDirectory(Path.GetDirectoryName(CompilerOptions.OutputFileName));
+#endif
                 var fs = File.Create(CompilerOptions.OutputFileName);
                 n = 3;
                 fs.Close();
@@ -1721,6 +2296,8 @@ namespace PascalABCCompiler
                 {
                     TryThrowInvalidPath(cd.directive, cd.location);
                     var resourceFileName = Path.Combine(Path.GetDirectoryName(cd.source_file), cd.directive);
+                    if (!File.Exists(resourceFileName) && CompilerOptions.LibraryLayout is StandardLibraryLayout layout)
+                        resourceFileName = layout.GetCompiledPath(resourceFileName);
 
                     // Так же как с main_resource
                     if (File.Exists(resourceFileName))
@@ -1882,6 +2459,7 @@ namespace PascalABCCompiler
 
         public string FindPCUFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage)
         {
+            currentPath = GetUnitSearchDirectory(fileName, currentPath);
             if (string.IsNullOrEmpty(Path.GetExtension(fileName)))
                 fileName += CompilerOptions.CompiledUnitExtension;
 
@@ -1894,7 +2472,9 @@ namespace PascalABCCompiler
 
                 else if (FindFileWithExtensionInDirs(fileName, out _, currentUnitLanguage, currentPath) is string resultFileName1)
                     fileNameWithPriority = Tuple.Create(resultFileName1, 1);
-                else if (CompilerOptions.OutputDirectory != CompilerOptions.SourceFileDirectory && FindFileWithExtensionInDirs(Path.GetFileName(fileName), out _, currentUnitLanguage, CompilerOptions.OutputDirectory) is string resultFileName2)
+                else if (CompilerOptions.OutputDirectory != CompilerOptions.SourceFileDirectory &&
+                    FindFileWithExtensionInDirs(Path.GetFileName(fileName), out _, currentUnitLanguage, CompilerOptions.OutputDirectory) is string resultFileName2 &&
+                    !HasLibrarySource(fileName, currentPath, currentUnitLanguage))
                     fileNameWithPriority = Tuple.Create(resultFileName2, 2);
                 else if (FindFileWithExtensionInDirs(
                             fileName, out var dirIndex, currentUnitLanguage, GetCurrentSearchDirectories(currentUnitLanguage)) is string resultFileName3)
@@ -1916,13 +2496,20 @@ namespace PascalABCCompiler
                                         .Concat(LanguageProvider.Languages.Where(lang => lang != currentUnitLanguage))
                                         .Select(lang => Path.Combine(CompilerOptions.SystemDirectory, "Lib",
                                                 lang.Name.Replace(StringConstants.pascalLanguageName, ""))) // для PascalABC.NET прямо в Lib, остальные во внутренних папках
-                                        .Where(dir => Directory.Exists(dir));
+                                        .Where(dir => Directory.Exists(dir) || CompilerOptions.LibraryLayout?.HasSourceDirectory(dir) == true);
 
             return CompilerOptions.SearchDirectories.Concat(libDirs).ToArray();
         }
 
         public string FindSourceFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage)
         {
+            return FindSourceFileName(fileName, currentPath, out folderPriority, currentUnitLanguage, false);
+        }
+
+        private string FindSourceFileName(string fileName, string currentPath, out int folderPriority, ILanguage currentUnitLanguage,
+            bool includeNavigationSources)
+        {
+            currentPath = GetUnitSearchDirectory(fileName, currentPath);
             var cacheKey = Tuple.Create(fileName.ToLower(), currentPath?.ToLower());
 
             if (!SourceFileNamesDictionary.TryGetValue(cacheKey, out var fileNameWithPriority))
@@ -1937,6 +2524,10 @@ namespace PascalABCCompiler
 
                 SourceFileNamesDictionary[cacheKey] = fileNameWithPriority;
             }
+
+            var layout = CompilerOptions.LibraryLayout;
+            if (!includeNavigationSources && layout?.NavigationSourcesOnly == true && layout.ContainsSource(fileNameWithPriority?.Item1))
+                fileNameWithPriority = null;
 
             folderPriority = fileNameWithPriority?.Item2 ?? 0;
             return fileNameWithPriority?.Item1;
@@ -2027,7 +2618,108 @@ namespace PascalABCCompiler
             throw new InvalidOperationException($"Could not find path to \"{u2.UnitFileName}\" relative to \"{u1.UnitFileName}\"");
         }
 
+        private bool HasLibrarySource(string unitName, string currentPath, ILanguage language)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            return layout != null &&
+                layout.ContainsSource(FindSourceFileName(Path.ChangeExtension(unitName, null), currentPath, out _, language,
+                    includeNavigationSources: true));
+        }
+
+        private bool HasLocalSystemUnit(string unitName, ILanguage language)
+        {
+            string directory = CompilerOptions.SourceFileDirectory;
+            if (string.IsNullOrEmpty(directory) || CompilerOptions.LibraryLayout.ContainsSource(
+                Path.Combine(directory, unitName)) || CompilerOptions.LibraryLayout.ContainsCompiledUnit(
+                Path.Combine(directory, unitName)))
+                return false;
+
+            var unitPath = Path.Combine(directory, unitName);
+            if (File.Exists(unitPath + CompilerOptions.CompiledUnitExtension))
+                return true;
+
+            return language.FilesExtensions.Any(extension => SourceFileExists(unitPath + extension));
+        }
+
+        private string GetUnitSearchDirectory(string fileName, string currentPath)
+        {
+            if (CompilerOptions.LibraryLayout == null || fileName != Path.GetFileName(fileName))
+                return currentPath;
+
+            string unitName = Path.GetFileNameWithoutExtension(fileName);
+            foreach (var language in LanguageProvider.Languages)
+                if (language.SystemUnitNames.Any(name => name.Equals(unitName, StringComparison.OrdinalIgnoreCase)) &&
+                    HasLocalSystemUnit(unitName, language))
+                    return CompilerOptions.SourceFileDirectory;
+
+            return currentPath;
+        }
+
+        private bool HasLocalSystemUnits(ILanguage language)
+        {
+            var mainLanguage = firstCompilationUnit?.Language;
+            return language?.SystemUnitNames.Any(name => HasLocalSystemUnit(name, language)) == true ||
+                (mainLanguage != null && mainLanguage != language &&
+                    mainLanguage.SystemUnitNames.Any(name => HasLocalSystemUnit(name, mainLanguage)));
+        }
+
+        private string GetCompilationUnitKey(string fileName) => CompilerOptions.GetCompilationUnitKey(fileName);
+
+        private bool IsLibraryPair(string source, string pcu)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            return layout?.ContainsSource(source) == true &&
+                StandardLibraryLayout.SamePath(layout.GetCompiledPath(Path.ChangeExtension(source, CompilerOptions.CompiledUnitExtension)), pcu);
+        }
+
+        private bool UseFileNameForAssert(CompilationUnit unit)
+        {
+            if (!(unit.SyntaxTree is SyntaxTree.unit_module))
+                return false;
+
+            string source = unit.SyntaxTree.file_name;
+            return CompilerOptions.LibraryLayout?.ContainsSource(source) == true ||
+                StandardLibraryLayout.IsBundledSource(source, CompilerOptions.SystemDirectory);
+        }
+
         private string FindFileWithExtensionInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
+        {
+            var layout = CompilerOptions.LibraryLayout;
+            if (layout == null)
+                return FindPhysicalFileInDirs(fileName, out foundDirIndex, currentUnitLanguage, dirs);
+
+            if (Path.IsPathRooted(fileName))
+                dirs = new[] { string.Empty };
+            bool isPcu = Path.GetExtension(fileName) == CompilerOptions.CompiledUnitExtension;
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                if (dirs[i] == null) continue;
+                string path = Path.GetFullPath(Path.Combine(dirs[i], fileName));
+                if (layout.IsOtherTargetSource(path)) continue;
+                string logicalPath = layout.GetCompiledPath(path);
+                if (isPcu && layout.ContainsCompiledUnit(logicalPath) && HasLocalSystemUnits(currentUnitLanguage) &&
+                    FindSourceFileName(Path.ChangeExtension(logicalPath, null), null, out _, currentUnitLanguage) != null)
+                    continue;
+
+                var candidates = isPcu ? new[] { logicalPath } : layout.GetSourceCandidates(logicalPath);
+                foreach (string candidate in candidates)
+                {
+                    if (currentUnitLanguage.CaseSensitive && !Directory.Exists(Path.GetDirectoryName(candidate)))
+                        continue;
+                    string found = FindPhysicalFileInDirs(candidate, out _, currentUnitLanguage);
+                    if (found != null)
+                    {
+                        foundDirIndex = i;
+                        return found;
+                    }
+                }
+            }
+
+            foundDirIndex = 0;
+            return null;
+        }
+
+        private string FindPhysicalFileInDirs(string fileName, out int foundDirIndex, ILanguage currentUnitLanguage, params string[] dirs)
         {
             if (Path.IsPathRooted(fileName))
             {
@@ -2041,7 +2733,11 @@ namespace PascalABCCompiler
                     return foundFileName;
                 }
 
+#if PABCNET_MODERN
+                return (bool)SourceFilesProvider(fileName, SourceFileOperation.Exists) ? fileName : null;
+#else
                 return File.Exists(fileName) ? fileName : null;
+#endif
             }
 
             for (int dirIndex = 0; dirIndex < dirs.Length; ++dirIndex)
@@ -2062,7 +2758,12 @@ namespace PascalABCCompiler
                             return Path.GetFullPath(foundFileName);
                         }
                     }
-                    else if (File.Exists(fullFileName))
+                    else if (
+#if PABCNET_MODERN
+                        (bool)SourceFilesProvider(fullFileName, SourceFileOperation.Exists))
+#else
+                        File.Exists(fullFileName))
+#endif
                     {
                         foundDirIndex = dirIndex;
                         // Path.GetFullPath чтобы нормализовать
@@ -2093,58 +2794,6 @@ namespace PascalABCCompiler
             {
                 return get_assembly_path(FileName, false);
             }
-        }
-
-        private string GetReferenceFileName(string FileName, SyntaxTree.SourceContext sc, string curr_path, bool overwrite)
-        {
-            FileName = FileName.Trim();
-            if (standart_assembly_dict.ContainsKey(FileName))
-                return standart_assembly_dict[FileName];
-
-            // Наверное, этот код MikhailoMMX лишний
-            //MikhailoMMX PABCRtl.dll будем искать сначала в GAC, а потом в папке с программой
-            if (FileName == StringConstants.pabc_rtl_dll_name)
-            {
-
-                string name = get_assembly_path(FileName, true);
-                if ((name != null) && (File.Exists(name)))
-                    return name;
-
-            }
-            //\MikhailoMMX
-            try
-            {
-                var FullFileName = Path.Combine(curr_path, FileName);
-                if (File.Exists(FullFileName))
-                {
-                    var NewFileName = Path.GetFullPath(Path.Combine(CompilerOptions.OutputDirectory, Path.GetFileName(FullFileName)));
-                    if (FullFileName != NewFileName)
-                    {
-                        if (overwrite)
-                            File.Copy(FullFileName, NewFileName, true);
-                        else if (!File.Exists(NewFileName))
-                            File.Copy(FullFileName, NewFileName, false);
-                    }
-
-                    return NewFileName;
-                }
-                else
-                {
-                    string name = get_assembly_path(FileName, false);//? а надо ли tolover?
-                    if (name == null)
-                        throw new AssemblyNotFound(currentCompilationUnit.SyntaxTree.file_name, FileName, sc);
-                    else
-                        if (File.Exists(name))
-                        return name;
-                    else
-                        throw new AssemblyNotFound(currentCompilationUnit.SyntaxTree.file_name, FileName, sc);
-                }
-            }
-            catch (ArgumentException ex)
-            {
-                throw new InvalidAssemblyPathError(currentCompilationUnit.SyntaxTree.file_name, sc);
-            }
-
         }
 
         public string GetUnitFileName(SyntaxTree.unit_or_namespace unitNode, string currentPath, ILanguage currentUnitLanguage)
@@ -2221,7 +2870,9 @@ namespace PascalABCCompiler
                 if (sourceFilePriority < pcuFilePriority)
                     pcuFileExists = false;
                 // проверка на правильность установки приоритета - для удобства
-                else if (sourceFilePriority == pcuFilePriority && Path.GetDirectoryName(sourceFileName) != Path.GetDirectoryName(pcuFileName))
+                else if (sourceFilePriority == pcuFilePriority &&
+                    Path.GetDirectoryName(sourceFileName) != Path.GetDirectoryName(pcuFileName) &&
+                    !IsLibraryPair(sourceFileName, pcuFileName))
                     throw new InvalidOperationException("Не верно задан приоритет папок!");
                 // также если время модификации pcu раньше, чем исходника, то нужна перекомпиляция (при этом они должны быть в одной папке)
                 else if (sourceFilePriority == pcuFilePriority && File.GetLastWriteTime(pcuFileName) < File.GetLastWriteTime(sourceFileName))
@@ -2316,31 +2967,118 @@ namespace PascalABCCompiler
             }
         }
 
-        private Assembly PreloadReference(compiler_directive reference)
-        {
-            var sc = GetSourceContext(reference);
-            var fileName = GetReferenceFileName(reference.directive, sc, Path.GetDirectoryName(reference.source_file), true);
-            return assemblyResolveScope.PreloadAssembly(fileName);
-        }
-
-        private CompilationUnit CompileReference(unit_node_list dlls, compiler_directive reference)
+        /// <summary>
+        /// Resolves and stages a directive exactly once for this compilation.
+        /// The returned object keeps the final path stable: assembly preload and
+        /// metadata reading below must use the same physical file.
+        /// </summary>
+        private PreparedReference PrepareReference(compiler_directive reference)
         {
             var sourceContext = GetSourceContext(reference);
-            string unitName;
+            string libraryOutputDirectory = null;
+            Func<string, string> standardAssemblyLookup = null;
+#if PABCNET_MODERN
+            libraryOutputDirectory = CompilerOptions.LibraryOutputDirectory;
+            if (reference is ImplicitSystemReference)
+                standardAssemblyLookup = GetImplicitSystemReferencePath;
+#endif
+            string sourceDirectory = Path.GetDirectoryName(reference.source_file);
+            string libraryDirectory = CompilerOptions.LibraryLayout?.GetCompiledPath(reference.source_file);
+            var specification = new ReferenceSpec(reference.directive,
+                sourceDirectory,
+                currentCompilationUnit.SyntaxTree.file_name, sourceContext, libraryOutputDirectory,
+                standardAssemblyLookup, allowCopyLocal: !CompilerOptions.ForIntellisense,
+                standardLibraryDirectory: libraryDirectory != null && libraryDirectory != reference.source_file
+                    ? Path.GetDirectoryName(libraryDirectory) : null);
+            // Historical {$reference} behaviour copies a directly referenced
+            // local DLL to the output directory before it is loaded. The classic
+            // provider performs that work after applying the old lookup rules.
+            var stagingContext = new ReferenceStagingContext(
+                CompilerOptions.OutputDirectory, true);
+            return referenceProvider.Prepare(specification, stagingContext);
+        }
+
+#if PABCNET_MODERN
+        private PreparedReference PrepareImplicitSystemReference(ImplicitSystemReference reference,
+            Dictionary<string, bool> localGacDirectories)
+        {
+            // On Windows the generated %GAC%\name is a directory + file.
+            // If a local directory could shadow it, retain classic resolution
+            // and copy-local on every request. Unix uses different path rules.
+            string sourceDirectory = Path.GetDirectoryName(reference.source_file);
+            string libraryDirectory = CompilerOptions.LibraryOutputDirectory;
+            if (!OperatingSystem.IsWindows() || sourceDirectory == null ||
+                HasLocalGacDirectory(sourceDirectory, localGacDirectories) ||
+                (libraryDirectory != null && HasLocalGacDirectory(libraryDirectory, localGacDirectories)) ||
+                standart_assembly_dict.ContainsKey(reference.directive))
+                return PrepareReference(reference);
+
+            if (preparedImplicitSystemReferences.TryGetValue(reference.directive, out var prepared) &&
+                File.Exists(prepared.FileName))
+                return prepared;
+
+            prepared = PrepareReference(reference);
+            if (!prepared.ResolvedReference.CopyLocal &&
+                implicitSystemReferencePaths.TryGetValue(reference.directive, out string systemPath) &&
+                string.Equals(systemPath, prepared.FileName, StringComparison.Ordinal))
+                preparedImplicitSystemReferences[reference.directive] = prepared;
+            return prepared;
+        }
+
+        private static bool HasLocalGacDirectory(string directory, Dictionary<string, bool> directories)
+        {
+            if (!directories.TryGetValue(directory, out bool exists))
+                directories[directory] = exists = Directory.Exists(Path.Combine(directory, "%GAC%"));
+            return exists;
+        }
+
+        private string GetImplicitSystemReferencePath(string name)
+        {
+            if (implicitSystemReferencePaths.TryGetValue(name, out string path) && File.Exists(path))
+                return path;
+
+            path = get_standart_assembly_path(name);
+            if (path != null)
+                implicitSystemReferencePaths[name] = path;
+            else
+                implicitSystemReferencePaths.Remove(name);
+            return path;
+        }
+#endif
+
+        private Assembly PreloadReference(PreparedReference reference)
+        {
+            int resolverMissCount = assemblyResolveScope.missingAssemblies.Count;
             try
             {
-                unitName = GetReferenceFileName(reference.directive, sourceContext, Path.GetDirectoryName(reference.source_file), false);
+                return assemblyResolveScope.PreloadAssembly(reference.FileName);
             }
-            catch (AssemblyNotFound)
+            catch (Exception ex) when (ex is IOException || ex is BadImageFormatException ||
+                ex is TypeLoadException || ex is ReflectionTypeLoadException || ex is UnauthorizedAccessException)
             {
+                var diagnostic = ReferenceReadingDiagnostic(reference.FileName,
+                    currentCompilationUnit.SyntaxTree.file_name, reference.ResolvedReference.Specification.SourceContext, ex,
+                    resolverMisses: assemblyResolveScope.missingAssemblies.Skip(resolverMissCount));
+                if (diagnostic != null)
+                    throw diagnostic;
                 throw;
             }
-            // ToDo плохо, пока дебажил - тут постоянно ловились другие исключения, не связанные с неправильным знаками в пути к сборке |
-            // EVA  (проверить)
-            catch (Exception)
-            {
-                throw new InvalidAssemblyPathError(currentCompilationUnit.SyntaxTree.file_name, sourceContext);
-            }
+        }
+
+        private CompilationUnit CompileReference(unit_node_list dlls, PreparedReference reference
+#if PABCNET_MODERN
+            , compiler_directive implicitSource
+#endif
+            )
+        {
+            var sourceContext = reference.ResolvedReference.Specification.SourceContext;
+            string unitName = reference.FileName;
+#if PABCNET_MODERN
+            // A shared preparation may have been made for another Pascal
+            // module. Use this module's source location for any read error.
+            if (implicitSource != null && !DLLCache.ContainsKey(unitName))
+                sourceContext = GetSourceContext(implicitSource);
+#endif
 
             CompilationUnit currentUnit = null;
             if (UnitTable.Count == 0) throw new ProgramModuleExpected(unitName, null);
@@ -2365,7 +3103,10 @@ namespace PascalABCCompiler
         {
             var directives = GetDirectivesAsSemanticNodes(unit.SyntaxTree.compiler_directives, unit.SyntaxTree.file_name);
 
-            return directives.Any(directive => directive.name.ToLower() == StringConstants.compiler_directive_include_namespace);
+            return directives.Any(directive => string.Equals(
+                directive.name,
+                StringConstants.compiler_directive_include_namespace,
+                StringComparison.OrdinalIgnoreCase));
         }
 
 
@@ -2504,7 +3245,8 @@ namespace PascalABCCompiler
             List<string> files = new List<string>();
             foreach (compiler_directive cd in directives)
             {
-                if (cd.name.ToLower() == StringConstants.compiler_directive_include_namespace)
+                if (string.Equals(cd.name, StringConstants.compiler_directive_include_namespace,
+                    StringComparison.OrdinalIgnoreCase))
                 {
                     string directive = cd.directive.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
 
@@ -2545,6 +3287,9 @@ namespace PascalABCCompiler
         {
             string sourceText = GetSourceFileText(fileName);
             List<string> definesList = new List<string> { "PASCALABC" }; // SSM 11/07/20
+#if PABCNET_MODERN
+            definesList.Add("PABCNET_MODERN");
+#endif
             
             if (!CompilerOptions.Debug && !CompilerOptions.ForDebugging)
                 definesList.Add("RELEASE");
@@ -2566,65 +3311,321 @@ namespace PascalABCCompiler
             return syntaxTree;
         }
 
+        private static readonly string[] corePlatformLibraries =
+            { "mscorlib.dll", "System.dll", "System.Core.dll", "System.Numerics.dll" };
+
+        private static readonly string[] winFormsPlatformLibraries =
+            { "System.Windows.Forms.dll", "System.Drawing.dll" };
+
+        private static readonly string[] wpfPlatformLibraries =
+            { "PresentationFramework.dll", "PresentationCore.dll", "WindowsBase.dll" };
+
+        private static void AddClassicPlatformReferences(List<compiler_directive> directives,
+            compiler_directive platformDirective, IEnumerable<string> assemblyNames,
+            HashSet<string> existingReferences)
+        {
+            foreach (string assemblyName in assemblyNames)
+            {
+                if (!existingReferences.Add(assemblyName))
+                    continue;
+
+                directives.Add(new compiler_directive(
+                    StringConstants.compiler_directive_reference,
+                    "%GAC%\\" + assemblyName,
+                    platformDirective.location,
+                    platformDirective.source_file));
+            }
+        }
+
+        private void AddPlatformReferences(List<compiler_directive> directives)
+        {
+            var platformDirectives = directives.Where(directive => string.Equals(
+                directive.name, StringConstants.compiler_directive_platform,
+                StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (platformDirectives.Length == 0)
+                return;
+
+#if PABCNET_MODERN
+            var existingPlatformReferences = new HashSet<string>(
+                directives.Where(d => string.Equals(d.name, StringConstants.compiler_directive_reference,
+                    StringComparison.OrdinalIgnoreCase)).Select(d => d.directive),
+                StringComparer.OrdinalIgnoreCase);
+            foreach (compiler_directive platformDirective in platformDirectives)
+            {
+                string platform = platformDirective.directive.ToLowerInvariant();
+                if (platform != "core" && platform != "winforms" && platform != "wpf")
+                    throw new UnsupportedTargetPlatform(platformDirective.directive,
+                        platformDirective.source_file,
+                        GetSourceContext(platformDirective));
+                try
+                {
+                    foreach (string path in NetHelper.NetCoreSystemReferences.GetPlatformAssemblyPaths(platform))
+                        if (existingPlatformReferences.Add("%GAC%\\" + Path.GetFileName(path)))
+                            directives.Add(new ImplicitSystemReference(
+                                "%GAC%\\" + Path.GetFileName(path), platformDirective.location, platformDirective.source_file));
+                }
+                catch (Exception ex) when (ex is FileNotFoundException || ex is PlatformNotSupportedException)
+                {
+                    throw new WindowsDesktopRequired(platform, platformDirective.source_file,
+                        GetSourceContext(platformDirective));
+                }
+            }
+#else
+            var existingReferences = new HashSet<string>(
+                directives.Where(directive => string.Equals(
+                        directive.name, StringConstants.compiler_directive_reference,
+                        StringComparison.OrdinalIgnoreCase))
+                    .Select(directive => Path.GetFileName(directive.directive)),
+                StringComparer.OrdinalIgnoreCase);
+
+            foreach (compiler_directive platformDirective in platformDirectives)
+            {
+                AddClassicPlatformReferences(directives, platformDirective,
+                    corePlatformLibraries, existingReferences);
+
+                if (string.Equals(platformDirective.directive, "winforms", StringComparison.OrdinalIgnoreCase))
+                    AddClassicPlatformReferences(directives, platformDirective,
+                        winFormsPlatformLibraries, existingReferences);
+                else if (string.Equals(platformDirective.directive, "wpf", StringComparison.OrdinalIgnoreCase))
+                    AddClassicPlatformReferences(directives, platformDirective,
+                        wpfPlatformLibraries, existingReferences);
+            }
+#endif
+        }
+
+        /// <summary>
+        /// Приводит директивы модуля к окончательному виду (разворачивает платформенные
+        /// ссылки и переименования сборок .NET 10) один раз при создании/загрузке модуля,
+        /// чтобы содержимое PCU не зависело от порядка обхода модулей.
+        /// </summary>
+        private void NormalizeUnitDirectives(CompilationUnit compilationUnit)
+        {
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                NormalizeDirectives(unitNode.compiler_directives);
+        }
+
+        /// <summary>
+        /// Разворачивает {$platform ...} в ссылки на сборки платформы и для .NET 10
+        /// заменяет mscorlib.dll/System.dll на System.Private.CoreLib.dll/System.Runtime.dll.
+        /// Возвращает директиву ядра (нужна GetReferences для расчёта ссылок).
+        /// </summary>
+        private compiler_directive NormalizeDirectives(List<compiler_directive> directives)
+        {
+            AddPlatformReferences(directives);
+
+#if PABCNET_MODERN
+            compiler_directive coreLibraryDirective = null;
+            foreach (compiler_directive directive in directives)
+            {
+                if (!directive.name.Equals(StringConstants.compiler_directive_reference, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (directive.directive.Equals("%GAC%\\mscorlib.dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    directive.directive = "%GAC%\\System.Private.CoreLib.dll";
+                    coreLibraryDirective = directive;
+                }
+                else if (directive.directive.Equals("%GAC%\\System.dll", StringComparison.OrdinalIgnoreCase))
+                    directive.directive = "%GAC%\\System.Runtime.dll";
+            }
+            return coreLibraryDirective;
+#else
+            return null;
+#endif
+        }
+
+        /// <summary>
+        /// Копирует директивы модуля, чтобы GetReferences могла добавить к ним
+        /// контекстные ссылки, не изменяя список, сохранённый в семантическом дереве.
+        /// </summary>
+        private static List<compiler_directive> CopyDirectives(List<compiler_directive> directives)
+        {
+            var copy = new List<compiler_directive>(directives.Count);
+            foreach (compiler_directive directive in directives)
+            {
+#if PABCNET_MODERN
+                if (directive is ImplicitSystemReference implicitReference)
+                {
+                    copy.Add(new ImplicitSystemReference(implicitReference.directive, implicitReference.location, implicitReference.source_file));
+                    continue;
+                }
+#endif
+                copy.Add(new compiler_directive(directive.name, directive.directive, directive.location, directive.source_file));
+            }
+            return copy;
+        }
+
+#if PABCNET_MODERN
+        // Only the editor supplies a filter. It receives a temporary copy, never the
+        // directives stored on the unit or written to its PCU.
+        public Action<List<compiler_directive>> FilterIntelliSenseReferences { get; set; }
+#endif
+
         public unit_node_list GetReferences(CompilationUnit compilationUnit)
         {
             unit_node_list dlls = new unit_node_list();
+            // Работаем с копией директив семантического дерева: контекстные ссылки ниже
+            // (PABCRtl, системные библиотеки, проекты) не должны попадать в сохранённые директивы.
             List<compiler_directive> directives;
-            if (compilationUnit.SemanticTree is common_unit_node)
-                directives = (compilationUnit.SemanticTree as common_unit_node).compiler_directives;
+            if (compilationUnit.SemanticTree is common_unit_node unitNode && unitNode.compiler_directives != null)
+                directives = CopyDirectives(unitNode.compiler_directives);
             else
                 directives = GetDirectivesAsSemanticNodes(compilationUnit.SyntaxTree.compiler_directives, compilationUnit.SyntaxTree.file_name);
+            
+            compiler_directive coreLibraryDirective = NormalizeDirectives(directives);
+#if PABCNET_MODERN
+            if (CompilerOptions.ForIntellisense)
+                FilterIntelliSenseReferences?.Invoke(directives);
+#endif
             
             DisablePABCRtlIfUsingDotnet5(directives);
 
             if (CompilerOptions.UseDllForSystemUnits)
             {
-                directives.Add(new compiler_directive("reference", "%GAC%\\PABCRtl.dll", null, "."));
+                directives.Add(new compiler_directive(StringConstants.compiler_directive_reference, "%GAC%\\PABCRtl.dll", null, "."));
                 AddReferencesToNetSystemLibraries(compilationUnit, directives);
             }
 
             var referenceDirectives = new List<compiler_directive>();
             foreach (compiler_directive directive in directives)
             {
-                if (directive.name.ToLower() == StringConstants.compiler_directive_reference)
+                if (string.Equals(directive.name, StringConstants.compiler_directive_reference,
+                    StringComparison.OrdinalIgnoreCase))
                 {
 
                     referenceDirectives.Add(directive);
                 }
             }
 
+#if PABCNET_MODERN
+            var existingReferences = new HashSet<string>(
+                referenceDirectives.Select(directive => Path.GetFileName(directive.directive)),
+                StringComparer.OrdinalIgnoreCase);
+            var implicitSystemReferences = new List<KeyValuePair<string, compiler_directive>>();
+
+            compiler_directive standardReferenceSource =
+                coreLibraryDirective ?? referenceDirectives.FirstOrDefault();
+            foreach (string assemblyPath in NetHelper.NetCoreSystemReferences.AssemblyPaths)
+                implicitSystemReferences.Add(
+                    new KeyValuePair<string, compiler_directive>(assemblyPath, standardReferenceSource));
+
+            foreach (compiler_directive referenceDirective in referenceDirectives.ToArray())
+            {
+                string assemblyName = Path.GetFileName(referenceDirective.directive);
+                if (NetHelper.NetCoreSystemReferences.IsRuntimeAssembly(assemblyName))
+                {
+                    foreach (string assemblyPath in NetHelper.NetCoreSystemReferences.GetFacadeAssemblyPaths(assemblyName))
+                        implicitSystemReferences.Add(
+                            new KeyValuePair<string, compiler_directive>(assemblyPath, referenceDirective));
+                }
+            }
+
+            foreach (var implicitReference in implicitSystemReferences)
+            {
+                string assemblyName = Path.GetFileName(implicitReference.Key);
+                if (!existingReferences.Add(assemblyName))
+                    continue;
+
+                var sourceDirective = implicitReference.Value;
+                var directive = new ImplicitSystemReference(
+                    "%GAC%\\" + assemblyName,
+                    sourceDirective != null ? sourceDirective.location : null,
+                    sourceDirective != null ? sourceDirective.source_file : ".");
+                // directives.Add(directive);
+                referenceDirectives.Add(directive);
+            }
+#endif
+
             if (CompilerOptions.ProjectCompiled)
             {
                 foreach (ReferenceInfo ri in project.references)
                 {
-                    referenceDirectives.Add(new compiler_directive("reference", ri.full_assembly_name, null, project.MainFile));
+                    referenceDirectives.Add(new compiler_directive(StringConstants.compiler_directive_reference, ri.full_assembly_name, null, project.MainFile));
                 }
             }
 
             if (assemblyResolveScope == null)
                 assemblyResolveScope = new NetHelper.AssemblyResolveScope(AppDomain.CurrentDomain);
 
-            // It's important to preload all the referenced assemblies before starting the compilation. During the
-            // compilation, we need to access types from every referenced assembly. An attempt to access them could fail
-            // if a transitively dependent assembly is not loaded, yet.
+            // Prepare each directive only once. Preparation performs the old
+            // lookup and copy-local work, and remembers the exact file that all
+            // later phases must use. This is important for SDK/NuGet support:
+            // an already selected asset graph must not be resolved differently
+            // when the compiler starts reading metadata.
+            var preparedReferences = new List<PreparedReference>();
+#if PABCNET_MODERN
+            var localGacDirectories = new Dictionary<string, bool>(StringComparer.Ordinal);
+#endif
+
+            // It is important to preload all referenced assemblies before
+            // reading types from any of them. During metadata reading, accessing
+            // a type can require another referenced assembly to be loaded.
             //
             // It's not always possible to solve by re-ordering the references, since there are cases of
             // mutually-dependent assemblies (i.e. dependency loops) in the wild.
             foreach (var reference in referenceDirectives)
             {
+                PreparedReference preparedReference;
                 try
                 {
-                    PreloadReference(reference);
+#if PABCNET_MODERN
+                    preparedReference = reference is ImplicitSystemReference implicitReference
+                        ? PrepareImplicitSystemReference(implicitReference, localGacDirectories)
+                        : PrepareReference(reference);
+#else
+                    preparedReference = PrepareReference(reference);
+#endif
                 }
                 catch (FileLoadException ex)
                 {
-                    throw new CommonCompilerError(ex.Message, compilationUnit.SyntaxTree.file_name, reference.location.begin_line_num, reference.location.end_line_num);
+                    throw new CommonCompilerError(ex.Message, compilationUnit.UnitFileName,
+                        reference.location?.begin_line_num ?? 0, reference.location?.begin_column_num ?? 0);
                 }
+                preparedReferences.Add(preparedReference);
             }
 
+#if PABCNET_MODERN
+            // Apply the program's package graph to every Pascal unit before that
+            // unit's interface or implementation is analysed. The prepared paths
+            // stay in the NuGet cache; package runtime staging is a separate step.
+            preparedReferences.AddRange(packagePreparedReferences);
+            preparedReferences.AddRange(platformPreparedReferences);
+#endif
 
-            foreach (var reference in referenceDirectives)
+#if PABCNET_MODERN
+            var collectibleReferencePaths = new List<string>();
+            var originalCollectibleReferencePaths = new List<string>();
+            foreach (PreparedReference reference in preparedReferences)
+            {
+                collectibleReferencePaths.Add(reference.ResolvedReference.FileName);
+                collectibleReferencePaths.Add(reference.FileName);
+                originalCollectibleReferencePaths.Add(reference.ResolvedReference.FileName);
+            }
+            try
+            {
+                NetHelper.NetHelper.PrepareCollectibleReferenceSetForCompilation(
+                    collectibleReferencePaths, originalCollectibleReferencePaths);
+            }
+            catch (FileLoadException ex)
+            {
+                throw new CommonCompilerError(ex.Message,
+                    compilationUnit.UnitFileName, 0, 0);
+            }
+#endif
+
+            foreach (PreparedReference reference in preparedReferences)
+                PreloadReference(reference);
+
+            // Reuse the prepared paths. The old implementation repeated lookup
+            // and staging here even though preload had already done that work.
+#if PABCNET_MODERN
+            for (int i = 0; i < preparedReferences.Count; i++)
+                CompileReference(dlls, preparedReferences[i],
+                    i < referenceDirectives.Count ? referenceDirectives[i] as ImplicitSystemReference : null);
+#else
+            foreach (var reference in preparedReferences)
                 CompileReference(dlls, reference);
+#endif
 
             return dlls;
         }
@@ -2633,8 +3634,10 @@ namespace PascalABCCompiler
         {
             foreach (compiler_directive cd in directives)
             {
-                if (cd.name.ToLower() == StringConstants.compiler_directive_platformtarget
-                    && !string.IsNullOrEmpty(cd.directive) && cd.directive.IndexOf("dotnet5") != -1)
+                if (string.Equals(cd.name, StringConstants.compiler_directive_platformtarget,
+                        StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(cd.directive)
+                    && cd.directive.IndexOf("dotnet5", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     CompilerOptions.UseDllForSystemUnits = false;
                 }
@@ -2649,10 +3652,11 @@ namespace PascalABCCompiler
         private void AddReferencesToNetSystemLibraries(CompilationUnit compilationUnit, List<TreeRealization.compiler_directive> directives)
         {
             IEnumerable<string> librariesToAdd = StringConstants.netSystemLibraries.Select(dll => $"%GAC%\\{dll}")
-                .Except(directives.Where(directive => directive.name.Equals("reference", StringComparison.CurrentCultureIgnoreCase))
+                .Except(directives.Where(directive => directive.name.Equals(
+                    StringConstants.compiler_directive_reference, StringComparison.OrdinalIgnoreCase))
                 .Select(directive => directive.directive), StringComparer.CurrentCultureIgnoreCase);
 
-            directives.AddRange(librariesToAdd.Select(dll => new compiler_directive("reference", dll, null, ".")));
+            directives.AddRange(librariesToAdd.Select(dll => new compiler_directive(StringConstants.compiler_directive_reference, dll, null, ".")));
 
             if (compilationUnit.SyntaxTree is SyntaxTree.program_module program && program.used_units != null)
             {
@@ -2660,10 +3664,11 @@ namespace PascalABCCompiler
                 if (graph3DUnit != null)
                 {
                     IEnumerable<string> graphLibrariesToAdd = StringConstants.graph3DDependencies.Select(dll => $"%GAC%\\{dll}")
-                        .Except(directives.Where(directive => directive.name.Equals("reference", StringComparison.CurrentCultureIgnoreCase))
+                        .Except(directives.Where(directive => directive.name.Equals(
+                            StringConstants.compiler_directive_reference, StringComparison.OrdinalIgnoreCase))
                         .Select(directive => directive.directive), StringComparer.CurrentCultureIgnoreCase);
 
-                    directives.AddRange(graphLibrariesToAdd.Select(dll => new compiler_directive("reference", dll, null, ".")));
+                    directives.AddRange(graphLibrariesToAdd.Select(dll => new compiler_directive(StringConstants.compiler_directive_reference, dll, null, ".")));
                 }
             }
         }
@@ -2676,10 +3681,11 @@ namespace PascalABCCompiler
         private void AddReferencesToNetSystemLibraries(CompilationUnit compilationUnit, List<SyntaxTree.compiler_directive> directives)
         {
             IEnumerable<string> librariesToAdd = StringConstants.netSystemLibraries.Select(dll => $"%GAC%\\{dll}")
-                .Except(directives.Where(directive => directive.Name.text.Equals("reference", StringComparison.CurrentCultureIgnoreCase))
+                .Except(directives.Where(directive => directive.Name.text.Equals(
+                    StringConstants.compiler_directive_reference, StringComparison.OrdinalIgnoreCase))
                 .Select(directive => directive.Directive.text), StringComparer.CurrentCultureIgnoreCase);
 
-            directives.AddRange(librariesToAdd.Select(dll => new SyntaxTree.compiler_directive(new SyntaxTree.token_info("reference"), new SyntaxTree.token_info(dll))));
+            directives.AddRange(librariesToAdd.Select(dll => new SyntaxTree.compiler_directive(new SyntaxTree.token_info(StringConstants.compiler_directive_reference), new SyntaxTree.token_info(dll))));
 
             if (compilationUnit.SyntaxTree is SyntaxTree.program_module program && program.used_units != null)
             {
@@ -2687,10 +3693,11 @@ namespace PascalABCCompiler
                 if (graph3DUnit != null)
                 {
                     IEnumerable<string> graphLibrariesToAdd = StringConstants.graph3DDependencies.Select(dll => $"%GAC%\\{dll}")
-                        .Except(directives.Where(directive => directive.Name.text.Equals("reference", StringComparison.CurrentCultureIgnoreCase))
+                        .Except(directives.Where(directive => directive.Name.text.Equals(
+                            StringConstants.compiler_directive_reference, StringComparison.OrdinalIgnoreCase))
                         .Select(directive => directive.Directive.text), StringComparer.CurrentCultureIgnoreCase);
 
-                    directives.AddRange(graphLibrariesToAdd.Select(dll => new SyntaxTree.compiler_directive(new SyntaxTree.token_info("reference"), new SyntaxTree.token_info(dll))));
+                    directives.AddRange(graphLibrariesToAdd.Select(dll => new SyntaxTree.compiler_directive(new SyntaxTree.token_info(StringConstants.compiler_directive_reference), new SyntaxTree.token_info(dll))));
                 }
             }
         }
@@ -2815,11 +3822,22 @@ namespace PascalABCCompiler
             return cu;
         }
 
-        private void CalculateLinesCompiled(List<Error> errorList, SyntaxTree.compilation_unit unitSyntaxTree)
+        private void CalculateLinesCompiled(List<Error> errorList, SyntaxTree.compilation_unit unitSyntaxTree, string sourceText)
         {
             if (errorList.Count == 0 && unitSyntaxTree != null && unitSyntaxTree.source_context != null)
             {
-                linesCompiled += (uint)(unitSyntaxTree.source_context.end_position.line_num - unitSyntaxTree.source_context.begin_position.line_num + 1);
+                var start = unitSyntaxTree.source_context.begin_position;
+                var end = unitSyntaxTree.source_context.end_position;
+                if (start != null && end != null && start.line_num > 0 && end.line_num >= start.line_num)
+                {
+                    linesCompiled += (uint)(end.line_num - start.line_num + 1);
+                    return;
+                }
+
+                // An empty short program may have an inverted syntax-tree span.
+                using (var reader = new StringReader(sourceText))
+                    while (reader.ReadLine() != null)
+                        linesCompiled++;
             }
         }
 
@@ -2834,11 +3852,11 @@ namespace PascalABCCompiler
         private SyntaxTree.compilation_unit InternalParseText(ILanguage language, string fileName, string text, List<Error> errorList, List<CompilerWarning> warnings, List<string> definesList = null, bool calculateHealth = true)
         {
             OnChangeCompilerState(this, CompilerState.BeginParsingFile, fileName);
-            SyntaxTree.compilation_unit unitSyntaxTree = language.Parser.GetCompilationUnit(fileName, text, ErrorsList, warnings, Parsers.ParseMode.Normal, CurrentUnitIsNotMainProgram(), definesList);
+            SyntaxTree.compilation_unit unitSyntaxTree = language.Parser.GetCompilationUnit(fileName, text, ErrorsList, warnings, ParseMode.Normal, CurrentUnitIsNotMainProgram(), definesList);
             OnChangeCompilerState(this, CompilerState.EndParsingFile, fileName);
 
             // Вычисляем сколько строк скомпилировали
-            CalculateLinesCompiled(errorList, unitSyntaxTree);
+            CalculateLinesCompiled(errorList, unitSyntaxTree, text);
             
             // 500 - это наибольшая программа для начинающих. БОльшая программа - здоровье кода только по кнопке (чтобы не замедлять)
             if (calculateHealth && language.Name == StringConstants.pascalLanguageName && linesCompiled <= 500)
@@ -2856,8 +3874,9 @@ namespace PascalABCCompiler
         {
             foreach (SyntaxTree.compiler_directive directive in unitSyntaxTree.compiler_directives)
             {
-                if (string.Equals(directive.Name.text, "apptype", StringComparison.CurrentCultureIgnoreCase)
-                    && string.Equals(directive.Directive.text, "dll", StringComparison.CurrentCultureIgnoreCase))
+                if (string.Equals(directive.Name.text, StringConstants.compiler_directive_apptype,
+                        StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(directive.Directive.text, "dll", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -2872,8 +3891,9 @@ namespace PascalABCCompiler
         {
             foreach (SyntaxTree.compiler_directive directive in unitSyntaxTree.compiler_directives)
             {
-                if (string.Equals(directive.Name.text, StringConstants.compiler_directive_apptype, StringComparison.CurrentCultureIgnoreCase)
-                                    && string.Equals(directive.Directive.text, "dll", StringComparison.CurrentCultureIgnoreCase))
+                if (string.Equals(directive.Name.text, StringConstants.compiler_directive_apptype,
+                        StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(directive.Directive.text, "dll", StringComparison.OrdinalIgnoreCase))
                 {
                     dllDirective = directive;
                     return true;
@@ -2899,7 +3919,7 @@ namespace PascalABCCompiler
         public CompilationUnit CompileUnit(unit_node_list unitsFromUsesSection, Dictionary<unit_node, CompilationUnit> directUnitsFromUsesSection, SyntaxTree.unit_or_namespace currentUnitNode, string previousPath, ILanguage previousUnitLanguage = null)
         {
             string unitFileName = GetUnitFileName(currentUnitNode, previousPath, previousUnitLanguage);
-            string unitId = Path.ChangeExtension(unitFileName, null);
+            string unitId = GetCompilationUnitKey(unitFileName);
             // Имя папки, в которой лежит текущий модуль
             // Используется для подключения модулей, $include и т.п. из модуля, подключённого с uses-in
             var currentDirectory = Path.GetDirectoryName(unitFileName);
@@ -2932,6 +3952,8 @@ namespace PascalABCCompiler
                     return currentUnit;
 
                 // нет pcu и модуль не откомпилирован => новый модуль   EVA
+                if (CompilerOptions.LibraryLayout != null)
+                    currentDirectory = Path.GetDirectoryName(unitFileName);
                 InitializeNewUnit(unitFileName, unitId, ref currentUnit, out docs);
             }
 
@@ -2975,6 +3997,9 @@ namespace PascalABCCompiler
 
             // компилируем интерфейс текущего модуля EVA
             CompileCurrentUnitInterface(unitFileName, currentUnit, docs);
+            // фиксируем развёрнутые платформенные директивы в семантическом дереве,
+            // чтобы они не зависели от порядка обхода и одинаково попадали в PCU  EVA
+            NormalizeUnitDirectives(currentUnit);
 
             // интерфейс скомпилирован - переходим к секции реализации 
             currentUnit.State = UnitState.InterfaceCompiled;
@@ -3067,30 +4092,44 @@ namespace PascalABCCompiler
 
                     var unitScope = (unit.SemanticTree as common_unit_node).scope;
 
-                    foreach (var names in unitScope.Symbols.DictCaseSensitive.Skip(1))
+                    // Skip(1) для пропуска имени самого скоупа
+                    foreach (var symbolInfos in unitScope.GetAllSymbolInfos().Skip(1))
                     {
-                        definition_node symInfo = names.Value.InfoList[0].sym_info;
-                        
-                        // Если достаем из pcu, то надо восстановить полную информацию
-                        if (symInfo is wrapped_definition_node wdn)
+                        // Составляем список отличающихся по регистру в имени символов из InfoList
+                        var distinctNames = new List<TreeConverter.SymbolInfo>();
+
+                        foreach (var symInfo in symbolInfos.InfoList)
                         {
-                            // У некоторых дубликатов sym_info offset не задан, ищем тот, где задан
-                            symInfo = names.Value.InfoList.Find(si => ((wrapped_definition_node)si.sym_info).offset > 0)?.sym_info;
-
-                            if (symInfo == null)
-                                continue;
-
-                            wdn = (wrapped_definition_node)symInfo;
-
-                            // Если это не синоним типа, то восстанавливаем семантическую информацию
-                            if (!wdn.is_synonim)
-                                symInfo = wdn.PCUReader.CreateInterfaceMember(wdn.offset, names.Key);
+                            if (distinctNames.Find(info => info.Name == symInfo.Name) == null)
+                                distinctNames.Add(symInfo);
                         }
 
-                        currentUnit.NamesFromUsedUnits[unitName].Add(names.Key,
-                            symInfo.general_node_type == general_node_type.variable_node
-                            || symInfo.general_node_type == general_node_type.constant_definition
-                            || symInfo.general_node_type == general_node_type.event_node);
+                        foreach (var symInfo in distinctNames)
+                        {
+                            var node = symInfo.sym_info;
+
+                            // Если достаем из pcu, то надо восстановить полную информацию
+                            if (node is wrapped_definition_node wdn)
+                            {
+                                // У некоторых дубликатов sym_info offset не задан, ищем тот, где задан
+                                node = symbolInfos.InfoList.Find(si => si.Name == symInfo.Name
+                                                                 && ((wrapped_definition_node)si.sym_info).offset > 0)?.sym_info;
+
+                                if (node == null)
+                                    continue;
+
+                                wdn = (wrapped_definition_node)node;
+
+                                // Если это не синоним типа, то восстанавливаем семантическую информацию
+                                if (!wdn.is_synonim)
+                                    node = wdn.PCUReader.CreateInterfaceMember(wdn.offset, symInfo.Name);
+                            }
+
+                            currentUnit.NamesFromUsedUnits[unitName].Add(symInfo.Name,
+                                node.general_node_type == general_node_type.variable_node
+                                || node.general_node_type == general_node_type.constant_definition
+                                || node.general_node_type == general_node_type.event_node);
+                        }
                     }
                 }
             }
@@ -3153,8 +4192,16 @@ namespace PascalABCCompiler
                         docs,
                         CompilerOptions.Debug,
                         CompilerOptions.ForDebugging,
-                        CompilerOptions.ForIntellisense
-                        );
+                        CompilerOptions.ForIntellisense,
+                        currentUnit.GeneratedNamesManager
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        // В модулях с yield типы полей итератора выводятся при обработке присваиваний.
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
 
                     SyntaxTreeToSemanticTreeConverter.CompileImplementation(currentUnit.Language, data, CompiledVariables);
                     CheckErrorsAndThrowTheFirstOne();
@@ -3177,7 +4224,7 @@ namespace PascalABCCompiler
                 {
                     if (!IsPossibleNetNamespaceOrStandardPasFile(implementationUsesList[i], true, currentPath, currentUnit.Language))
                     {
-                        CompilationUnit unitFromUsesSection = UnitTable[Path.ChangeExtension(GetUnitFileName(implementationUsesList[i], currentPath, currentUnit.Language), null)];
+                        CompilationUnit unitFromUsesSection = UnitTable[GetCompilationUnitKey(GetUnitFileName(implementationUsesList[i], currentPath, currentUnit.Language))];
 
                         // защита от попадания в бесконечный цикл (когда мы вернемся в тот юнит, в котором уже были (еще не скомпилированный), а затем спустимся по дереву зависимостей сюда же и т.д.)
                         // первая часть условия - если мы встречаем юнит не первый раз, вторая часть - если интерфейс еще не скомпилирован
@@ -3234,6 +4281,10 @@ namespace PascalABCCompiler
                 if (currentUnit.State != UnitState.InterfaceCompiled)
                 {
                     OnChangeCompilerState(this, CompilerState.CompileInterface, UnitFileName);
+#if PABCNET_MODERN
+                    if (currentUnit.SyntaxTree is SyntaxTree.unit_module)
+                        currentUnit.InterfacePackageAssemblies = packageCompileAssets;
+#endif
                     TreeConverter.SemanticRulesConstants.SymbolTableCaseSensitive = currentUnit.CaseSensitive;
 
                     var data = new TreeConverter.TreeConversion.InitializationDataForCompilingInterface(
@@ -3246,9 +4297,16 @@ namespace PascalABCCompiler
                         docs,
                         CompilerOptions.Debug,
                         CompilerOptions.ForDebugging,
-                        CompilerOptions.ForIntellisense
-                        );
-                    
+                        CompilerOptions.ForIntellisense,
+                        currentUnit.GeneratedNamesManager
+                        )
+                    {
+                        DisableStandardUnits = CompilerOptions.DisableStandardUnits,
+                        CollectIntellisenseStatements = CompilerOptions.CollectIntellisenseStatements,
+                        IntellisenseTypeReferences = CompilerOptions.CollectIntellisenseStatements && firstCompilationUnit == currentUnit ? CompiledTypeReferences : null,
+                        UseFileNameForAssert = UseFileNameForAssert(currentUnit)
+                    };
+
                     currentUnit.SemanticTree = SyntaxTreeToSemanticTreeConverter.CompileInterface(currentUnit.Language, data, CompiledVariables);
                     
                     CheckErrorsAndThrowTheFirstOne();
@@ -3297,7 +4355,7 @@ namespace PascalABCCompiler
         private void SemanticCheckNoLoopDependenciesOfInterfaces(CompilationUnit currentUnit, string unitFileName, SyntaxTree.unit_or_namespace usedUnitNode, string currentPath)
         {
             var usedUnitFileName = GetUnitFileName(usedUnitNode, currentPath, currentUnit.Language);
-            var usedUnitId = Path.ChangeExtension(usedUnitFileName, null);
+            var usedUnitId = GetCompilationUnitKey(usedUnitFileName);
 
             // когда образуется цикл здесь сохранится смежная вершина графа (используемый юнит), которая тоже принадлежит циклу
             currentUnit.currentUsedUnitId = usedUnitId;
@@ -3361,6 +4419,17 @@ namespace PascalABCCompiler
             // получение итогового синтаксического дерева после сахарных преобразований
             ConstructSyntaxTreeAndRunSugarConversions(unitFileName, currentUnit, out docs);
 
+#if PABCNET_MODERN
+            if (firstCompilationUnit == currentUnit)
+            {
+                if (CompilerOptions.LibraryOutputDirectory != null && !CompilerOptions.ProjectCompiled &&
+                    IsDll(currentUnit.SyntaxTree))
+                    CompilerOptions.OutputDirectory = CompilerOptions.LibraryOutputDirectory;
+            }
+            RestoreModulePackages(unitFileName, GetDirectivesAsSemanticNodes(
+                currentUnit.SyntaxTree.compiler_directives, unitFileName));
+#endif
+
             InitializeCompilerOptionsRelatedToStandardUnits(currentUnit.SyntaxTree);
 
             RunSemanticChecks(unitFileName, currentUnit);
@@ -3411,7 +4480,8 @@ namespace PascalABCCompiler
             if (UnitTable.Count == 0)
             {
                 var disableStandardUnitsDirective = unitSyntaxTree.compiler_directives.Find(directive =>
-                            directive.Name.text.Equals(StringConstants.compiler_directive_disable_standard_units, StringComparison.CurrentCultureIgnoreCase));
+                            directive.Name.text.Equals(StringConstants.compiler_directive_disable_standard_units,
+                                StringComparison.OrdinalIgnoreCase));
 
                 if (disableStandardUnitsDirective != null)
                     CompilerOptions.DisableStandardUnits = true;
@@ -3441,7 +4511,7 @@ namespace PascalABCCompiler
             CheckErrorsAndThrowTheFirstOne();
         }
 
-        private SyntaxTree.compilation_unit ConvertSyntaxTree(SyntaxTree.compilation_unit syntaxTree, List<ISyntaxTreeConverter> converters)
+        private SyntaxTree.compilation_unit ConvertSyntaxTree(SyntaxTree.compilation_unit syntaxTree, IEnumerable<ISyntaxTreeConverter> converters)
         {
             foreach (ISyntaxTreeConverter converter in converters)
             {
@@ -3483,7 +4553,7 @@ namespace PascalABCCompiler
                 currentUnit.syntax_error = errorsList[0] as SyntaxError;
                 foreach (Error er in errorsList)
                     if (er is SyntaxError && (er as SyntaxError).bad_node != null)
-                        BadNodesInSyntaxTree[(er as SyntaxError).bad_node] = er;
+                        BadNodesInSyntaxTree.Add((er as SyntaxError).bad_node);
             }
         }
 
@@ -3515,7 +4585,8 @@ namespace PascalABCCompiler
             if (UnitTable.Count > 0)
             {
                 var foundDirective = unitSyntaxTree.compiler_directives.Find(directive =>
-                            directive.Name.text.Equals(StringConstants.compiler_directive_disable_standard_units, StringComparison.CurrentCultureIgnoreCase));
+                            directive.Name.text.Equals(StringConstants.compiler_directive_disable_standard_units,
+                                StringComparison.OrdinalIgnoreCase));
 
                 if (foundDirective != null)
                 {
@@ -3527,6 +4598,9 @@ namespace PascalABCCompiler
         private SyntaxTree.compilation_unit ConstructSyntaxTree(string unitFileName, CompilationUnit currentUnit, string sourceText)
         {
             List<string> DefinesList = new List<string> { "PASCALABC" };
+#if PABCNET_MODERN
+            DefinesList.Add("PABCNET_MODERN");
+#endif
             if (!CompilerOptions.Debug && !CompilerOptions.ForDebugging)
                 DefinesList.Add("RELEASE");
             else
@@ -3604,10 +4678,13 @@ namespace PascalABCCompiler
                     {
                         if ((currentUnit = ReadPCU(UnitFileName, previousUnitLanguage)) != null)
                         {
+                            // приводим директивы из PCU к тому же окончательному виду,
+                            // что и у модулей, скомпилированных из исходников  EVA
+                            NormalizeUnitDirectives(currentUnit);
                             AddCurrentUnitAndItsReferencesToUsesLists(unitsFromUsesSection, directUnitsFromUsesSection, 
                                                                       currentUnitNode, currentUnit, GetReferences(currentUnit));
 
-                            UnitTable[Path.ChangeExtension(UnitFileName, null)] = currentUnit;
+                            UnitTable[GetCompilationUnitKey(UnitFileName)] = currentUnit;
                             return true;
                         }
                     }
@@ -3656,8 +4733,9 @@ namespace PascalABCCompiler
             
             foreach (SyntaxTree.compiler_directive directive in unitSyntaxTree.compiler_directives)
             {
-                if (string.Equals(directive.Name.text, "gendoc", StringComparison.CurrentCultureIgnoreCase)
-                    && string.Equals(directive.Directive.text, "true", StringComparison.CurrentCultureIgnoreCase))
+                if (string.Equals(directive.Name.text, StringConstants.compiler_directive_gendoc,
+                        StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(directive.Directive.text, "true", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
@@ -3688,7 +4766,8 @@ namespace PascalABCCompiler
                     if (((SyntaxTree.unit_module)Unit.SyntaxTree).unit_name.HeaderKeyword == PascalABCCompiler.SyntaxTree.UnitHeaderKeyword.Library)
                         return;
                     foreach (SyntaxTree.compiler_directive cd in Unit.SyntaxTree.compiler_directives)
-                        if (cd.Name.text.ToLower() == StringConstants.compiler_directive_savepcu)
+                        if (string.Equals(cd.Name.text, StringConstants.compiler_directive_savepcu,
+                            StringComparison.OrdinalIgnoreCase))
                             if (!Convert.ToBoolean(cd.Directive.text))
                                 return;
                 }
@@ -3708,14 +4787,27 @@ namespace PascalABCCompiler
                             Unit.SyntaxTree != null &&
                             Unit.State == UnitState.Compiled)
                         {
-                            writer = new PCUWriter(this, pr_ChangeState);
-
                             bool dbginfo = true;/*CompilerOptions.Debug*/
 #if DEBUG
                             dbginfo = InternalDebug.IncludeDebugInfoInPCU;
 #endif
 
-                            writer.SaveSemanticTree(Unit, Path.ChangeExtension(Unit.UnitFileName, CompilerOptions.CompiledUnitExtension), dbginfo);
+                            var pcu = Path.ChangeExtension(Unit.UnitFileName, CompilerOptions.CompiledUnitExtension);
+                            var layout = CompilerOptions.LibraryLayout;
+                            if (layout != null)
+                            {
+                                var destination = layout.GetCompiledPath(pcu);
+                                // Shared PCUs must never depend on a program's private system units.
+                                if (layout.ContainsCompiledUnit(destination) && HasLocalSystemUnits(Unit.Language))
+                                    return;
+                                if (destination != pcu)
+                                {
+                                    Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                                    pcu = destination;
+                                }
+                            }
+                            writer = new PCUWriter(this, pr_ChangeState);
+                            writer.SaveSemanticTree(Unit, pcu, dbginfo);
 
                         }
             }
@@ -3726,7 +4818,7 @@ namespace PascalABCCompiler
 #if DEBUG
                 if (!InternalDebug.SkipPCUErrors)
                     throw new CompilerInternalError(string.Format("Compiler.Compile[{0}]", Path.GetFileName(this.currentCompilationUnit.SyntaxTree.file_name)), err);
-                writer.RemoveSelf();
+                writer?.RemoveSelf();
 #endif
             }
         }
@@ -3791,7 +4883,10 @@ namespace PascalABCCompiler
         {
             name = name.Replace("%GAC%\\", "");
             string ttn = System.IO.Path.GetFileNameWithoutExtension(name);
-            string tn = Path.Combine(standartAssemblyPath, name);
+            string tn = get_windows_desktop_assembly_path(name);
+            if (tn != null)
+                return tn;
+            tn = Path.Combine(standartAssemblyPath, name);
             if (File.Exists(tn))
                 return tn;
             if (Environment.OSVersion.Platform != PlatformID.Unix && Environment.OSVersion.Platform != PlatformID.MacOSX)
@@ -3866,7 +4961,32 @@ namespace PascalABCCompiler
             return tn;
 
         }
+
+        private static string get_windows_desktop_assembly_path(string name)
+        {
+#if PABCNET_MODERN
+            string path = NetHelper.NetCoreSystemReferences.ResolveAssemblyPath(name);
+            return path != null && NetHelper.NetCoreSystemReferences.IsWindowsDesktopPath(path) ? path : null;
+#else
+            var runtimeVersionDirectory = new DirectoryInfo(standartAssemblyPath);
+            var runtimeDirectory = runtimeVersionDirectory.Parent;
+            var sharedDirectory = runtimeDirectory?.Parent;
+            if (sharedDirectory == null || runtimeDirectory.Name != "Microsoft.NETCore.App")
+                return null;
+
+            var path = Path.Combine(sharedDirectory.FullName, "Microsoft.WindowsDesktop.App",
+                runtimeVersionDirectory.Name, name);
+            return File.Exists(path) ? path : null;
+#endif
+        }
+
         public static string get_assembly_path(string name, bool search_for_intellisense)
+        {
+            return GetAssemblyPath(name, search_for_intellisense, null);
+        }
+
+        internal static string GetAssemblyPath(string name, bool search_for_intellisense,
+            Func<string, string> standardAssemblyLookup, bool allowCopyLocal = true)
         {
             //если явно задан каталог то ищем только там
             if (Environment.OSVersion.Platform != PlatformID.Unix && Environment.OSVersion.Platform != PlatformID.MacOSX && !name.StartsWith("%GAC%\\"))
@@ -3883,9 +5003,12 @@ namespace PascalABCCompiler
                 string SearchDirectory = Path.Combine(SystemDirectory, "Lib");
                 if (File.Exists(Path.Combine(Environment.CurrentDirectory, name)))
                     return Path.Combine(Environment.CurrentDirectory, name);
-                if (File.Exists(Path.Combine(SearchDirectory, name)))
+                string libraryPath = Path.Combine(SearchDirectory, name);
+                if (File.Exists(libraryPath))
                 {
-                    File.Copy(Path.Combine(SearchDirectory, name), Path.Combine(Environment.CurrentDirectory, name), true);
+                    if (!allowCopyLocal)
+                        return libraryPath;
+                    File.Copy(libraryPath, Path.Combine(Environment.CurrentDirectory, name), true);
                     return Path.Combine(Environment.CurrentDirectory, name);
                 }
 
@@ -3900,7 +5023,9 @@ namespace PascalABCCompiler
                 }
             }
 
-            return get_standart_assembly_path(name);
+            return standardAssemblyLookup == null
+                ? get_standart_assembly_path(name)
+                : standardAssemblyLookup(name);
         }
 
         public CompilationUnit ReadDLL(string FileName, SyntaxTree.SourceContext sc = null)
@@ -3909,12 +5034,15 @@ namespace PascalABCCompiler
                 return DLLCache[FileName];
             OnChangeCompilerState(this, CompilerState.ReadDLL, FileName);
             TreeRealization.using_namespace_list using_namespaces = new TreeRealization.using_namespace_list();
+            Assembly assembly = null;
+            var resolverMisses = assemblyResolveScope?.missingAssemblies;
+            int resolverMissCount = resolverMisses?.Count ?? 0;
             try
             {
+                assembly = PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName);
                 TreeRealization.dot_net_unit_node un =
                     new TreeRealization.dot_net_unit_node(new NetHelper.NetScope(using_namespaces,
-                    /*System.Reflection.Assembly.LoadFrom(file_name)*/
-                    PascalABCCompiler.NetHelper.NetHelper.LoadAssembly(FileName), SyntaxTreeToSemanticTreeConverter.SymbolTable));
+                    assembly, SyntaxTreeToSemanticTreeConverter.SymbolTable));
                 CompilationUnit cu = new CompilationUnit();
                 cu.SemanticTree = un;
 
@@ -3926,6 +5054,13 @@ namespace PascalABCCompiler
             }
             catch (ReflectionTypeLoadException e)
             {
+                if (sc != null)
+                {
+                    var diagnostic = ReferenceReadingDiagnostic(FileName, currentCompilationUnit.SyntaxTree.file_name,
+                        sc, e, assembly, resolverMisses?.Skip(resolverMissCount));
+                    if (diagnostic != null)
+                        throw diagnostic;
+                }
                 foreach (var assm in assemblyResolveScope.missingAssemblies)
                     errorsList.Add(new AssemblyNotFound(currentCompilationUnit.UnitFileName, assm, sc));
                 /*Console.Error.WriteLine(e.Message);
@@ -3938,10 +5073,147 @@ namespace PascalABCCompiler
             }
             catch (Exception e)
             {
+                if (sc != null)
+                {
+                    var diagnostic = ReferenceReadingDiagnostic(FileName, currentCompilationUnit.SyntaxTree.file_name,
+                        sc, e, assembly, resolverMisses?.Skip(resolverMissCount));
+                    if (diagnostic != null)
+                        throw diagnostic;
+                }
                 Console.Error.WriteLine(e.Message);
                 return null;
             }
         }
+
+        private static CommonCompilerError ReferenceReadingDiagnostic(string file, string sourceFile,
+            SyntaxTree.SourceContext sc, Exception error, Assembly assembly = null,
+            IEnumerable<string> resolverMisses = null)
+        {
+            var loaderErrors = (error as ReflectionTypeLoadException)?.LoaderExceptions
+                ?.Where(exception => exception != null).ToArray();
+            if (loaderErrors == null || loaderErrors.Length == 0)
+                loaderErrors = new[] { error };
+
+            string message = null;
+#if !PABCNET_MODERN
+            AssemblyName standard = null;
+            if (assembly != null)
+            {
+                try
+                {
+                    standard = assembly.GetReferencedAssemblies().FirstOrDefault(IsNetStandard21Reference);
+                }
+                catch (Exception ex) when (ex is IOException || ex is BadImageFormatException || ex is NotSupportedException)
+                {
+                    // If metadata cannot be read, use the original loader error.
+                }
+            }
+            if (standard == null)
+            {
+                foreach (var loaderError in loaderErrors)
+                {
+                    var name = (loaderError as FileNotFoundException)?.FileName ??
+                               (loaderError as FileLoadException)?.FileName;
+                    if (name == null || !name.StartsWith("netstandard,", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    try
+                    {
+                        var dependency = new AssemblyName(name);
+                        if (IsNetStandard21Reference(dependency))
+                        {
+                            standard = dependency;
+                            break;
+                        }
+                    }
+                    catch (ArgumentException) { }
+                    catch (FileLoadException) { }
+                }
+            }
+            if (standard != null)
+                message = string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_NETSTANDARD21_ON_FRAMEWORK{0}{1}"), file, standard.Version);
+#endif
+
+            // The resolver can observe the dependency name even when the CLR omits it from LoaderExceptions.
+            var missing = new HashSet<string>(resolverMisses ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            string referencedFileName = Path.GetFileName(file);
+            foreach (var loaderError in loaderErrors)
+                for (var cause = loaderError; cause != null; cause = cause.InnerException)
+                {
+                    var name = GetAssemblyFileName((cause as FileNotFoundException)?.FileName);
+#if !PABCNET_MODERN
+                    if (name == null || string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                        name = GetFrameworkMissingAssemblyFileName(cause, referencedFileName);
+#endif
+                    if (name != null)
+                        missing.Add(name);
+                }
+            missing.Remove(referencedFileName);
+#if !PABCNET_MODERN
+            // The incompatibility message already explains why netstandard itself is unavailable.
+            if (standard != null)
+                missing.Remove("netstandard.dll");
+#endif
+
+            if (missing.Count != 0)
+            {
+                var missingMessage = string.Format(StringResources.Get("COMPILATIONERROR_REFERENCE_DEPENDENCIES_NOT_FOUND{0}{1}"),
+                    file, string.Join(", ", missing.OrderBy(name => name, StringComparer.OrdinalIgnoreCase)));
+                message = message == null ? missingMessage : missingMessage + " " + message;
+            }
+#if !PABCNET_MODERN
+            if (message == null)
+                message = string.Format(StringResources.Get("COMPILATIONERROR_ASSEMBLY_READING_WITH_REASON{0}{1}"), file,
+                    string.Join("; ", loaderErrors.Select(exception => exception.Message).Distinct().Take(3)));
+#endif
+            if (message == null)
+                return null;
+            return new CommonCompilerError(message, sourceFile, sc?.begin_position.line_num ?? 0, sc?.begin_position.column_num ?? 0);
+        }
+
+        private static string GetAssemblyFileName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return null;
+            try
+            {
+                name = Path.IsPathRooted(name) ? Path.GetFileName(name) : new AssemblyName(name).Name;
+                if (string.IsNullOrEmpty(name))
+                    return null;
+                return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? name : name + ".dll";
+            }
+            catch (ArgumentException) { return null; }
+            catch (FileLoadException) { return null; }
+        }
+
+#if !PABCNET_MODERN
+        private static string GetFrameworkMissingAssemblyFileName(Exception error, string referencedFileName)
+        {
+            const int FileNotFound = unchecked((int)0x80070002);
+            const int PathNotFound = unchecked((int)0x80070003);
+            if (!(error is FileNotFoundException) && error.HResult != FileNotFound && error.HResult != PathNotFound)
+                return null;
+
+            var name = GetAssemblyFileName((error as FileLoadException)?.FileName);
+            if (name != null && !string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                return name;
+
+            // Fusion can leave FileName empty or report the root there, but include
+            // the missing assembly's quoted identity in the localized message.
+            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(error.Message,
+                @"(?<quote>['""])(?<identity>[^'""\r\n]+,\s*Version=\d+(?:\.\d+){1,3}(?:,[^'""\r\n]+)?)\k<quote>",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            {
+                name = GetAssemblyFileName(match.Groups["identity"].Value);
+                if (name != null && !string.Equals(name, referencedFileName, StringComparison.OrdinalIgnoreCase))
+                    return name;
+            }
+            return null;
+        }
+
+        private static bool IsNetStandard21Reference(AssemblyName dependency) =>
+            string.Equals(dependency.Name, "netstandard", StringComparison.OrdinalIgnoreCase) &&
+            dependency.Version?.Major == 2 && dependency.Version.Minor == 1;
+#endif
 
         /*public CompilationUnit RecompileUnit(string unit_name)
         {
@@ -3961,7 +5233,16 @@ namespace PascalABCCompiler
             string pas_name = FindSourceFileName(Path.ChangeExtension(pcu_name, null), null, out _, currentUnitLanguage);
             var dir = Path.GetDirectoryName(pcu_name);
 
-            if (UnitTable[Path.ChangeExtension(pas_name, null)] != null)
+            if (IsLibraryPair(pas_name, pcu_name))
+            {
+                string recorded = pr.RecordedSourceFileName;
+                string recordedSource = Path.IsPathRooted(recorded) ? recorded :
+                    CompilerOptions.LibraryLayout.GetSharedSourcePath(pcu_name, recorded);
+                if (recordedSource == null || !StandardLibraryLayout.SamePath(pas_name, recordedSource))
+                    return true;
+            }
+
+            if (UnitTable[GetCompilationUnitKey(pas_name)] != null)
                 return true;
 
             bool need = false;
@@ -3974,7 +5255,7 @@ namespace PascalABCCompiler
 
                 if (!used_unit_is_pcu)
                 {
-                    if (UnitTable[Path.ChangeExtension(used_unit_fname, null)] != null) return true;
+                    if (UnitTable[GetCompilationUnitKey(used_unit_fname)] != null) return true;
                     need = true;
                     RecompileList.Add(pcu_name);
                 }
@@ -4025,6 +5306,7 @@ namespace PascalABCCompiler
             project = null;
             StandardModules.Clear();
             CompiledVariables.Clear();
+            CompiledTypeReferences.Clear();
             if (assemblyResolveScope != null)
                 assemblyResolveScope.Dispose();
             assemblyResolveScope = null;

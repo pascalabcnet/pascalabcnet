@@ -2,7 +2,7 @@
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 using System;
 using System.Collections.Generic;
-using System.Text;
+using PascalABCCompiler.Contracts.CodeCompletion;
 
 namespace VisualPascalABCPlugins
 {
@@ -141,7 +141,7 @@ namespace VisualPascalABCPlugins
         string Compile(PascalABCCompiler.CompilerOptions CompilerOptions);
         void StartCompile(PascalABCCompiler.CompilerOptions CompilerOptions);
 
-        object SourceFilesProvider(string FileName, PascalABCCompiler.SourceFileOperation FileOperation);
+        object SourceFilesProvider(string FileName, PascalABCCompiler.CoreUtils.SourceFileOperation FileOperation);
         InvokeDegegate BeginInvoke
         {
             get;
@@ -467,7 +467,7 @@ namespace VisualPascalABCPlugins
 
     public interface ICodeCompletionService
     {
-        PascalABCCompiler.Parsers.ICodeCompletionDomConverter GetConverter(string FileName);
+        ICodeCompletionDomConverter GetConverter(string FileName);
         void SetAsChanged(string FileName);
         void RegisterFileForParsing(string FileName);
     }

@@ -291,15 +291,12 @@ namespace PascalABCCompiler.TreeConverter
             var possible_convertion = type_table.get_convertions(patternType, expressionType);
             var expressionTypeName = expressionType.BaseFullName;
             var patternTypeName = patternType.BaseFullName;
-            var tupleName = "System.Tuple";
+            var tupleArity = GetTupleArity(expressionTypeName);
             if (type_table.is_derived(patternType, expressionType) ||
                 type_table.is_derived(expressionType, patternType) ||
                 possible_convertion.first != null ||
                 AreTheSameType(patternType, expressionType) ||
-                (expressionTypeName.StartsWith(tupleName) &&
-                patternTypeName.StartsWith(tupleName) &&
-                int.Parse(expressionTypeName.Substring(tupleName.Length + 1, 1)) ==
-                int.Parse(patternTypeName.Substring(tupleName.Length + 1, 1))) ||
+                (tupleArity > 0 && tupleArity == GetTupleArity(patternTypeName)) ||
                 (expressionType.IsPointer && patternNode is null_const_node) ||
                 (patternType.IsPointer && expressionNode is null_const_node))
                 return;
@@ -307,14 +304,20 @@ namespace PascalABCCompiler.TreeConverter
             AddError(get_location(matchedExpression), "EXPRESSION_OF_TYPE_{0}_CANNOT_BE_MATCHED_AGAINST_PATTERN_WITH_TYPE_{1}", expressionType.name, patternType.name);
         }
 
+        private static int GetTupleArity(string typeName)
+        {
+            if (!StringConstants.IsTupleTypeName(typeName))
+                return 0;
+            var separator = typeName.IndexOf('`');
+            return separator + 1 < typeName.Length ? typeName[separator + 1] - '0' : 0;
+        }
+
         private void CheckIfCanBeMatched(expression tuple, int32_const length)
         {
             var expressionType = convert_strong(tuple).type;
             var expressionTypeName = expressionType.BaseFullName;
 
-            var tupleName = "System.Tuple";
-            if (expressionTypeName.StartsWith(tupleName) &&
-                int.Parse(expressionTypeName.Substring(tupleName.Length + 1, 1)) == length.val)
+            if (GetTupleArity(expressionTypeName) == length.val)
                 return;
 
             AddError(get_location(tuple),

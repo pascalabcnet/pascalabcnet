@@ -1,0 +1,61 @@
+# Тесты, временно исключённые из modern-прогона.
+# Пути задаются относительно TestSuite и сравниваются без учёта регистра.
+
+# Внешние тестовые DLL без modern-сборок
+abstract6.pas
+eto.pas
+foreach_resolver1.pas
+generics67.pas
+overloads11.pas
+records14.pas
+units\u_lib1.pas
+# NET10-TESTFIX [use_lib1]: depends on legacy ClassLibrary1.dll.
+usesunits\use_lib1.pas
+usesunits\uses_in3_derectives.pas
+errors\semantic\err0527_eto.pas
+
+# Legacy GUI/GAC и NUnit Framework
+abstract5.pas
+assemblies1.pas
+attributes2.pas
+extensionmethods33.pas
+Form1.pas
+lambda_capture_compiled_props.pas
+property4.pas
+rect1.pas
+symbol_table_test.pas
+units\u_assemblies1.pas
+units\u_lambda_any.pas
+units\u_rect1.pas
+usesunits\use_assemblies1.pas
+usesunits\use_lambda_any.pas
+usesunits\use_rect1.pas
+errors\semantic\err0166.pas
+errors\semantic\err0167.pas
+errors\semantic\err0228.pas
+errors\semantic\err0378.pas
+errors\semantic\err0441.pas
+
+# API .NET Framework, удалённые или изменённые в modern .NET
+attributes4.pas
+implement1.pas
+with2.pas
+
+# BCL-dependent test: comparer always returns 1 and violates the sorting contract.
+sort1.pas
+
+# NET10-TESTFIX [err0303, err0542]: legacy Reflection.Emit validation is not
+# performed by PersistedAssemblyBuilder.
+errors\semantic\err0303.pas
+errors\semantic\err0542.pas
+
+# NET10-TESTFIX [err0500]: legacy GUI units are required to reach its semantic error.
+errors\semantic\err0500.pas
+
+# NET10-TESTFIX: Example.Package is a legacy directive-parsing fixture, not a real
+# NuGet dependency. Modern equivalents run on the isolated local feed in
+# tests/NuGetRestoreTests (--package-directives, also included in --compiler).
+directive_package_same_version.pas
+usesunits\use_directive_package.pas
+units\u_directive_package.pas
+errors\semantic\err_directive_package_unit_conflict.pas

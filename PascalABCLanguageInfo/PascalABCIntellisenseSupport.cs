@@ -1,15 +1,23 @@
 ﻿using PascalABCCompiler;
 using PascalABCCompiler.Parsers;
+using PascalABCCompiler.NetHelper;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.SyntaxTree;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
+using PascalABCCompiler.Contracts.Languages;
 
 namespace Languages.Pascal.Frontend.Data
 {
     internal class PascalABCIntellisenseSupport : BaseLanguageIntellisenseSupport
     {
+
+        public PascalABCIntellisenseSupport(ILanguageInformation languageInformation) : base(languageInformation) { } 
+
+        protected override bool UseCompactPascalSignatures => true;
 
         protected IParser Parser
         {
@@ -84,6 +92,27 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string GetDescription(IBaseScope scope)
         {
+            if (scope is IElementScope element && element.ElemKind == SymbolKind.Constant &&
+                element.ConstantValue is bool value &&
+                string.Equals(element.Name, value ? "True" : "False", StringComparison.OrdinalIgnoreCase))
+                return value ? "const True: boolean" : "const False: boolean";
+
+            if (scope is IElementScope constant &&
+                (constant.ElemKind == SymbolKind.Constant ||
+                 constant is ICompiledFieldScope field && field.CompiledField.IsLiteral))
+            {
+                var type = constant.Type;
+                while (type is ITypeSynonimScope synonym)
+                    type = synonym.ActType;
+                if (type is IEnumScope enumeration)
+                {
+                    string typeName = GetSimpleDescription(constant.Type);
+                    return "const " + constant.Name + ": " + typeName;
+                }
+                if (type is ICompiledTypeScope compiled && compiled.CompiledType.IsEnum)
+                    return "const " + constant.Name + ": " + GetSimpleDescription(constant.Type);
+            }
+
             switch (scope.Kind)
             {
                 case ScopeKind.Type: return GetDescriptionForType(scope as ITypeScope);
@@ -191,82 +220,32 @@ namespace Languages.Pascal.Frontend.Data
             return null;
         }
 
+        private static string GetDisplayTypeIdentifier(Type type, string name)
+        {
+            if (!NetHelper.HasAmbiguousTypeName(type))
+                return name;
+
+            for (Type parent = type.DeclaringType; parent != null; parent = parent.DeclaringType)
+            {
+                int arity = parent.Name.IndexOf('`');
+                string parentName = arity < 0 ? parent.Name : parent.Name.Substring(0, arity);
+                name = parentName + "." + name;
+            }
+
+            return string.IsNullOrEmpty(type.Namespace) ? name : type.Namespace + "." + name;
+        }
+
         protected override string GetFullTypeName(Type ctn, bool no_alias = true)
         {
-            TypeCode tc = Type.GetTypeCode(ctn);
-            if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
-                return ctn.Name;
-            if (!ctn.IsEnum)
-            {
-                switch (tc)
-                {
-                    case TypeCode.Int32: return "integer";
-                    case TypeCode.Double: return "real";
-                    case TypeCode.Boolean: return "boolean";
-                    case TypeCode.String: return "string";
-                    case TypeCode.Char: return "char";
-                    case TypeCode.Byte: return "byte";
-                    case TypeCode.SByte: return "shortint";
-                    case TypeCode.Int16: return "smallint";
-                    case TypeCode.Int64: return "int64";
-                    case TypeCode.UInt16: return "word";
-                    case TypeCode.UInt32: return "longword";
-                    case TypeCode.UInt64: return "uint64";
-                    case TypeCode.Single: return "single";
-                }
-                if (ctn.IsPointer)
-                    if (ctn.FullName == "System.Void*")
-                        return "pointer";
-                    else
-                        return "^" + GetFullTypeName(ctn.GetElementType());
-            }
-            else
-                return ctn.FullName;
-            if (!no_alias)
-            {
-                if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                    return getLambdaRepresentation(ctn, true, new List<string>());
-                else if (ctn.Name.Contains("Action`"))
-                    return getLambdaRepresentation(ctn, false, new List<string>());
-                else if (ctn.Name == "IEnumerable`1")
-                    return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                else if (ctn.Name.Contains("Tuple`"))
-                    return get_tuple_string(ctn);
-            }
-            int gen_pos = ctn.Name.IndexOf("`");
-            if (gen_pos != -1 || ctn.IsGenericType)
-            {
-                int len = ctn.GetGenericArguments().Length;
-                Type[] gen_ps = ctn.GetGenericArguments();
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                if (gen_pos != -1)
-                    sb.Append(ctn.Namespace + "." + ctn.Name.Substring(0, gen_pos));
-                else
-                    sb.Append(ctn.Namespace + "." + ctn.Name);
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < len; i++)
-                {
-                    sb.Append(gen_ps[i].Name);
-                    if (i < len - 1)
-                        sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                return sb.ToString();
-            }
-            if (ctn.IsArray)
-            {
-                var rank = ctn.GetArrayRank();
-                var strrank = rank > 1 ? "[" + new string(',', rank - 1) + "]" : "";
-                return $"array{strrank}" + " of " + GetFullTypeName(ctn.GetElementType());
-            }
-            if (ctn == Type.GetType("System.Void*")) return "pointer";
-            if (ctn.IsNested)
-                return ctn.Name;
-            return ctn.FullName;
+            return FormatPascalReflectionType(ctn);
         }
 
         public override string GetShortTypeName(Type ctn, bool noalias = true)
         {
+            if (!noalias && (ctn.IsGenericType || ctn.IsArray || ctn == typeof(Action)))
+                return FormatPascalReflectionType(ctn);
+            if (IsRuntimeTuple(ctn) && !ctn.IsGenericTypeDefinition)
+                return FormatPascalReflectionType(ctn);
             TypeCode tc = Type.GetTypeCode(ctn);
             if (ctn.FullName == null && !ctn.IsArray && !ctn.IsGenericTypeDefinition && ctn.IsGenericParameter)
                 return ctn.Name;
@@ -274,8 +253,10 @@ namespace Languages.Pascal.Frontend.Data
             {
                 switch (tc)
                 {
+                    case TypeCode.Object when ctn == typeof(object): return "Object";
                     case TypeCode.Int32: return "integer";
                     case TypeCode.Double: return "real";
+                    case TypeCode.Decimal: return "decimal";
                     case TypeCode.Boolean: return "boolean";
                     case TypeCode.String: return "string";
                     case TypeCode.Char: return "char";
@@ -294,43 +275,13 @@ namespace Languages.Pascal.Frontend.Data
                     else
                         return "^" + GetShortTypeName(ctn.GetElementType(), noalias);
             }
-            else return ctn.Name;
+            else return GetDisplayTypeIdentifier(ctn, ctn.Name);
             if (ctn.Name.Contains("`"))
             {
-                if (!noalias)
-                {
-                    if (ctn.Name.Contains("Func`") || ctn.Name.Contains("Predicate`"))
-                        return getLambdaRepresentation(ctn, true, new List<string>());
-                    else if (ctn.Name.Contains("Action`"))
-                        return getLambdaRepresentation(ctn, false, new List<string>());
-                    else if (ctn.Name == "IEnumerable`1")
-                        return "sequence of " + GetShortTypeName(ctn.GetGenericArguments()[0], false);
-                    else if (ctn.Name.Contains("Tuple`"))
-                        return get_tuple_string(ctn);
-                }
-                int len = ctn.GetGenericArguments().Length;
                 System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append(ctn.Name.Substring(0, ctn.Name.IndexOf('`')));
+                sb.Append(GetDisplayTypeIdentifier(ctn, ctn.Name.Substring(0, ctn.Name.IndexOf('`'))));
                 sb.Append(GenericTypesStartBracket);
-                if (!noalias)
-                {
-                    Type[] gen_ps = ctn.GetGenericArguments();
-                    for (int i = 0; i < len; i++)
-                    {
-                        sb.Append(gen_ps[i].Name);
-                        if (i < len - 1)
-                            sb.Append(", ");
-                    }
-                }
                 sb.Append(GenericTypesEndBracket);
-                /*sb.Append('<');
-				for (int i=0; i<len; i++)
-				{
-					sb.Append('T');
-					if (i<len-1)
-					sb.Append(',');
-				}
-				sb.Append('>');*/
                 return sb.ToString();
             }
             if (ctn.IsArray)
@@ -340,7 +291,7 @@ namespace Languages.Pascal.Frontend.Data
                 return $"array{strrank}" + " of " + GetShortTypeName(ctn.GetElementType());
             }
             //if (ctn == Type.GetType("System.Void*")) return PascalABCCompiler.StringConstants.pointer_type_name;
-            return ctn.Name;
+            return GetDisplayTypeIdentifier(ctn, ctn.Name);
         }
 
         protected string GetDescriptionForType(ITypeScope scope)
@@ -387,25 +338,9 @@ namespace Languages.Pascal.Frontend.Data
 
         protected string GetDescriptionForCompiledType(ICompiledTypeScope scope)
         {
-            string s = GetFullTypeName(scope.CompiledType);
-            ITypeScope[] instances = scope.GenericInstances;
-            if (instances.Length > 0)
-            {
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                int ind = s.IndexOf(GenericTypesStartBracket);
-                if (ind != -1) sb.Append(s.Substring(0, ind));
-                else
-                    sb.Append(s);
-                sb.Append(GenericTypesStartBracket);
-                for (int i = 0; i < instances.Length; i++)
-                {
-                    sb.Append(GetSimpleDescriptionWithoutNamespace(instances[i]));
-                    //sb.Append(instances[i].Name);
-                    if (i < instances.Length - 1) sb.Append(", ");
-                }
-                sb.Append(GenericTypesEndBracket);
-                s = sb.ToString();
-            }
+            string s = FormatPascalScopeType(scope);
+            if (IsRuntimeTuple(scope.CompiledType) || IsPascalLambdaType(scope.CompiledType) || IsPascalSequence(scope.CompiledType))
+                return s;
 
             switch (scope.ElemKind)
             {
@@ -491,10 +426,16 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string GetSynonimDescription(ITypeSynonimScope scope)
         {
-            if (scope.ActType is ICompiledTypeScope && !(scope.ActType as ICompiledTypeScope).Aliased)
-                return "type " + scope.Name + GetGenericString(scope.TemplateArguments) + " = " + GetSimpleDescriptionForCompiledType(scope.ActType as ICompiledTypeScope, true);
-            else
-                return "type " + scope.Name + GetGenericString(scope.TemplateArguments) + " = " + GetSimpleDescription(scope.ActType);
+            // An unchanged re-export can wrap an alias in another alias of the same name.
+            ITypeScope target = scope.ActType;
+            while (target is ITypeSynonimScope alias &&
+                   string.Equals(scope.Name, alias.Name, StringComparison.OrdinalIgnoreCase))
+                target = alias.ActType;
+
+            return "type " + scope.Name + GetGenericString(scope.TemplateArguments) + " = " +
+                (target is ICompiledTypeScope compiled && !compiled.Aliased
+                    ? GetSimpleDescriptionForCompiledType(compiled, true)
+                    : GetSimpleDescription(target));
         }
 
         public override string GetSynonimDescription(IProcScope scope)
@@ -838,9 +779,146 @@ namespace Languages.Pascal.Frontend.Data
             return false;
         }
 
+        public override LexicalContent GetLexicalContent(string text, int offset)
+        {
+            if (string.IsNullOrEmpty(text) || offset <= 0)
+                return LexicalContent.Code;
+            if (offset > text.Length)
+                offset = text.Length;
+
+            // Проходим текст от начала до каретки. Комментарии, директивы и строки
+            // пропускаем целиком; если дойдя до offset мы всё ещё внутри такой
+            // конструкции, значит мы находимся внутри неё.
+            int i = 0;
+            while (i < offset)
+            {
+                char c = text[i];
+
+                // Строчный комментарий // до конца строки
+                if (c == '/' && i + 1 < offset && text[i + 1] == '/')
+                {
+                    // Ищем конец строки только до offset: не нашли — мы внутри комментария
+                    int j = i + 2;
+                    while (j < offset && text[j] != '\r' && text[j] != '\n')
+                        j++;
+                    if (j >= offset)
+                        return LexicalContent.LineComment;
+                    i = j + 1;
+                    continue;
+                }
+
+                // Фигурные скобки: директива {$...} или блочный комментарий {...}
+                if (c == '{')
+                {
+                    LexicalContent kind = i + 1 < offset && text[i + 1] == '$'
+                        ? LexicalContent.Directive
+                        : LexicalContent.BlockComment;
+                    // Ищем закрывающую скобку только до offset
+                    int close = -1;
+                    for (int j = i + 1; j < offset; j++)
+                    {
+                        if (text[j] == '}')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return kind;
+                    i = close + 1;
+                    continue;
+                }
+
+                // Блочный комментарий (*...*)
+                if (c == '(' && i + 1 < offset && text[i + 1] == '*')
+                {
+                    // Ищем закрывающую пару *) только до offset
+                    int close = -1;
+                    for (int j = i + 2; j + 1 < offset; j++)
+                    {
+                        if (text[j] == '*' && text[j + 1] == ')')
+                        {
+                            close = j;
+                            break;
+                        }
+                    }
+                    if (close < 0)
+                        return LexicalContent.BlockComment;
+                    i = close + 2;
+                    continue;
+                }
+
+                // Строковый литерал в апострофах
+                if (c == '\'')
+                {
+                    // Тройной апостроф в начале строки — многострочный литерал '''...'''
+                    if (i + 2 < offset && text[i + 1] == '\'' && text[i + 2] == '\'')
+                    {
+                        // После открывающих ''' до перевода строки допустимы только пробелы
+                        int j = i + 3;
+                        while (j < offset && text[j] == ' ')
+                            j++;
+                        if (j < offset && text[j] == '\r')
+                            j++;
+                        if (j < offset && text[j] == '\n')
+                        {
+                            // Ищем закрывающие ''' до offset
+                            int close = -1;
+                            for (int m = j + 1; m + 2 < offset; m++)
+                            {
+                                if (text[m] == '\'' && text[m + 1] == '\'' && text[m + 2] == '\'')
+                                {
+                                    close = m;
+                                    break;
+                                }
+                            }
+                            if (close < 0)
+                                return LexicalContent.StringLiteral;
+                            i = close + 3;
+                            continue;
+                        }
+                    }
+
+                    // Обычная строка в одну строку: '' — экранированный апостроф
+                    int k = i + 1;
+                    bool closed = false;
+                    while (k < offset)
+                    {
+                        char s = text[k];
+                        if (s == '\r' || s == '\n')
+                            break;
+                        if (s == '\'')
+                        {
+                            if (k + 1 < offset && text[k + 1] == '\'')
+                            {
+                                k += 2;
+                                continue;
+                            }
+                            closed = true;
+                            k++;
+                            break;
+                        }
+                        k++;
+                    }
+                    if (!closed && k >= offset)
+                        return LexicalContent.StringLiteral;
+                    i = k;
+                    continue;
+                }
+
+                i++;
+            }
+
+            // offset вне комментариев, директив и строковых литералов
+            return LexicalContent.Code;
+        }
+
         private bool CheckForComment(string Text, int off, out int comment_position, out bool one_line_comment)
         {
             int i = off;
+            // Callers often pass the character immediately before LF in CRLF text.
+            if (i >= 0 && Text[i] == '\r')
+                i--;
             one_line_comment = false;
             comment_position = -1;
             Stack<char> kav = new Stack<char>();
@@ -882,8 +960,134 @@ namespace Languages.Pascal.Frontend.Data
             return is_comm;
         }
 
+        private void TestForExpressionKeyword(string text, int offset, ref int bound, bool punctuation, out KeywordKind keyword)
+        {
+            int previous = offset;
+            while (previous >= 0 && (char.IsLetterOrDigit(text[previous]) || text[previous] == '_'))
+                previous--;
+            while (previous >= 0 && char.IsWhiteSpace(text[previous]))
+                previous--;
+            int commentPosition;
+            bool oneLine;
+            if (previous >= 0 && CheckForComment(text, previous, out commentPosition, out oneLine) && oneLine)
+            {
+                // A period at the end of a preceding doc comment is not a member-access
+                // prefix for "constructor"/"function"/"new" on the current code line.
+                int lineStart = text.LastIndexOf('\n', offset) + 1;
+                int localBound = bound - lineStart;
+                TestForKeyword(text.Substring(lineStart, offset - lineStart + 1),
+                    offset - lineStart, ref localBound, punctuation, out keyword);
+                bound = localBound + lineStart;
+                return;
+            }
+            TestForKeyword(text, offset, ref bound, punctuation, out keyword);
+        }
+
+        // Return true inside a multiline literal, with an expression range only
+        // inside an unescaped interpolation on the current line.
+        private static bool GetMultilineStringContext(string text, int offset, out int start, out int end)
+        {
+            start = end = -1;
+            if (offset < 3 || text.IndexOf("'''", 0, offset, StringComparison.Ordinal) < 0)
+                return false;
+
+            for (int i = 0; i < offset;)
+            {
+                char ch = text[i++];
+                string commentEnd = null;
+                if (ch == '{')
+                    commentEnd = "}";
+                else if (ch == '(' && i < text.Length && text[i] == '*')
+                {
+                    i++;
+                    commentEnd = "*)";
+                }
+                else if (ch == '/' && i < text.Length && text[i] == '/')
+                    commentEnd = "\n";
+
+                if (commentEnd != null)
+                {
+                    int closeComment = text.IndexOf(commentEnd, i, StringComparison.Ordinal);
+                    if (closeComment < 0)
+                        return false;
+                    i = closeComment + commentEnd.Length;
+                    continue;
+                }
+
+                if (ch != '\'')
+                    continue;
+
+                int quote = i - 1;
+                if (i + 1 < text.Length && text[i] == '\'' && text[i + 1] == '\'')
+                {
+                    int body = i + 2;
+                    while (body < text.Length && text[body] == ' ')
+                        body++;
+                    if (body < text.Length && text[body] == '\r')
+                        body++;
+                    if (body < text.Length && text[body] == '\n')
+                    {
+                        body++;
+                        int close = text.IndexOf("'''", body, StringComparison.Ordinal);
+                        if (close < 0)
+                            close = text.Length;
+                        if (offset >= close + 3)
+                        {
+                            i = close + 3;
+                            continue;
+                        }
+
+                        if (offset < body || offset > close || quote == 0 || text[quote - 1] != '$')
+                            return true;
+
+                        int lineStart = text.LastIndexOf('\n', offset - 1) + 1;
+                        for (int j = lineStart; j < offset; j++)
+                        {
+                            if (text[j] != '{')
+                                continue;
+                            if (j + 1 < close && text[j + 1] == '{')
+                            {
+                                j++;
+                                continue;
+                            }
+                            int expressionEnd = j + 1;
+                            while (expressionEnd < close && text[expressionEnd] != '}' &&
+                                   text[expressionEnd] != '\r' && text[expressionEnd] != '\n')
+                                expressionEnd++;
+                            if (offset <= expressionEnd)
+                            {
+                                start = j + 1;
+                                end = expressionEnd;
+                                return true;
+                            }
+                            j = expressionEnd;
+                        }
+                        return true;
+                    }
+                }
+
+                // Skip an ordinary string, including doubled apostrophes.
+                while (i < offset && text[i] != '\r' && text[i] != '\n')
+                {
+                    if (text[i++] != '\'')
+                        continue;
+                    if (i >= offset || text[i] != '\'')
+                        break;
+                    i++;
+                }
+            }
+            return false;
+        }
+
         public override string FindExpression(int off, string Text, int line, int col, out KeywordKind keyw)
         {
+            if (GetMultilineStringContext(Text, off, out int start, out int expressionEnd))
+            {
+                if (start >= 0)
+                    return FindExpression(off - start, Text.Substring(start, expressionEnd - start), line, col, out keyw);
+                keyw = KeywordKind.Punkt;
+                return "";
+            }
             int i = off - 1;
             int bound = 0;
             bool punkt_sym = false;
@@ -933,6 +1137,15 @@ namespace Languages.Pascal.Frontend.Data
                             }
                         while (i >= 0 && (Text[i] == ' ' || char.IsControl(Text[i]) || Text[i] == '}'))
                         {
+                            int commentPosition;
+                            bool oneLine;
+                            if (Text[i] == '\n' &&
+                                CheckForComment(Text, i - 1, out commentPosition, out oneLine) && oneLine)
+                            {
+                                // Do not jump over the newline onto punctuation inside a comment.
+                                // Let the normal newline/comment branch below skip that line.
+                                break;
+                            }
                             if (Text[i] != '}')
                                 i--;
                             else
@@ -946,7 +1159,7 @@ namespace Languages.Pascal.Frontend.Data
                         if (i >= 0 && (char.IsLetterOrDigit(Text[i]) || Text[i] == '_' || Text[i] == '&' || Text[i] == '!'))
                         {
                             bound = i + 1;
-                            TestForKeyword(Text, i, ref bound, punkt_sym, out keyw);
+                            TestForExpressionKeyword(Text, i, ref bound, punkt_sym, out keyw);
                             for (int j = tmp; j > bound; j--)
                             {
                                 sb.Insert(0, Text[j]);
@@ -1116,7 +1329,7 @@ namespace Languages.Pascal.Frontend.Data
                                             if (i >= 0 && (char.IsLetterOrDigit(Text[i]) || Text[i] == '_' || Text[i] == '&' || Text[i] == '!' || Text[i] == '?' && IsPunctuation(Text, i + 1)))
                                             {
                                                 bound = i + 1;
-                                                TestForKeyword(Text, i, ref bound, punkt_sym, out keyw);
+                                                TestForExpressionKeyword(Text, i, ref bound, punkt_sym, out keyw);
                                                 if (keyw != KeywordKind.None && tokens.Count == 0)
                                                 {
                                                     end = true;
@@ -1172,8 +1385,26 @@ namespace Languages.Pascal.Frontend.Data
                                             end = true;
                                         else
                                         {
-                                            sb.Insert(0, ch);
-                                            i = comment_position;
+                                            int beforeComment = comment_position - 1;
+                                            while (beforeComment >= 0 && (Text[beforeComment] == ' ' || Text[beforeComment] == '\t'))
+                                                beforeComment--;
+                                            int startOfSuffix = 0;
+                                            while (startOfSuffix < sb.Length && char.IsWhiteSpace(sb[startOfSuffix]))
+                                                startOfSuffix++;
+                                            // Continue across a line comment only within a nested expression
+                                            // or when the member-access operator joins the two lines.
+                                            bool continuesMemberAccess =
+                                                (beforeComment >= 0 && Text[beforeComment] == '.') ||
+                                                (startOfSuffix < sb.Length && (sb[startOfSuffix] == '.' ||
+                                                    (sb[startOfSuffix] == '?' && startOfSuffix + 1 < sb.Length &&
+                                                        sb[startOfSuffix + 1] == '.')));
+                                            if (tokens.Count == 0 && ugl_skobki.Count == 0 && kav.Count == 0 && !continuesMemberAccess)
+                                                end = true;
+                                            else
+                                            {
+                                                sb.Insert(0, ch);
+                                                i = comment_position;
+                                            }
                                         }
 
                                     }
@@ -1211,18 +1442,42 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string FindExpressionFromAnyPosition(int off, string Text, int line, int col, out KeywordKind keyw, out string expr_without_brackets)
         {
+            if (GetMultilineStringContext(Text, off, out int start, out int end))
+            {
+                if (start >= 0 && start < end)
+                    return FindExpressionFromAnyPosition(off - start, Text.Substring(start, end - start),
+                        line, col, out keyw, out expr_without_brackets);
+                keyw = KeywordKind.Punkt;
+                expr_without_brackets = null;
+                return null;
+            }
+            // exit(value) is a statement. Parsing it as a call can instead
+            // resolve its argument and show that argument's description.
+            int tokenStart = off;
+            int tokenEnd = off;
+            while (tokenStart > 0 && (char.IsLetterOrDigit(Text[tokenStart - 1]) || Text[tokenStart - 1] == '_' || Text[tokenStart - 1] == '&'))
+                tokenStart--;
+            while (tokenEnd < Text.Length && (char.IsLetterOrDigit(Text[tokenEnd]) || Text[tokenEnd] == '_'))
+                tokenEnd++;
+            if (tokenStart >= 0 && tokenEnd - tokenStart == 4 &&
+                string.Compare(Text, tokenStart, "exit", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+            {
+                keyw = KeywordKind.None;
+                expr_without_brackets = null;
+                return null;
+            }
             int i = off - 1;
 
             // это например вызов метода без параметров
             expr_without_brackets = null;
             keyw = KeywordKind.None;
-            if (i < 0)
+            if (off < 0)
                 return "";
             bool is_char = false;
 
             // идем в обе стороны от off
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
-            if (Text[i] != ' ' && (Char.IsLetterOrDigit(Text[i]) || Text[i] == '_' || Text[i] == '&' || Text[i] == '?' && IsPunctuation(Text, i + 1) || Text[i] == '!'))
+            if (i >= 0 && Text[i] != ' ' && (Char.IsLetterOrDigit(Text[i]) || Text[i] == '_' || Text[i] == '&' || Text[i] == '?' && IsPunctuation(Text, i + 1) || Text[i] == '!'))
             {
                 //sb.Remove(0,sb.Length);
                 while (i >= 0 && (Char.IsLetterOrDigit(Text[i]) || Text[i] == '_' || Text[i] == '&' || Text[i] == '?' && IsPunctuation(Text, i + 1) || Text[i] == '!'))
@@ -1394,6 +1649,10 @@ namespace Languages.Pascal.Frontend.Data
 
         public override KeywordKind TestForKeyword(string Text, int i)
         {
+            if (GetMultilineStringContext(Text, i + 1, out int start, out int end))
+                return start < 0 ? KeywordKind.Punkt :
+                    TestForKeyword(Text.Substring(start, end - start), i - start);
+
             StringBuilder sb = new StringBuilder();
             int orig_i = i;
             int j = i;
@@ -1429,23 +1688,23 @@ namespace Languages.Pascal.Frontend.Data
                 j++;
             }
             j = i;
-            if ((kav_stack.Count != 0 || in_keyw) && !in_format_str) return PascalABCCompiler.Parsers.KeywordKind.Punkt;
-            if (j >= 0 && Text[j] == '.') return PascalABCCompiler.Parsers.KeywordKind.Punkt;
+            if ((kav_stack.Count != 0 || in_keyw) && !in_format_str) return KeywordKind.Punkt;
+            if (j >= 0 && Text[j] == '.') return KeywordKind.Punkt;
             while (j >= 0)
             {
-                //if (Text[j] == '{') return PascalABCCompiler.Parsers.KeywordKind.Punkt;
+                //if (Text[j] == '{') return KeywordKind.Punkt;
                 if (!in_keyw && (Text[j] == '\'' || Text[j] == '\n'))
                     break;
                 if (Text[j] == '}')
                     in_keyw = true;
                 else
                 if (Text[j] == '/' && !in_keyw)
-                    if (j > 0 && Text[j - 1] == '/') return PascalABCCompiler.Parsers.KeywordKind.Punkt;
+                    if (j > 0 && Text[j - 1] == '/') return KeywordKind.Punkt;
                 j--;
             }
             //if (j>= 0 && Text[j] == '\'') return CodeCompletion.KeywordKind.kw_punkt;
             while (i >= 0 && (Text[i] == ' ' || char.IsControl(Text[i]))) i--;
-            if (i >= 0 && Text[i] == ':') return PascalABCCompiler.Parsers.KeywordKind.Colon;
+            if (i >= 0 && Text[i] == ':') return KeywordKind.Colon;
 
             if (i >= 0 && Text[i] == ',')
             {
@@ -1456,11 +1715,11 @@ namespace Languages.Pascal.Frontend.Data
                         sb.Insert(0, Text[i]);
                     else
                     {
-                        PascalABCCompiler.Parsers.KeywordKind keyw = GetKeywordKind(sb.ToString());
-                        if (keyw == PascalABCCompiler.Parsers.KeywordKind.Uses)
-                            return PascalABCCompiler.Parsers.KeywordKind.Uses;
-                        else if (keyw == PascalABCCompiler.Parsers.KeywordKind.Var)
-                            return PascalABCCompiler.Parsers.KeywordKind.Var;
+                        KeywordKind keyw = GetKeywordKind(sb.ToString());
+                        if (keyw == KeywordKind.Uses)
+                            return KeywordKind.Uses;
+                        else if (keyw == KeywordKind.Var)
+                            return KeywordKind.Var;
                         else sb.Remove(0, sb.Length);
                     }
                     i--;
@@ -1479,7 +1738,6 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string SkipNew(int off, string Text, ref KeywordKind keyw)
         {
-            int tmp = off;
             string expr = null;
             while (off >= 0 && char.IsLetterOrDigit(Text[off])) off--;
             while (off >= 0 && (Text[off] == ' ' || char.IsControl(Text[off]))) off--;
@@ -1487,6 +1745,14 @@ namespace Languages.Pascal.Frontend.Data
             {
                 off -= 2;
                 while (off >= 0 && (Text[off] == ' ' || char.IsControl(Text[off]))) off--;
+                int beforeIdentifier = off;
+                while (beforeIdentifier >= 0 && (char.IsLetterOrDigit(Text[beforeIdentifier]) ||
+                    Text[beforeIdentifier] == '_' || Text[beforeIdentifier] == '&'))
+                    beforeIdentifier--;
+                while (beforeIdentifier >= 0 && char.IsWhiteSpace(Text[beforeIdentifier])) beforeIdentifier--;
+                // In "var p := new" the new variable does not supply an expected type.
+                if (beforeIdentifier >= 0 && TestForKeyword(Text, beforeIdentifier) == KeywordKind.Var)
+                    return null;
                 if (off >= 0 && (Text[off] == '_' || char.IsLetterOrDigit(Text[off]) || Text[off] == '!' || Text[off] == ']' || Text[off] == '>'))
                     expr = FindExpression(off + 1, Text, 0, 0, out keyw);
             }
@@ -1495,6 +1761,10 @@ namespace Languages.Pascal.Frontend.Data
 
         public override string FindExpressionForMethod(int off, string Text, int line, int col, char pressed_key, ref int num_param)
         {
+            if (GetMultilineStringContext(Text, off, out int start, out int expressionEnd))
+                return start < 0 ? "" : FindExpressionForMethod(off - start, Text.Substring(start, expressionEnd - start),
+                    line, col, pressed_key, ref num_param);
+
             int i = off - 1;
             string pattern = null;
             int bound = 0;

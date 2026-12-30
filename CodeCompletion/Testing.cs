@@ -4,7 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using PascalABCCompiler.SyntaxTree;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.Contracts.Parsers;
 using PascalABCCompiler.Errors;
 using System.IO;
 using PascalABCCompiler;
@@ -16,17 +17,61 @@ namespace CodeCompletion
 	//#if (DEBUG)
     public class CodeCompletionTester
     {
+        [ThreadStatic]
+        private static List<string> reportedFailures;
+
+        public static string[] GetIntellisenseFailures(string dir)
+        {
+            var previous = reportedFailures;
+            var failures = new List<string>();
+            reportedFailures = failures;
+            try
+            {
+                try
+                {
+                    Test();
+                }
+                catch (Exception error)
+                {
+                    failures.Add("Expression extraction: " + error.Message);
+                }
+                TestIntellisense(dir);
+                return failures.ToArray();
+            }
+            finally { reportedFailures = previous; }
+        }
     	
     	public static void Test()
     	{
     		TestExpressionExtract();
+    		TestLexicalContent();
             //TestVBNETExpressionExtract();
             //TestIntellisense(Path.Combine(@"c:\Work\Miks\_PABCNETGitHub\TestSuite", "intellisense_tests"));
     	}
     	
         public static void TestIntellisense(string dir)
         {
-            //string dir = Path.Combine(@"c:\Work\Miks\_PABCNETGitHub\TestSuite", "intellisense_tests");
+            if (!Directory.Exists(dir))
+                throw new DirectoryNotFoundException(dir);
+
+            // Every invocation gets a clean copy of the Pascal fixtures. Never
+            // resolve references against DLLs left beside the original tests.
+            string workDir = Path.Combine(Path.GetTempPath(), "pabc-intellisense-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(workDir);
+            try
+            {
+                foreach (string file in Directory.GetFiles(dir, "*.pas"))
+                    File.Copy(file, Path.Combine(workDir, Path.GetFileName(file)));
+                RunIntellisenseTests(workDir, Path.GetFullPath(dir));
+            }
+            finally
+            {
+                Directory.Delete(workDir, recursive: true);
+            }
+        }
+
+        private static void RunIntellisenseTests(string dir, string sourceDir)
+        {
             var comp = new PascalABCCompiler.Compiler();
             var controller = new CodeCompletion.CodeCompletionController();
             CodeCompletion.DomSyntaxTreeVisitor.use_semantic_for_intellisense = true;
@@ -38,8 +83,14 @@ namespace CodeCompletion
             for (int i = 0; i < files.Length; i++)
             {
                 var FileName = files[i];
+                var testFileName = Path.Combine(sourceDir, Path.GetFileName(FileName));
 
-                var content = File.ReadAllText(FileName);
+                try
+                {
+                // Position helpers below count Environment.NewLine characters.
+                // Git fixtures can contain LF even when the runner uses Windows.
+                var content = File.ReadAllText(FileName).Replace("\r\n", "\n")
+                    .Replace("\r", "\n").Replace("\n", Environment.NewLine);
                 var dc = controller.Compile(FileName, content);
                 
                 string expr_without_brackets = null;
@@ -52,13 +103,33 @@ namespace CodeCompletion
                     var pos = ind-1;
                     var line = GetLineByPos(lines, pos);
                     var col = GetColByPos(lines, pos);
-                    var desc = CodeCompletion.CodeCompletionTester.GetDescription(pos, tmp, line, col, FileName, dc, parser);
+                    // A marker between Cast and &<T> breaks extraction of the explicit type arguments.
+                    int afterMarker = tmp.IndexOf("@}") + 2;
+                    var hoverText = tmp.IndexOf("&<", afterMarker, StringComparison.Ordinal) == afterMarker
+                        ? tmp.Remove(ind, afterMarker - ind) : tmp;
+                    var desc = HoverService.GetDescription(CodeCompletionController.CurrentLanguage,
+                        dc, FileName, hoverText, pos, line, col);
                     var should_desc = tmp.Substring(ind + 2, tmp.IndexOf("@}") - ind - 2);
+                    // A fixture can specify Framework||.NET 10 when the runtime types differ.
+                    int targetSeparator = should_desc.IndexOf("||", StringComparison.Ordinal);
+                    if (targetSeparator >= 0)
+                    {
+#if PABCNET_MODERN
+                        should_desc = should_desc.Substring(targetSeparator + 2);
+#else
+                        should_desc = should_desc.Substring(0, targetSeparator);
+#endif
+                    }
                     if (desc == null)
                         desc = "";
                     desc = desc.Split(new string[] { "\n"},StringSplitOptions.None)[0].Trim();
-                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, FileName+", should: "+should_desc+", is: "+desc);
-                    tmp = tmp.Remove(ind, tmp.IndexOf("@}") + 2 - ind);
+                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, testFileName+", should: "+should_desc+", is: "+desc);
+                    // The DOM still uses the original coordinates. Mask consumed markers
+                    // without shifting subsequent names on the same line.
+                    var masked = tmp.ToCharArray();
+                    for (int j = ind; j < afterMarker; j++)
+                        if (masked[j] != '\r' && masked[j] != '\n') masked[j] = ' ';
+                    tmp = new string(masked);
                     ind = tmp.IndexOf("{@");
                 }
 
@@ -74,7 +145,7 @@ namespace CodeCompletion
                     if (desc == null)
                         desc = "";
                     desc = desc.Split(new string[] { "\n" }, StringSplitOptions.None)[0].Trim();
-                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, FileName + ", should: " + should_desc + ", is: " + desc);
+                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, testFileName + ", should: " + should_desc + ", is: " + desc);
                     tmp = tmp.Remove(ind, tmp.IndexOf("]}") + 2 - ind);
                     ind = tmp.IndexOf("{[");
                 }
@@ -91,9 +162,14 @@ namespace CodeCompletion
                     if (desc == null)
                         desc = "";
                     desc = desc.Split(new string[] { "\n" }, StringSplitOptions.None)[0].Trim();
-                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, FileName + ", should: " + should_desc + ", is: " + desc);
+                    assert(string.Compare(desc.Replace(", ", ","), should_desc.Replace(", ", ","), true) == 0, testFileName + ", should: " + should_desc + ", is: " + desc);
                     tmp = tmp.Remove(ind, tmp.IndexOf(")}") + 2 - ind);
                     ind = tmp.IndexOf("{(");
+                }
+                }
+                catch (Exception error) when (reportedFailures != null)
+                {
+                    reportedFailures.Add(testFileName + ": " + error.Message);
                 }
             }
         }
@@ -139,7 +215,7 @@ namespace CodeCompletion
                     var col = GetColByPos(lines, pos);
                     shouldPositions.Add(new Position(line + 1, col + 1, 0, 0, null));
                     string expr_without_brackets = null;
-                    PascalABCCompiler.Parsers.KeywordKind keyw = PascalABCCompiler.Parsers.KeywordKind.None;
+                    KeywordKind keyw = KeywordKind.None;
                     string full_expr = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(pos, content, line, col, out keyw, out expr_without_brackets);
                     List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
                     var errors = new List<PascalABCCompiler.Errors.Error>();
@@ -159,7 +235,7 @@ namespace CodeCompletion
                     var col = GetColByPos(lines, pos);
                     shouldPositions.Add(new Position(line + 1, col, 0, 0, null));
                     string expr_without_brackets = null;
-                    PascalABCCompiler.Parsers.KeywordKind keyw = PascalABCCompiler.Parsers.KeywordKind.None;
+                    KeywordKind keyw = KeywordKind.None;
                     string full_expr = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(pos, content, line, col, out keyw, out expr_without_brackets);
                     List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
                     var errors = new List<PascalABCCompiler.Errors.Error>();
@@ -235,24 +311,17 @@ namespace CodeCompletion
             return -1;
         }
 
+        // CrossTargetTestRunner calls this public entry point from Pascal.
         public static string GetDescription(int pos, string content, int line, int col, string FileName, DomConverter dc, IParser parser)
         {
-            string expr_without_brackets = null;
-            PascalABCCompiler.Parsers.KeywordKind keyw;
-            var expr = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(pos, content, line, col, out keyw, out expr_without_brackets);
-            if (expr == null)
-              expr = expr_without_brackets;
-            var errors = new List<PascalABCCompiler.Errors.Error>();
-            var warnings = new List<CompilerWarning>();
-            var tree = parser.GetExpression("test" + Path.GetExtension(FileName), expr, errors, warnings);
-            var desc = dc.GetDescription(tree, FileName, expr_without_brackets, line, col, keyw, false);
-            return desc;
+            return HoverService.GetDescription(CodeCompletionController.CurrentLanguage,
+                dc, FileName, content, pos, line, col);
         }
 
         public static string GetIndexDescription(int pos, string content, int line, int col, string FileName, DomConverter dc, IParser parser)
         {
             string expr_without_brackets = null;
-            PascalABCCompiler.Parsers.KeywordKind keyw;
+            KeywordKind keyw;
             var expr = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(pos, content, line, col, out keyw, out expr_without_brackets);
             if (expr == null)
                 expr = expr_without_brackets;
@@ -269,7 +338,7 @@ namespace CodeCompletion
                                                 int num_param, int cur_param_num, IParser parser)
         {
             string expr_without_brackets = null;
-            PascalABCCompiler.Parsers.KeywordKind keyw;
+            KeywordKind keyw;
             var expr = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindExpressionFromAnyPosition(pos, content, line, col, out keyw, out expr_without_brackets);
             if (expr == null)
                 expr = expr_without_brackets;
@@ -284,13 +353,26 @@ namespace CodeCompletion
             return "";
         }
 
-        private static void assert(bool cond, string message=null)
+        private static void assert(bool cond, string message=null,
+            [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     	{
+            if (cond) return;
+            if (reportedFailures != null)
+            {
+                reportedFailures.Add(message ?? ("Expression extraction assertion at Testing.cs:" + line));
+                return;
+            }
+#if NETFRAMEWORK
+            message = message ?? ("Expression extraction assertion at Testing.cs:" + line);
+#endif
 #if DEBUG
             if (message != null)
     		    System.Diagnostics.Debug.Assert(cond, message);
             else
                 System.Diagnostics.Debug.Assert(cond);
+#elif NETFRAMEWORK
+            if (!cond)
+                throw new InvalidOperationException(message);
 #else
             //if (!cond)
             //    throw new Exception(message);
@@ -308,8 +390,8 @@ namespace CodeCompletion
     		int off=0;
     		int line=0;
     		int col=0;
-    		PascalABCCompiler.Parsers.KeywordKind keyw;
-    		PascalABCCompiler.Parsers.IParser parser = CodeCompletionController.ParsersController.SelectParser(".vb");
+    		KeywordKind keyw;
+    		IParser parser = CodeCompletionController.ParsersController.SelectParser(".vb");
     		
     		string test_str = "System.Console";
     		off = test_str.Length;
@@ -337,13 +419,147 @@ namespace CodeCompletion
     		assert(s.Trim(' ','\n','\t')=="(abc)");
     	}*/
 
+        private static void CheckLexicalContent(ILanguageIntellisenseSupport support, string text, int offset,
+            LexicalContent expected, string message)
+        {
+            var actual = support.GetLexicalContent(text, offset);
+            assert(actual == expected, message + ": expected " + expected + ", actual " + actual);
+        }
+
+        private static void TestLexicalContent()
+        {
+            var support = LanguageProvider.Instance.MainLanguage.LanguageIntellisenseSupport;
+
+            // Код и границы offset
+            CheckLexicalContent(support, "x := 1;", 7, LexicalContent.Code, "code");
+            CheckLexicalContent(support, null, 0, LexicalContent.Code, "null text");
+            CheckLexicalContent(support, "", 0, LexicalContent.Code, "empty text");
+            CheckLexicalContent(support, "x := 1;", -1, LexicalContent.Code, "negative offset");
+            CheckLexicalContent(support, "x := 1;", 100, LexicalContent.Code, "offset past end");
+            CheckLexicalContent(support, "// comment", 100, LexicalContent.LineComment, "offset past end inside comment");
+
+            // Строчные комментарии
+            CheckLexicalContent(support, "//", 0, LexicalContent.Code, "before comment");
+            CheckLexicalContent(support, "//", 1, LexicalContent.Code, "between slashes");
+            CheckLexicalContent(support, "//", 2, LexicalContent.LineComment, "right after //");
+            CheckLexicalContent(support, "x := 1; // comment", 8, LexicalContent.Code, "before // after code");
+            CheckLexicalContent(support, "x := 1; // comment", 10, LexicalContent.LineComment, "after // after code");
+            CheckLexicalContent(support, "x := 1; // comment", 19, LexicalContent.LineComment, "end of line comment");
+            CheckLexicalContent(support, "// comment\nx := 1;", 10, LexicalContent.LineComment, "before newline in comment");
+            CheckLexicalContent(support, "// comment\nx := 1;", 11, LexicalContent.Code, "after newline");
+            CheckLexicalContent(support, "// c\r\nx", 4, LexicalContent.LineComment, "before CR in CRLF comment");
+            CheckLexicalContent(support, "// c\r\nx", 6, LexicalContent.Code, "after CRLF");
+            CheckLexicalContent(support, "/// doc", 3, LexicalContent.LineComment, "triple slash");
+            CheckLexicalContent(support, "// ' quote", 10, LexicalContent.LineComment, "quote inside line comment");
+
+            // Блочные комментарии { }
+            CheckLexicalContent(support, "{ c } x", 0, LexicalContent.Code, "before brace comment");
+            CheckLexicalContent(support, "{ c } x", 1, LexicalContent.BlockComment, "right after {");
+            CheckLexicalContent(support, "{ c } x", 4, LexicalContent.BlockComment, "before closing }");
+            CheckLexicalContent(support, "{ c } x", 5, LexicalContent.Code, "after closing }");
+            CheckLexicalContent(support, "{ c } x", 6, LexicalContent.Code, "code after brace comment");
+            CheckLexicalContent(support, "{}", 1, LexicalContent.BlockComment, "empty brace comment inside");
+            CheckLexicalContent(support, "{}", 2, LexicalContent.Code, "empty brace comment after");
+            CheckLexicalContent(support, "{ line1\nline2 }", 9, LexicalContent.BlockComment, "multiline brace comment");
+            CheckLexicalContent(support, "{ line1\nline2 }", 15, LexicalContent.Code, "after multiline brace comment");
+            CheckLexicalContent(support, "{ a ' b } x", 5, LexicalContent.BlockComment, "quote inside brace comment");
+            CheckLexicalContent(support, "{ a ' b } x", 8, LexicalContent.BlockComment, "before } after quote");
+            CheckLexicalContent(support, "{ a ' b } x", 9, LexicalContent.Code, "after } after quote");
+            CheckLexicalContent(support, "{ a { b } c", 8, LexicalContent.BlockComment, "nested brace before first }");
+            CheckLexicalContent(support, "{ a { b } c", 9, LexicalContent.Code, "nested brace after first }");
+            CheckLexicalContent(support, "{ abc", 5, LexicalContent.BlockComment, "unterminated brace comment");
+            CheckLexicalContent(support, "{ abc", 100, LexicalContent.BlockComment, "unterminated brace past end");
+            CheckLexicalContent(support, "{ ' // (* x } y", 12, LexicalContent.BlockComment, "comment markers inside brace comment");
+
+            // Директивы {$...}
+            CheckLexicalContent(support, "{$mode objfpc}", 0, LexicalContent.Code, "before directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 2, LexicalContent.Directive, "right after {$");
+            CheckLexicalContent(support, "{$mode objfpc}", 6, LexicalContent.Directive, "inside directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 13, LexicalContent.Directive, "before } of directive");
+            CheckLexicalContent(support, "{$mode objfpc}", 14, LexicalContent.Code, "after directive");
+            CheckLexicalContent(support, "{$mode", 6, LexicalContent.Directive, "unterminated directive");
+            CheckLexicalContent(support, "{ $mode }", 5, LexicalContent.BlockComment, "braced space dollar is comment");
+            CheckLexicalContent(support, "{$ifdef X} x", 5, LexicalContent.Directive, "ifdef directive inside");
+            CheckLexicalContent(support, "{$ifdef X} x", 9, LexicalContent.Directive, "ifdef directive before }");
+            CheckLexicalContent(support, "{$ifdef X} x", 10, LexicalContent.Code, "ifdef directive after }");
+            CheckLexicalContent(support, "(*$mode*)", 5, LexicalContent.BlockComment, "paren-star dollar is comment");
+
+            // Блочные комментарии (* *)
+            CheckLexicalContent(support, "(* comment *)", 0, LexicalContent.Code, "before paren comment");
+            CheckLexicalContent(support, "(* comment *)", 2, LexicalContent.BlockComment, "right after (*");
+            CheckLexicalContent(support, "(* comment *)", 5, LexicalContent.BlockComment, "inside paren comment");
+            CheckLexicalContent(support, "(* comment *)", 11, LexicalContent.BlockComment, "before closing *");
+            CheckLexicalContent(support, "(* comment *)", 12, LexicalContent.BlockComment, "between * and )");
+            CheckLexicalContent(support, "(* comment *)", 13, LexicalContent.Code, "after paren comment");
+            CheckLexicalContent(support, "(**)", 2, LexicalContent.BlockComment, "empty-ish paren comment");
+            CheckLexicalContent(support, "(**)", 3, LexicalContent.BlockComment, "paren comment between * and )");
+            CheckLexicalContent(support, "(**)", 4, LexicalContent.Code, "paren comment after");
+            CheckLexicalContent(support, "(* a * b *) x", 9, LexicalContent.BlockComment, "star not closing paren comment");
+            CheckLexicalContent(support, "(* a * b *) x", 11, LexicalContent.Code, "after paren comment with star");
+            CheckLexicalContent(support, "(* abc", 6, LexicalContent.BlockComment, "unterminated paren comment");
+
+            // Обычные строки
+            CheckLexicalContent(support, "'abc'", 0, LexicalContent.Code, "before string");
+            CheckLexicalContent(support, "'abc'", 1, LexicalContent.StringLiteral, "right after opening quote");
+            CheckLexicalContent(support, "'abc'", 4, LexicalContent.StringLiteral, "before closing quote");
+            CheckLexicalContent(support, "'abc'", 5, LexicalContent.Code, "after string");
+            CheckLexicalContent(support, "''", 1, LexicalContent.StringLiteral, "inside empty string");
+            CheckLexicalContent(support, "''", 2, LexicalContent.Code, "after empty string");
+            CheckLexicalContent(support, "'it''s'", 5, LexicalContent.StringLiteral, "inside escaped quote string");
+            CheckLexicalContent(support, "'it''s'", 6, LexicalContent.StringLiteral, "before closing after escape");
+            CheckLexicalContent(support, "'it''s'", 7, LexicalContent.Code, "after escaped quote string");
+            CheckLexicalContent(support, "'a' + 'b'", 2, LexicalContent.StringLiteral, "before closing first string");
+            CheckLexicalContent(support, "'a' + 'b'", 4, LexicalContent.Code, "between strings");
+            CheckLexicalContent(support, "'a' + 'b'", 8, LexicalContent.StringLiteral, "inside second string");
+            CheckLexicalContent(support, "'a' + 'b'", 9, LexicalContent.Code, "after second string");
+            CheckLexicalContent(support, "'// not comment'", 5, LexicalContent.StringLiteral, "slashes inside string");
+            CheckLexicalContent(support, "'// not comment'", 16, LexicalContent.Code, "after string with slashes");
+            CheckLexicalContent(support, "'{ } (* *)'", 3, LexicalContent.StringLiteral, "comment markers inside string");
+            CheckLexicalContent(support, "'abc\nx'", 4, LexicalContent.StringLiteral, "before newline in string");
+            CheckLexicalContent(support, "'abc\nx'", 5, LexicalContent.Code, "after newline unterminated string");
+            CheckLexicalContent(support, "'abc", 4, LexicalContent.StringLiteral, "unterminated string");
+            CheckLexicalContent(support, "'abc'", 100, LexicalContent.Code, "string offset past end");
+
+            // Многострочные строки '''...'''
+            CheckLexicalContent(support, "'''\nabc\n'''", 3, LexicalContent.StringLiteral, "after opening triple before newline");
+            CheckLexicalContent(support, "'''\nabc\n'''", 4, LexicalContent.StringLiteral, "just after opening newline");
+            CheckLexicalContent(support, "'''\nabc\n'''", 8, LexicalContent.StringLiteral, "before closing triple");
+            CheckLexicalContent(support, "'''\nabc\n'''", 10, LexicalContent.StringLiteral, "inside closing triple");
+            CheckLexicalContent(support, "'''\nabc\n'''", 11, LexicalContent.Code, "after closing triple");
+            CheckLexicalContent(support, "'''  \nabc\n'''", 6, LexicalContent.StringLiteral, "multiline with spaces after opening");
+            CheckLexicalContent(support, "'''  \nabc\n'''", 13, LexicalContent.Code, "after multiline with spaces");
+            CheckLexicalContent(support, "'''  \r\nabc\r\n'''", 7, LexicalContent.StringLiteral, "multiline with CRLF after opening");
+            CheckLexicalContent(support, "'''  \r\nabc\r\n'''", 17, LexicalContent.Code, "after CRLF multiline");
+            CheckLexicalContent(support, "'''\t\nabc'''", 5, LexicalContent.Code, "tab after triple is not multiline");
+            CheckLexicalContent(support, "'''\nabc", 7, LexicalContent.StringLiteral, "unterminated multiline string");
+            CheckLexicalContent(support, "'''\nit's ok\n'''", 7, LexicalContent.StringLiteral, "single quote inside multiline string");
+            CheckLexicalContent(support, "'''\nit's ok\n'''", 15, LexicalContent.Code, "after multiline with single quote");
+            CheckLexicalContent(support, "'''abc'''", 4, LexicalContent.StringLiteral, "triple without newline is ordinary string");
+            CheckLexicalContent(support, "'''abc'''", 9, LexicalContent.Code, "triple without newline after string");
+
+            // Смешанные случаи
+            CheckLexicalContent(support, "x := 'a'; // c", 8, LexicalContent.Code, "before line comment after string");
+            CheckLexicalContent(support, "x := 'a'; // c", 12, LexicalContent.LineComment, "line comment after string");
+            CheckLexicalContent(support, "x := { c } 'a'", 6, LexicalContent.BlockComment, "block comment before string");
+            CheckLexicalContent(support, "x := { c } 'a'", 12, LexicalContent.StringLiteral, "string after block comment");
+            CheckLexicalContent(support, "{$x} {y}", 2, LexicalContent.Directive, "directive before block comment");
+            CheckLexicalContent(support, "{$x} {y}", 3, LexicalContent.Directive, "directive before }");
+            CheckLexicalContent(support, "{$x} {y}", 4, LexicalContent.Code, "between directive and comment");
+            CheckLexicalContent(support, "{$x} {y}", 6, LexicalContent.BlockComment, "block comment after directive");
+            CheckLexicalContent(support, "{c}x", 2, LexicalContent.BlockComment, "brace comment before }");
+            CheckLexicalContent(support, "{c}x", 3, LexicalContent.Code, "code right after brace comment");
+            CheckLexicalContent(support, "(*c*)x", 4, LexicalContent.BlockComment, "paren comment between * and )");
+            CheckLexicalContent(support, "(*c*)x", 5, LexicalContent.Code, "code right after paren comment");
+        }
+
+
         private static void TestExpressionExtract()
     	{
     		string s;
     		int off=0;
     		int line=0;
     		int col=0;
-    		PascalABCCompiler.Parsers.KeywordKind keyw;
+    		KeywordKind keyw;
             //LanguageIntegration.LanguageIntegrator.ReloadAllParsers();
             var languageIntellisenseSupport = LanguageProvider.Instance.MainLanguage.LanguageIntellisenseSupport;
     		
@@ -471,6 +687,17 @@ namespace CodeCompletion
     		off = test_str.Length;
     		s = languageIntellisenseSupport.FindExpression(off,test_str,line,col,out keyw);
     		assert(s.Trim('\n',' ','\t')=="test.abcd");
+            test_str = "test//abcd\r\ntest.abcd";
+            s = languageIntellisenseSupport.FindExpression(test_str.Length, test_str, line, col, out keyw);
+            assert(s.Trim() == "test.abcd", "CRLF after a line comment must not join two expressions");
+
+            test_str = "obj. // comment\nMember";
+            s = languageIntellisenseSupport.FindExpression(test_str.Length, test_str, line, col, out keyw);
+            assert(s.Replace(" ", "").Replace("\n", "") == "obj.Member", "Keep member access across a line comment");
+
+            test_str = "F(1, // comment\n2)";
+            s = languageIntellisenseSupport.FindExpression(test_str.Length, test_str, line, col, out keyw);
+            assert(s.Replace(" ", "").Replace("\n", "") == "F(1,2)", "Keep a multiline call across a line comment");
     		
     		test_str = "test(2,3) < ppp";
     		off = test_str.Length;
@@ -1102,7 +1329,7 @@ namespace CodeCompletion
 			string output_dir = Path.Combine(test_dir, "output");
             Directory.CreateDirectory(output_dir);
 			string[] files = Directory.GetFiles(Path.Combine(test_dir, "input"), "*.pas");
-            StreamWriter log = new StreamWriter(Path.Combine(output_dir, "log.txt"), false, Encoding.GetEncoding(1251));
+            StreamWriter log = new StreamWriter(Path.Combine(output_dir, "log.txt"), false, Encoding.UTF8);
             SyntaxTreeComparer stc = new SyntaxTreeComparer();
 
             // Поддержка только PascalABC.NET пока
@@ -1110,7 +1337,7 @@ namespace CodeCompletion
 
             foreach (string s in files)
             {
-                string Text = new StreamReader(s,System.Text.Encoding.GetEncoding(1251)).ReadToEnd();
+                string Text = File.ReadAllText(s);
                 List<Error> Errors = new List<Error>();
                 List<CompilerWarning> Warnings = new List<CompilerWarning>();
 
@@ -1119,7 +1346,7 @@ namespace CodeCompletion
                 {
                     CodeFormatters.CodeFormatter cf = new CodeFormatters.CodeFormatter(2);
                     Text = cf.FormatTree(Text, cu, 1, 1);
-                    StreamWriter sw = new StreamWriter(Path.Combine(output_dir, Path.GetFileName(s)), false, Encoding.GetEncoding(1251));
+                    StreamWriter sw = new StreamWriter(Path.Combine(output_dir, Path.GetFileName(s)), false, Encoding.UTF8);
                     sw.Write(Text);
                     sw.Close();
                     Errors.Clear();
@@ -1148,9 +1375,7 @@ namespace CodeCompletion
             files = Directory.GetFiles(output_dir, "*.pas");
             foreach (string s in files)
             {
-                var sr = new StreamReader(s, System.Text.Encoding.GetEncoding(1251));
-                string Text = sr.ReadToEnd();
-                sr.Close();
+                string Text = File.ReadAllText(s);
                 List<Error> Errors = new List<Error>();
                 List<CompilerWarning> Warnings = new List<CompilerWarning>();
                 compilation_unit cu = parser.GetCompilationUnitForFormatter(s, Text, Errors, Warnings);
@@ -1178,19 +1403,7 @@ namespace CodeCompletion
                 string shouldFileName = Path.Combine(test_dir + @"\should",Path.GetFileName(s));
                 if (File.Exists(shouldFileName))
                 {
-                    sr = new StreamReader(shouldFileName, System.Text.Encoding.GetEncoding(1251));
-                    string shouldText = sr.ReadToEnd();
-                    sr.Close();
-                    if (Text.Replace("\r\n","\n") != shouldText.Replace("\r\n","\n"))
-                    {
-                        sr = new StreamReader(s, System.Text.Encoding.UTF8);
-                        Text = sr.ReadToEnd();
-                        sr.Close();
-                        sr = new StreamReader(shouldFileName, System.Text.Encoding.UTF8);
-                        shouldText = sr.ReadToEnd();
-                        sr.Close();
-                    }
-                        
+                    string shouldText = File.ReadAllText(shouldFileName);
                     if (Text.Replace("\r\n","\n") != shouldText.Replace("\r\n","\n"))
                         log.WriteLine("Invalid formatting of File (text not equal) " + s);
                 }

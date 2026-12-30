@@ -4,6 +4,7 @@ GLOBAL=Глобальные имена
 INTERFACE=Раздел интерфейса
 IMPLEMENTATION=Раздел реализации
 EXTENSION=расширение
+TYPE_PARAMETER_IN={0} в {1}
 RETURN_VALUE=Возвращаемое значение: 
 PARAMETER=Параметр 
 FIELDS=Поля

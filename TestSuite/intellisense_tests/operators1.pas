@@ -12,5 +12,5 @@
 begin
   var a:t1;
   var b:t2;
-  var c{@var c: t2;@} := a*b;
+  var c{@var c: t2@} := a*b;
 end.

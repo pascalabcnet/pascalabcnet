@@ -13,6 +13,9 @@
 # dirs for build temp files
 **/obj/*
 **/bin/*
+**/bin-net10/*
+.codex-build/
+/TestSuite/TestResults/
 !/bin/*
 /bin/*.pdb
 !/Utils/NSIS/Unicode/Bin/*
@@ -27,6 +30,9 @@
 # local user files
 *.csproj.user
 /bin/CompilerController.ini
+/bin/CompileNet10Plugin.ini
+!/bin/LibraryPaths.ini
+/bin/CompilerHost/
 
 
 
@@ -34,7 +40,11 @@
 **/CodeCompletion.dll
 **/CodeTemplatesPlugin.dll
 **/Compiler.dll
+**/CodeCompletionContracts.dll
+**/ParserContracts.dll
+**/LanguageContracts.dll
 **/CompilerController.dll
+**/CompileNet10Plugin.dll
 **/CompilerTools.dll
 **/Errors.dll
 **/GPPG.dll
@@ -65,7 +75,7 @@
 **/TestPlugin.dll
 **/TreeConverter.dll
 **/VBNETParser.dll
-**/YieldHelpers.dll
+**/PABCCoreUtils.dll
 **/pabcnetc.exe
 **/pabcnetc.exe.config
 **/pabcnetcclear.exe
@@ -99,11 +109,14 @@
 /bin/ICSharpCode.SharpDevelop.Dom.dll
 /bin/ICSharpCode.SharpDevelop.Widgets.dll
 /bin/ICSharpCode.TextEditor.dll
+/Libraries/ICSharpCode.TextEditor.dll
 /bin/ICSharpCode.TextEditorLinux.dll
 /bin/WeifenLuo.WinFormsUI.Docking.dll
 /bin/WeifenLuo.WinFormsUI.DockingLinux.dll
 /bin/WeifenLuo.WinFormsUI.Docking.ThemeVS2005.dll
 /bin/WeifenLuo.WinFormsUI.Docking.ThemeVS2005Linux.dll
+# License copied from the DockPanelSuite sources during build.
+/bin/license.txt
 
 # from nuget
 /bin/ICSharpCode.SharpZipLib.dll
@@ -131,8 +144,8 @@
 
 
 # Regenerated before being run by .bat
-#TODO remove this from index
-#/bin/TestRunner.exe
+/bin/TestRunner.exe
+/bin/PcuTester.exe
 /bin/GitIgnoreTester.exe
 
 

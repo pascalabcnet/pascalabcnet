@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>CompileNet10Plugin</AssemblyName>
+    <RootNamespace>VisualPascalABCPlugins</RootNamespace>
+    <OutputPath>..\..\bin\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <IdeReferenceDirectory Condition="'$(IdeReferenceDirectory)' == ''">$(MSBuildProjectDirectory)\..\..\bin</IdeReferenceDirectory>
+    <Version>0.5.0</Version>
+    <Description>Experimental .NET 10 compilation plugin for the legacy PascalABC.NET IDE.</Description>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(PluginPlatform)' == 'Linux'">
+    <DefineConstants>$(DefineConstants);PABC_LINUX_PLUGIN</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PluginPlatform)' == 'Linux'">
+
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Build against the existing IDE contract without rebuilding its dependency tree. -->
+    <Reference Include="PluginsSupport">
+      <HintPath>$(IdeReferenceDirectory)\PluginsSupport.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Compiler">
+      <HintPath>$(IdeReferenceDirectory)\Compiler.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Errors">
+      <HintPath>$(IdeReferenceDirectory)\Errors.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Localization">
+      <HintPath>$(IdeReferenceDirectory)\Localization.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ICSharpCode.TextEditor">
+      <HintPath>$(IdeReferenceDirectory)\ICSharpCode.TextEditor.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- UI only: the running host owns the completion window. Never copy its compiler kit. -->
+    <Reference Include="PascalABCNET" Condition="'$(PluginPlatform)' != 'Linux'">
+      <HintPath>$(IdeReferenceDirectory)\PascalABCNET.exe</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="CompileNet10Plugin.ini" CopyToOutputDirectory="Never" />
+  </ItemGroup>
+  <!-- A rebuild must not overwrite the user's runtime/dotnet overrides. -->
+  <ItemGroup><Compile Include="../../NuGet/Shared/RestoreActivity.cs" Link="RestoreActivity.cs" /></ItemGroup>
+  <Target Name="CreateDefaultRuntimeSettings" AfterTargets="Build">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\CompileNet10Plugin.ini"
+          DestinationFiles="$(TargetDir)CompileNet10Plugin.ini"
+          Condition="'$(PluginPlatform)' != 'Linux' and !Exists('$(TargetDir)CompileNet10Plugin.ini')" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\CompileNet10Plugin.Linux.ini"
+          DestinationFiles="$(TargetDir)CompileNet10Plugin.ini"
+          Condition="'$(PluginPlatform)' == 'Linux' and !Exists('$(TargetDir)CompileNet10Plugin.ini')" />
+  </Target>
+</Project>

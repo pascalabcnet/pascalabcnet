@@ -9,13 +9,17 @@ namespace PascalABCCompiler
 {
     public static class StringConstants
     {
-        public static Dictionary<string, string> oper_names = new Dictionary<string, string>();
+        public const string tuple_type_name = "ValueTuple";
+        public const string tuple_full_type_name = "System." + tuple_type_name;
+        public const string reference_tuple_type_name = "Tuple";
+        public const string reference_tuple_full_type_name = "System." + reference_tuple_type_name;
 
-        static int tvnc = 0;
-        public static string GetTempVariableName()
-        {
-            return "$TV" + (tvnc++).ToString() + "$";
-        }
+        public static bool IsTupleTypeName(string name) =>
+            name != null &&
+            (name.StartsWith(tuple_full_type_name + "`", StringComparison.Ordinal) ||
+             name.StartsWith(reference_tuple_full_type_name + "`", StringComparison.Ordinal));
+
+        public static Dictionary<string, string> oper_names = new Dictionary<string, string>();
 
         static StringConstants()
         {
@@ -107,7 +111,8 @@ namespace PascalABCCompiler
         public static readonly string uint_type_name = "longword";//cardinal
         public static readonly string long_type_name = "int64";//int64
         public static readonly string ulong_type_name = "uint64";
-        //public static readonly string decimal_type_name = "decimal";
+        public static readonly string biginteger_type_name = "BigInteger";
+        public static readonly string decimal_type_name = "decimal";
         public static readonly string real_type_name = "real";
         public static readonly string float_type_name = "single";
         public static readonly string char_type_name = "char";
@@ -332,6 +337,8 @@ namespace PascalABCCompiler
         public const string compiler_directive_initstring_as_empty_ON = "string_initempty+";
         public const string compiler_directive_initstring_as_empty_OFF = "string_initempty-";
         public const string compiler_directive_resource = "resource";
+        public const string compiler_directive_package = "package";
+        public const string compiler_directive_platform = "platform";
         public const string compiler_directive_platformtarget = "platformtarget";
         public const string compiler_directive_faststrings = "faststrings";
         public const string compiler_directive_gendoc = "gendoc";
@@ -345,6 +352,7 @@ namespace PascalABCCompiler
         public const string compiler_directive_define = "define";
         public const string compiler_directive_include = "include";
         public const string compiler_directive_targetframework = "targetframework";
+        public const string compiler_directive_target = "target";
         public const string compiler_directive_hidden_idents = "hiddenidents";
         public const string compiler_directive_disable_standard_units = "disablestandardunits";
         public const string compiler_directive_omp = "omp";
@@ -410,6 +418,8 @@ namespace PascalABCCompiler
                 return array_word + "[" + sb.ToString() + "]" + space + of_word + space + type_name;
             }
         }
+
+        public const string fictiveStandardNamesUnitName = "?StandardNamesUnit";
 
         public static readonly string new_array_procedure_name = "__new_array";
 
@@ -497,5 +507,19 @@ namespace PascalABCCompiler
         public static string ObjectType = "Object";
         public static string StringType = "string";
         public static string config_variable_name = "__CONFIG__";
+
+        #region YIELD NAMES
+
+        public const string yieldCurrent = "<>2__current";
+        public const string yieldState = "<>1__state";
+        public const string yieldLabelStatePrefix = "lbstate#";
+
+        public const string yieldSelf = "<>4__self";
+
+        public const string yieldHelperMethodPrefix = "<yield_helper";
+
+        #endregion
+
+        public const string lambdaPrefix = "<>lambda";
     }
 }

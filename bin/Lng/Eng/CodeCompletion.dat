@@ -4,6 +4,7 @@ GLOBAL=global
 INTERFACE=interface
 IMPLEMENTATION=implementation
 EXTENSION=extension
+TYPE_PARAMETER_IN={0} in {1}
 RETURN_VALUE=return value: 
 PARAMETER=Parameter 
 FIELDS=Fields

@@ -1,4 +1,5 @@
-﻿using PascalABCCompiler.Parsers;
+﻿using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Parsers;
 
 
 namespace Languages.Example.Frontend.Core
@@ -7,7 +8,7 @@ namespace Languages.Example.Frontend.Core
     public class ExampleKeywords : BaseKeywords
     {
 
-        protected override string FileName => "keywordsmap.example";
+        protected override string KeywordsMapFileName => "keywordsmap.example";
 
         public ExampleKeywords() : base(true)
         {

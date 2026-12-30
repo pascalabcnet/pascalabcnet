@@ -1,4 +1,4 @@
-﻿// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
+// Copyright (c) Ivan Bondarev, Stanislav Mikhalkovich (for details please see \doc\copyright.txt)
 // This code is distributed under the GNU LGPL (for details please see \doc\license.txt)
 
 using System;
@@ -16,6 +16,13 @@ using System.Text;
 using System.Threading;
 using PascalABCCompiler.NetHelper;
 using PascalABCCompiler.SemanticTree;
+
+#if PABCNET_MODERN
+using System.Collections.Immutable;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+#endif
 
 namespace PascalABCCompiler.NETGenerator
 {
@@ -41,6 +48,10 @@ namespace PascalABCCompiler.NETGenerator
         public enum PlatformTarget { x64, x86, AnyCPU, dotnet5win, dotnet5linux, dotnet5macos, dotnetwinnative, dotnetlinuxnative, dotnetmacosnative };
 
         public TargetType target = TargetType.Exe;
+#if PABCNET_MODERN
+        public bool UseWindowsDesktop;
+        public bool TargetWindows;
+#endif
         public DebugAttributes dbg_attrs = DebugAttributes.Release;
         public bool optimize = false;
         public bool ForRunningWithEnvironment = false;
@@ -126,8 +137,13 @@ namespace PascalABCCompiler.NETGenerator
     {
         protected AppDomain ad;//домен приложения (в нем будет генерироваться сборка)
         protected AssemblyName an;//имя сборки
+#if PABCNET_LEGACY
         protected AssemblyBuilder ab;//билдер для сборки
+#else
+        protected PersistedAssemblyBuilder ab;//билдер для сборки
+#endif
         protected ModuleBuilder mb;//билдер для модуля
+        private GenericInitializationEmitter genericInitializationEmitter;
         protected TypeBuilder entry_type;//тип-обертка над осн. программой
         protected TypeBuilder cur_type;//текущий компилируемый тип
         protected MethodBuilder entry_meth;//входная точка в приложение
@@ -185,8 +201,31 @@ namespace PascalABCCompiler.NETGenerator
         private bool safe_block = false;
         private int cur_line = 0;
         private ISymbolDocumentWriter new_doc;
+        private ILGenerator lastSequencePointIL;
         private bool pabc_rtl_converted = false;
         bool has_unmanaged_resources = false;
+
+#if PABCNET_MODERN
+        private const string RuntimeConfigCore = @"{
+  ""runtimeOptions"": {
+    ""tfm"": ""net10.0"",
+    ""framework"": {
+      ""name"": ""Microsoft.NETCore.App"",
+      ""version"": ""10.0.0""
+    }
+  }
+}";
+
+        private const string RuntimeConfigWindowsDesktop = @"{
+  ""runtimeOptions"": {
+    ""tfm"": ""net10.0"",
+    ""framework"": {
+      ""name"": ""Microsoft.WindowsDesktop.App"",
+      ""version"": ""10.0.0""
+    }
+  }
+}";
+#endif
 
         private void CheckLocation(SemanticTree.ILocation Location)
         {
@@ -211,10 +250,26 @@ namespace PascalABCCompiler.NETGenerator
             }
         }
 
+#if PABCNET_MODERN
+        private BlobContentId GeneratePdb(string pdbFileName, MetadataBuilder pdbBuilder,
+            ImmutableArray<int> rowCounts, MethodDefinitionHandle entryPointHandle)
+        {
+            var portablePdbBlob = new BlobBuilder();
+            var portablePdbBuilder = new PortablePdbBuilder(pdbBuilder, rowCounts, entryPointHandle);
+            BlobContentId pdbContentId = portablePdbBuilder.Serialize(portablePdbBlob);
+            using (var fileStream = new FileStream(pdbFileName, FileMode.Create, FileAccess.Write))
+                portablePdbBlob.WriteContentTo(fileStream);
+
+            return pdbContentId;
+        }
+#endif
+
         private bool OnNextLine(ILocation loc)
         {
-            if (doc != new_doc)
+            // A lambda and its caller may start on the same line in different methods.
+            if (doc != new_doc || il != lastSequencePointIL)
             {
+                lastSequencePointIL = il;
                 new_doc = doc;
                 cur_line = loc.begin_line_num;
                 return true;
@@ -259,8 +314,25 @@ namespace PascalABCCompiler.NETGenerator
 
         protected void MarkSequencePoint(ILGenerator ilg, int bl, int bc, int el, int ec)
         {
+            if (!save_debug_info || doc == null)
+                return;
+#if PABCNET_MODERN
+            // The legacy sentinel is not a hidden sequence point in Portable PDB.
+            if (bl == 0xFFFFFF)
+            {
+                bl = el = 0xFEEFEE;
+                bc = 0;
+                ec = -1; // exclusive end column below becomes zero
+            }
+#endif
             //if (make_next_spoint)
             ilg.MarkSequencePoint(doc, bl, bc, el, ec + 1);
+#if PABCNET_MODERN
+            // Portable PDB reserves a zero offset delta for a document-change record.
+            // PersistedAssemblyBuilder retains repeated marks at the same IL offset;
+            // reserve a real (no-op) instruction for each mark, including empty blocks.
+            ilg.Emit(OpCodes.Nop);
+#endif
             make_next_spoint = true;
         }
 
@@ -398,11 +470,11 @@ namespace PascalABCCompiler.NETGenerator
             }
         }
 
-        private ICommonFunctionNode GetGenericFunctionContainer(ITypeNode tn)
+        private IFunctionNode GetGenericFunctionContainer(ITypeNode tn)
         {
-            if (tn.common_generic_function_container != null)
+            if (tn.generic_function_container != null)
             {
-                return tn.common_generic_function_container;
+                return tn.generic_function_container;
             }
             if (tn.type_special_kind == type_special_kind.typed_file)
             {
@@ -426,7 +498,7 @@ namespace PascalABCCompiler.NETGenerator
             {
                 foreach (ITypeNode par in igti.generic_parameters)
                 {
-                    ICommonFunctionNode rez = GetGenericFunctionContainer(par);
+                    IFunctionNode rez = GetGenericFunctionContainer(par);
                     if (rez != null)
                     {
                         return rez;
@@ -737,6 +809,7 @@ namespace PascalABCCompiler.NETGenerator
                     Directory.CreateDirectory(dir);
             }
 
+#if PABCNET_LEGACY
             ab = ad.DefineDynamicAssembly(an, AssemblyBuilderAccess.Save, dir);//определяем сборку
             
             //int nn = ad.GetAssemblies().Length;
@@ -770,6 +843,9 @@ namespace PascalABCCompiler.NETGenerator
                     throw new TreeConverter.SourceFileError("");
                 }
             }
+#else
+            ab = new PersistedAssemblyBuilder(an, typeof(object).Assembly);
+#endif
             save_debug_info = comp_opt.dbg_attrs == DebugAttributes.Debug || comp_opt.dbg_attrs == DebugAttributes.ForDebugging;
             add_special_debug_variables = comp_opt.dbg_attrs == DebugAttributes.ForDebugging;
 
@@ -777,10 +853,19 @@ namespace PascalABCCompiler.NETGenerator
             if (save_debug_info) //если модуль отладочный, то устанавливаем атрибут, запрещающий inline методов
                 ab.SetCustomAttribute(TypeFactory.DebuggableAttributeCtor, new byte[] { 0x01, 0x00, 0x01, 0x01, 0x00, 0x00 });
 
+            genericInitializationEmitter = null;
             if (!IsDotnet5() && !IsDotnetNative() && (comp_opt.target == TargetType.Exe || comp_opt.target == TargetType.WinExe))
-                mb = ab.DefineDynamicModule(name + ".exe", an.Name + ".exe", save_debug_info); //определяем модуль (save_debug_info - флаг включать отладочную информацию)
+                mb = ab.DefineDynamicModule(name + ".exe"
+#if PABCNET_LEGACY
+                    , an.Name + ".exe", save_debug_info
+#endif
+                    ); //определяем модуль (save_debug_info - флаг включать отладочную информацию)
             else
-                mb = ab.DefineDynamicModule(name + ".dll", an.Name + ".dll", save_debug_info);
+                mb = ab.DefineDynamicModule(name + ".dll"
+#if PABCNET_LEGACY
+                    , an.Name + ".dll", save_debug_info
+#endif
+                    );
 
             cur_unit = Path.GetFileNameWithoutExtension(SourceFileName);
             string entry_cur_unit = cur_unit;
@@ -797,6 +882,16 @@ namespace PascalABCCompiler.NETGenerator
                 entry_meth = helper.GetMethod(p.main_function).mi as MethodBuilder;
                 cur_meth = entry_meth;
                 il = cur_meth.GetILGenerator();
+#if PABCNET_MODERN
+                EmitNativePackageSearchPaths(il);
+                // NET10-TESTFIX [fileof1, fileof2, typed files]: PABCSystem selects
+                // Windows-1251 as DefaultEncoding during module initialization. Modern
+                // .NET requires the code-pages provider to be registered beforehand.
+                il.Emit(OpCodes.Call, typeof(System.Text.CodePagesEncodingProvider)
+                    .GetProperty("Instance").GetGetMethod());
+                il.Emit(OpCodes.Call, typeof(System.Text.Encoding)
+                    .GetMethod("RegisterProvider", new Type[] { typeof(System.Text.EncodingProvider) }));
+#endif
                 if (options.target != TargetType.Dll && options.dbg_attrs == DebugAttributes.ForDebugging)
                     AddSpecialInitDebugCode();
             }
@@ -1131,6 +1226,7 @@ namespace PascalABCCompiler.NETGenerator
             CloseTypes();//закрываем типы
             // SSM 07.02.20  ?
             entry_type?.CreateType();
+#if PABCNET_LEGACY
             switch (comp_opt.target)
             {
                 case TargetType.Exe: ab.SetEntryPoint(entry_meth, PEFileKinds.ConsoleApplication); break;
@@ -1140,6 +1236,7 @@ namespace PascalABCCompiler.NETGenerator
                     else
                         ab.SetEntryPoint(entry_meth, PEFileKinds.ConsoleApplication); break;
             }
+#endif
 
             /**/
             try
@@ -1210,14 +1307,18 @@ namespace PascalABCCompiler.NETGenerator
                 ab.SetCustomAttribute(cab);
                 cab = new CustomAttributeBuilder(TypeFactory.AssemblyDelaySignAttributeCtor, new object[] { true });
                 ab.SetCustomAttribute(cab);
-                cab = new CustomAttributeBuilder(TypeFactory.TargetFrameworkAttributeCtor, new object[] { ".NETFramework,Version=v4.0" });
+                cab = new CustomAttributeBuilder(TypeFactory.TargetFrameworkAttributeCtor, new object[] { ".NETFramework,Version=v4.7.2" });
                 ab.SetCustomAttribute(cab);
             }
 
             ab.SetCustomAttribute(new CustomAttributeBuilder(TypeFactory.SecurityRulesAttributeCtor, new object[] { SecurityRuleSet.Level2 },
                 new PropertyInfo[] { TypeFactory.SecurityRulesAttributeSkipVerificationInFullTrustProperty },
                 new object[] { true }));
-            if (entry_meth != null && comp_opt.target == TargetType.WinExe)
+            if (entry_meth != null && (comp_opt.target == TargetType.WinExe
+#if PABCNET_MODERN
+                || comp_opt.UseWindowsDesktop
+#endif
+                ))
             {
                 entry_meth.SetCustomAttribute(TypeFactory.STAThreadAttributeCtor, new byte[] { 0x01, 0x00, 0x00, 0x00 });
             }
@@ -1225,9 +1326,11 @@ namespace PascalABCCompiler.NETGenerator
             if (ResourceFiles != null)
                 foreach (string resname in ResourceFiles)
                 {
+#if PABCNET_LEGACY
                     FileStream stream = File.OpenRead(resname);
                     ResStreams.Add(stream);
                     mb.DefineManifestResource(Path.GetFileName(resname), stream, ResourceAttributes.Public);
+#endif
                 }
             ab.SetCustomAttribute(TypeFactory.CompilationRelaxationsAttributeCtor,
                                   new byte[] { 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00 });
@@ -1242,6 +1345,88 @@ namespace PascalABCCompiler.NETGenerator
                 ab.SetCustomAttribute(new CustomAttributeBuilder(TypeFactory.TargetFrameworkAttributeCtor, new object[] { $".NETFramework,Version=v{frameworkVersion}" }));
             }
 
+#if PABCNET_MODERN
+            PEHeaderBuilder headerBuilder;
+            MethodDefinitionHandle entryPointHandle = default(MethodDefinitionHandle);
+            MetadataBuilder pdbBuilder;
+            BlobBuilder ilStream;
+            BlobBuilder fieldData;
+            MetadataBuilder metadata = ab.GenerateMetadata(out ilStream, out fieldData, out pdbBuilder);
+            BlobBuilder managedResources = null;
+            if (ResourceFiles != null && ResourceFiles.Length > 0)
+            {
+                managedResources = new BlobBuilder();
+                foreach (string resname in ResourceFiles)
+                {
+                    byte[] data = File.ReadAllBytes(resname);
+                    managedResources.Align(4);
+                    uint offset = checked((uint)managedResources.Count);
+                    // Embedded CLI resources are a length-prefixed byte sequence.
+                    // Manifest offsets are relative to the managed resource blob.
+                    managedResources.WriteInt32(data.Length);
+                    managedResources.WriteBytes(data);
+                    metadata.AddManifestResource(ManifestResourceAttributes.Public,
+                        metadata.GetOrAddString(Path.GetFileName(resname)), default, offset);
+                }
+            }
+
+            switch (comp_opt.target)
+            {
+                case TargetType.Exe:
+                    headerBuilder = new PEHeaderBuilder(
+                        subsystem: Subsystem.WindowsCui,
+                        imageCharacteristics: Characteristics.ExecutableImage);
+                    entryPointHandle = MetadataTokens.MethodDefinitionHandle(entry_meth.MetadataToken);
+                    break;
+                case TargetType.WinExe:
+                    headerBuilder = new PEHeaderBuilder(
+                        subsystem: Subsystem.WindowsGui,
+                        imageCharacteristics: Characteristics.ExecutableImage);
+                    entryPointHandle = MetadataTokens.MethodDefinitionHandle(entry_meth.MetadataToken);
+                    break;
+                case TargetType.Dll:
+                    headerBuilder = new PEHeaderBuilder(
+                        imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported target type");
+            }
+
+            DebugDirectoryBuilder debugDirectoryBuilder = null;
+            string pdbFileName = Path.Combine(Path.GetDirectoryName(TargetFileName), an.Name + ".pdb");
+            if (save_debug_info)
+            {
+                debugDirectoryBuilder = new DebugDirectoryBuilder();
+                debugDirectoryBuilder.AddCodeViewEntry(pdbFileName, default,
+                    new PortablePdbBuilder(pdbBuilder, metadata.GetRowCounts(), entryPointHandle).FormatVersion);
+            }
+            var peBuilder = new ManagedPEBuilder(
+                header: headerBuilder,
+                metadataRootBuilder: new MetadataRootBuilder(metadata),
+                ilStream: ilStream,
+                mappedFieldData: fieldData,
+                managedResources: managedResources,
+                debugDirectoryBuilder: debugDirectoryBuilder,
+                entryPoint: entryPointHandle);
+            var peBlob = new BlobBuilder();
+            peBuilder.Serialize(peBlob);
+            byte[] peImage = peBlob.ToArray();
+            if (save_debug_info)
+            {
+                using var reader = new PEReader(new MemoryStream(peImage, false));
+                pdbBuilder = PortablePdbAlignment.Align(reader.GetMetadataReader(), pdbBuilder, metadata.GetRowCounts(), entryPointHandle);
+                var pdbId = GeneratePdb(pdbFileName, pdbBuilder, metadata.GetRowCounts(), entryPointHandle);
+                PortablePdbAlignment.BindCodeView(peImage, reader, pdbId);
+            }
+            File.WriteAllBytes(TargetFileName, peImage);
+
+            if (comp_opt.target != TargetType.Dll)
+                File.WriteAllText(
+                    Path.Combine(Path.GetDirectoryName(TargetFileName), an.Name + ".runtimeconfig.json"),
+                    (comp_opt.UseWindowsDesktop ? RuntimeConfigWindowsDesktop : RuntimeConfigCore)
+                        .Replace("\"tfm\": \"net10.0\"", "\"tfm\": \"" +
+                            (comp_opt.TargetWindows ? "net10.0-windows10.0.19041.0" : "net10.0") + "\""));
+#else
             int tries = 0;
             bool not_done = true;
             do
@@ -1292,6 +1477,7 @@ namespace PascalABCCompiler.NETGenerator
                 }
             }
             while (not_done);
+#endif
 
             foreach (FileStream fs in ResStreams)
                 fs.Close();
@@ -1299,9 +1485,15 @@ namespace PascalABCCompiler.NETGenerator
 
         public void EmitAssemblyRedirects(AssemblyResolveScope resolveScope, string targetAssemblyPath)
         {
+#if PABCNET_MODERN
+            // CoreCLR does not use .NET Framework assemblyBinding redirects;
+            // runtime selection is described by runtimeconfig.json.
+            return;
+#else
             if (IsDotnet5() || IsDotnetNative()) return;
             var appConfigPath = targetAssemblyPath + ".config";
             AppConfigUtil.UpdateAppConfig(resolveScope.CalculateBindingRedirects(), appConfigPath);
+#endif
         }
 
         private void AddSpecialInitDebugCode()
@@ -1885,6 +2077,35 @@ namespace PascalABCCompiler.NETGenerator
             }
         }
 
+        // NET10-TESTFIX [List<enum>, generic constructors]: map constructors through their generic definition.
+        private ConstructorInfo GetConstructorForGenericType(Type genericType, ConstructorInfo constructor)
+        {
+#if PABCNET_MODERN
+            Type declaringType = constructor.DeclaringType;
+            if (declaringType != null && declaringType.IsGenericType && !declaringType.IsGenericTypeDefinition)
+            {
+                try
+                {
+                    Type genericDefinition = declaringType.GetGenericTypeDefinition();
+                    foreach (ConstructorInfo definitionConstructor in genericDefinition.GetConstructors(
+                        BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+                    {
+                        if (definitionConstructor.MetadataToken == constructor.MetadataToken)
+                        {
+                            constructor = definitionConstructor;
+                            break;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Constructors backed by a TypeBuilder are already generic definitions.
+                }
+            }
+#endif
+            return TypeBuilder.GetConstructor(genericType, constructor);
+        }
+
         //ssyy 04.02.2010. Вернул следующие 2 функции в исходное состояние.
         private void ConvertCompiledGenericInstanceTypeMembers(ICompiledGenericTypeInstance value)
         {
@@ -1895,7 +2116,7 @@ namespace PascalABCCompiler.NETGenerator
                 ICompiledConstructorNode iccn = dn as ICompiledConstructorNode;
                 if (iccn != null)
                 {
-                    ConstructorInfo ci = TypeBuilder.GetConstructor(t, iccn.constructor_info);
+                    ConstructorInfo ci = GetConstructorForGenericType(t, iccn.constructor_info);
                     helper.AddConstructor(value.used_members[dn] as IFunctionNode, ci);
                     continue;
                 }
@@ -1973,7 +2194,7 @@ namespace PascalABCCompiler.NETGenerator
                     if (mi != null)
                     {
                         ConstructorInfo cnstr = mi.cnstr;
-                        ConstructorInfo ci = TypeBuilder.GetConstructor(t, cnstr);
+                        ConstructorInfo ci = GetConstructorForGenericType(t, cnstr);
                         helper.AddConstructor(value.used_members[icmn] as IFunctionNode, ci);
                     }
                     return true;
@@ -2229,7 +2450,21 @@ namespace PascalABCCompiler.NETGenerator
                     if (attrs[i].Arguments.Length > 0 && helper.GetTypeReference(attrs[i].AttributeType).tp.FullName == "System.Runtime.InteropServices.MarshalAsAttribute")
                     try
                     {
+#if PABCNET_LEGACY
                         mb.SetMarshal(UnmanagedMarshal.DefineUnmanagedMarshal((UnmanagedType)attrs[i].Arguments[0].value));
+#else
+                        // NET10-TESTFIX [err0345_marshal]: UnmanagedMarshal is absent in
+                        // modern .NET, so preserve its validation of unsupported values.
+                        UnmanagedType unmanagedType = (UnmanagedType)attrs[i].Arguments[0].value;
+                        if (unmanagedType == UnmanagedType.ByValTStr ||
+                            unmanagedType == UnmanagedType.SafeArray ||
+                            unmanagedType == UnmanagedType.ByValArray ||
+                            unmanagedType == UnmanagedType.LPArray ||
+                            unmanagedType == UnmanagedType.CustomMarshaler)
+                        {
+                            throw new ArgumentException("Тип UnmanagedType не является простым типом: " + unmanagedType);
+                        }
+#endif
                     }
                     catch(ArgumentException ex)
                     {
@@ -2520,6 +2755,45 @@ namespace PascalABCCompiler.NETGenerator
             return type_name;
         }
 
+        private static Type NormalizeGenericArgumentType(Type type)
+        {
+#if PABCNET_MODERN
+            // NET10-TESTFIX [nested Pascal enum generic arguments]: PersistedAssemblyBuilder
+            // resolves generic members against the TypeBuilder wrapped by EnumBuilder, not
+            // against EnumBuilder itself. Normalize recursively for shapes such as
+            // KeyValuePair<string, PascalEnum[]>.
+            if (type is EnumBuilder enumBuilder)
+            {
+                FieldInfo typeBuilderField = enumBuilder.GetType()
+                    .GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+                    .First(field => typeof(TypeBuilder).IsAssignableFrom(field.FieldType));
+                return (Type)typeBuilderField.GetValue(enumBuilder);
+            }
+
+            if (type.IsArray)
+            {
+                Type elementType = type.GetElementType();
+                Type normalizedElementType = NormalizeGenericArgumentType(elementType);
+                if (normalizedElementType != elementType)
+                    return type.GetArrayRank() == 1
+                        ? normalizedElementType.MakeArrayType()
+                        : normalizedElementType.MakeArrayType(type.GetArrayRank());
+                return type;
+            }
+
+            if (type.IsGenericType && !type.IsGenericTypeDefinition)
+            {
+                Type[] arguments = type.GetGenericArguments();
+                Type[] normalizedArguments = arguments
+                    .Select(NormalizeGenericArgumentType)
+                    .ToArray();
+                if (!arguments.SequenceEqual(normalizedArguments))
+                    return type.GetGenericTypeDefinition().MakeGenericType(normalizedArguments);
+            }
+#endif
+            return type;
+        }
+
         //Перевод заголовка типа
         private void ConvertTypeHeader(ICommonTypeNode value)
         {
@@ -2535,10 +2809,10 @@ namespace PascalABCCompiler.NETGenerator
                     TypeInfo tinfo = helper.GetTypeReference(itn);
                     if (tinfo == null)
                     {
-                        AddTypeInstanceToFunction(GetGenericFunctionContainer(value), igtn);
+                        AddTypeInstanceToFunction((ICommonFunctionNode)GetGenericFunctionContainer(value), igtn);
                         return;
                     }
-                    iparams.Add(tinfo.tp);
+                    iparams.Add(NormalizeGenericArgumentType(tinfo.tp));
                 }
                 //Запрашиваем инстанцию
                 //ICompiledTypeNode icompiled_type = igtn.original_generic as ICompiledTypeNode;
@@ -2817,7 +3091,10 @@ namespace PascalABCCompiler.NETGenerator
                 TypeInfo ti = helper.GetTypeReference(igfi.generic_parameters[i]);
                 if (ti == null)
                     return;
-                tpars[i] = ti.tp;
+                // NET10-TESTFIX [for_step1]: generic pseudo-instances (for example
+                // Enumerable.SequenceEqual<Days>) must reference the TypeBuilder hidden
+                // inside a Pascal EnumBuilder, otherwise the persisted signature gets NIL TOKEN.
+                tpars[i] = NormalizeGenericArgumentType(ti.tp);
             }
             MethodInfo rez = mi.MakeGenericMethod(tpars);
             helper.AddMethod(igfi, rez);
@@ -3512,23 +3789,39 @@ namespace PascalABCCompiler.NETGenerator
             this.il = ilc;
         }
 
+        private GenericInitializationEmitter GenericInitialization =>
+            genericInitializationEmitter ?? (genericInitializationEmitter = new GenericInitializationEmitter(mb, types.Add));
+
+        private void GetRuntimeInitialization(ICommonTypeNode type, Type argument,
+            out FieldInfo kind, out MethodInfo initializeMethod)
+        {
+            var initialize = SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction?.sym_info;
+            if (initialize == null)
+            {
+                kind = GenericInitialization.GetOrCreateKindField(argument);
+                initializeMethod = GenericInitialization.GetOrCreateInitializeMethod();
+                return;
+            }
+
+            kind = helper.GetField(type.runtime_initialization_marker).fi;
+            if (initialize is ICompiledMethodNode compiled)
+                initializeMethod = compiled.method_info;
+            else
+                initializeMethod = helper.GetMethod(initialize as IFunctionNode).mi;
+        }
+
         //(ssyy) Инициализации переменных типа параметр дженерика
         private void CreateRuntimeInitCodeWithCheck(ILGenerator il, LocalBuilder lb, ICommonTypeNode type)
         {
             if (type.runtime_initialization_marker == null) return;
             Type tinfo = helper.GetTypeReference(type).tp;
-            FieldInfo finfo = helper.GetField(type.runtime_initialization_marker).fi;
+            GetRuntimeInitialization(type, tinfo, out FieldInfo finfo, out MethodInfo rif);
             Label lab = il.DefineLabel();
             il.Emit(OpCodes.Ldsfld, finfo);
             il.Emit(OpCodes.Brfalse, lab);
             il.Emit(OpCodes.Ldsfld, finfo);
             il.Emit(OpCodes.Ldloc, lb);
             il.Emit(OpCodes.Box, tinfo);
-            MethodInfo rif = null;
-            if (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info is ICompiledMethodNode)
-                rif = (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as ICompiledMethodNode).method_info;
-            else
-                rif = helper.GetMethod(SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as IFunctionNode).mi;
             il.EmitCall(OpCodes.Call, rif, null);
             il.Emit(OpCodes.Unbox_Any, tinfo);
             il.Emit(OpCodes.Stloc, lb);
@@ -3540,7 +3833,7 @@ namespace PascalABCCompiler.NETGenerator
         {
             if (type.runtime_initialization_marker == null) return;
             Type tinfo = helper.GetTypeReference(type).tp;
-            FieldInfo finfo = helper.GetField(type.runtime_initialization_marker).fi;
+            GetRuntimeInitialization(type, tinfo, out FieldInfo finfo, out MethodInfo rif);
             Label lab = il.DefineLabel();
             il.Emit(OpCodes.Ldsfld, finfo);
             il.Emit(OpCodes.Brfalse, lab);
@@ -3559,11 +3852,6 @@ namespace PascalABCCompiler.NETGenerator
                 il.Emit(OpCodes.Ldfld, fb);
             }
             il.Emit(OpCodes.Box, tinfo);
-            MethodInfo rif = null;
-            if (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info is ICompiledMethodNode)
-                rif = (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as ICompiledMethodNode).method_info;
-            else
-                rif = helper.GetMethod(SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as IFunctionNode).mi;
             il.EmitCall(OpCodes.Call, rif, null);
             il.Emit(OpCodes.Unbox_Any, tinfo);
             if (fb.IsStatic)
@@ -4115,7 +4403,8 @@ namespace PascalABCCompiler.NETGenerator
             this.il = tmp_il;
         }
 
-        private void CreateInitCodeForUnsizedArray(ILGenerator il, ITypeNode itn, IExpressionNode arr, LocalBuilder len, LocalBuilder start_index=null)
+        private void CreateInitCodeForUnsizedArray(ILGenerator il, ITypeNode itn, IExpressionNode arr, LocalBuilder len,
+            LocalBuilder start_index = null, LocalBuilder resizedArray = null)
         {
             ILGenerator tmp_il = this.il;
             TypeInfo ti = helper.GetTypeReference(itn);
@@ -4125,16 +4414,19 @@ namespace PascalABCCompiler.NETGenerator
             MethodInfo rif = null;
             Label lab = default(Label);
             this.il = il;
+            void LoadArray()
+            {
+                if (resizedArray != null)
+                    il.Emit(OpCodes.Ldloc, resizedArray);
+                else
+                    arr.visit(this);
+            }
             if (generic_param)
             {
-                finfo = helper.GetField(ictn.runtime_initialization_marker).fi;
+                GetRuntimeInitialization(ictn, ti.tp, out finfo, out rif);
                 lab = il.DefineLabel();
                 il.Emit(OpCodes.Ldsfld, finfo);
                 il.Emit(OpCodes.Brfalse, lab);
-                if (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info is ICompiledMethodNode)
-                    rif = (SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as ICompiledMethodNode).method_info;
-                else
-                    rif = helper.GetMethod(SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction.sym_info as IFunctionNode).mi;
             }
             if (ti.tp.IsValueType && ti.init_meth != null || ti.is_arr || ti.is_set || ti.is_typed_file || ti.is_text_file || ti.tp == TypeFactory.StringType ||
                 (generic_param))
@@ -4157,11 +4449,11 @@ namespace PascalABCCompiler.NETGenerator
                 il.Emit(OpCodes.Bge, flabel);
                 if (generic_param)
                 {
-                    arr.visit(this);
+                    LoadArray();
                     il.Emit(OpCodes.Ldloc, clb);
                     il.Emit(OpCodes.Ldsfld, finfo);
                 }
-                arr.visit(this);
+                LoadArray();
                 il.Emit(OpCodes.Ldloc, clb);
                 if (!ti.is_arr && !ti.is_set && !ti.is_typed_file && !ti.is_text_file)
                 {
@@ -4185,14 +4477,14 @@ namespace PascalABCCompiler.NETGenerator
                         il.Emit(OpCodes.Ldelem_Ref);
                         il.Emit(OpCodes.Ldnull);
                         il.Emit(OpCodes.Beq, lb2);
-                        arr.visit(this);
+                        LoadArray();
                         il.Emit(OpCodes.Ldloc, clb);
                         il.Emit(OpCodes.Ldelem_Ref);
                         il.Emit(OpCodes.Ldstr, "");
                         il.Emit(OpCodes.Ceq);
                         il.Emit(OpCodes.Brfalse, lb1);
                         il.MarkLabel(lb2);
-                        arr.visit(this);
+                        LoadArray();
                         il.Emit(OpCodes.Ldloc, clb);
                         il.Emit(OpCodes.Ldstr, "");
                         il.Emit(OpCodes.Stelem_Ref);
@@ -4206,7 +4498,7 @@ namespace PascalABCCompiler.NETGenerator
                     il.Emit(OpCodes.Ldnull);
                     il.Emit(OpCodes.Ceq);
                     il.Emit(OpCodes.Brfalse, label1);
-                    arr.visit(this);
+                    LoadArray();
                     il.Emit(OpCodes.Ldloc, clb);
                     if (ti.is_set)
                     {
@@ -5352,10 +5644,19 @@ namespace PascalABCCompiler.NETGenerator
             }
         }
 
+        private bool UsesSharedTypedFileImplementation(ICommonTypeNode type, TypeInfo implementation)
+        {
+            // A Pascal file of T can resolve to the TypeInfo of the standard
+            // TypedFile class. It does not own that class's initialization code.
+            return type.type_special_kind == type_special_kind.typed_file &&
+                implementation != null &&
+                ReferenceEquals(implementation, helper.GetTypeReference(type.base_type));
+        }
+
         internal void GenerateRetForInitMeth(SemanticTree.ICommonTypeNode ctn)
         {
             TypeInfo ti = helper.GetTypeReference(ctn);
-            if (ti == null)
+            if (ti == null || UsesSharedTypedFileImplementation(ctn, ti))
             {
                 return;
             }
@@ -6081,8 +6382,10 @@ namespace PascalABCCompiler.NETGenerator
             {
                 if (gen_left_brackets)
                     MarkSequencePoint(value.LeftLogicalBracketLocation);
+#if PABCNET_LEGACY
                 else
                     il.MarkSequencePoint(doc, 0xFeeFee, 0xFeeFee, 0xFeeFee, 0xFeeFee);
+#endif
                 //il.MarkSequencePoint(doc,0xFFFFFF,0xFFFFFF,0xFFFFFF,0xFFFFFF);
                 il.Emit(OpCodes.Nop);
             }
@@ -6129,8 +6432,10 @@ namespace PascalABCCompiler.NETGenerator
             {
                 if (gen_left_brackets || value.LeftLogicalBracketLocation == null)
                     MarkSequencePoint(value.LeftLogicalBracketLocation);
+#if PABCNET_LEGACY
                 else
                     il.MarkSequencePoint(doc, 0xFeeFee, 0xFeeFee, 0xFeeFee, 0xFeeFee);
+#endif
                 il.Emit(OpCodes.Nop);
             }
             
@@ -6448,8 +6753,13 @@ namespace PascalABCCompiler.NETGenerator
 
             ConvertStatement(value.then_body);
             il.Emit(OpCodes.Br, EndLabel);
-            if (value.else_body == null && next_location != null)
-                il.MarkSequencePoint(doc, next_location.begin_line_num, 1, next_location.begin_line_num, next_location.begin_column_num);
+            if (save_debug_info && doc != null && value.else_body == null && next_location != null)
+            {
+                il.MarkSequencePoint(doc, next_location.begin_line_num, 1, next_location.begin_line_num, next_location.end_column_num);
+#if PABCNET_MODERN
+                il.Emit(OpCodes.Nop);
+#endif
+            }
             il.MarkLabel(FalseLabel);
             if (value.else_body != null)
                 ConvertStatement(value.else_body);
@@ -6538,9 +6848,116 @@ namespace PascalABCCompiler.NETGenerator
 
         }
 
+        // NET10-TESTFIX [abstract3, constructor2-4, explicitinterface10/12]:
+        // calls inside a generic type must reference the method on its current generic instance.
+        private MethodInfo GetCurrentTypeMethodForEmit(MethodInfo method)
+        {
+#if PABCNET_MODERN
+            Type declaringType = method?.DeclaringType;
+            if (declaringType != null && declaringType.IsGenericTypeDefinition)
+            {
+                Type currentGenericInstance = declaringType.MakeGenericType(declaringType.GetGenericArguments());
+                return TypeBuilder.GetMethod(currentGenericInstance, method);
+            }
+#endif
+            return method;
+        }
+
+        // NET10-TESTFIX [TestMultiSlices_1]: rebuild delegate types with the current method/type parameters.
+        private Type RemapGenericParametersForCurrentContext(Type type)
+        {
+#if PABCNET_MODERN
+            if (type.IsGenericParameter)
+            {
+                int position = type.GenericParameterPosition;
+                if (type.DeclaringMethod != null && cur_meth != null && cur_meth.GetGenericArguments().Length > 0)
+                    return cur_meth.GetGenericArguments()[position];
+                if (type.DeclaringType != null && cur_type != null && cur_type.IsGenericTypeDefinition)
+                    return cur_type.GetGenericArguments()[position];
+                // PersistedAssemblyBuilder generic parameters do not always expose
+                // DeclaringMethod/DeclaringType before the containing member is created.
+                if (type.DeclaringMethod == null && type.DeclaringType == null)
+                {
+                    if (cur_meth != null && cur_meth.GetGenericArguments().Length > 0 &&
+                        position < cur_meth.GetGenericArguments().Length)
+                        return cur_meth.GetGenericArguments()[position];
+                    if (cur_type != null && cur_type.IsGenericTypeDefinition &&
+                        position < cur_type.GetGenericArguments().Length)
+                        return cur_type.GetGenericArguments()[position];
+                }
+                return type;
+            }
+
+            if (type.IsArray)
+            {
+                Type elementType = RemapGenericParametersForCurrentContext(type.GetElementType());
+                return type.GetArrayRank() == 1 ? elementType.MakeArrayType() : elementType.MakeArrayType(type.GetArrayRank());
+            }
+            if (type.IsByRef)
+                return RemapGenericParametersForCurrentContext(type.GetElementType()).MakeByRefType();
+            if (type.IsPointer)
+                return RemapGenericParametersForCurrentContext(type.GetElementType()).MakePointerType();
+
+            if (type.IsGenericType && !type.IsGenericTypeDefinition)
+            {
+                Type[] arguments = type.GetGenericArguments();
+                for (int i = 0; i < arguments.Length; i++)
+                    arguments[i] = RemapGenericParametersForCurrentContext(arguments[i]);
+                return type.GetGenericTypeDefinition().MakeGenericType(arguments);
+            }
+#endif
+            return type;
+        }
+
+        private Type GetTypeForCurrentContext(ITypeNode typeNode)
+        {
+#if PABCNET_MODERN
+            if (typeNode.is_generic_parameter && typeNode.generic_function_container is ICommonFunctionNode function &&
+                cur_meth != null && cur_meth.GetGenericArguments().Length > 0)
+            {
+                int position = function.generic_params.IndexOf(typeNode as ICommonTypeNode);
+                if (position >= 0)
+                    return cur_meth.GetGenericArguments()[position];
+            }
+
+            if (typeNode is IUnsizedArray unsizedArray)
+                return GetTypeForCurrentContext(unsizedArray.element_type).MakeArrayType();
+
+            if (typeNode is IGenericTypeInstance genericInstance)
+            {
+                Type genericDefinition = helper.GetTypeReference(genericInstance.original_generic).tp;
+                if (genericDefinition.IsGenericType && !genericDefinition.IsGenericTypeDefinition)
+                    genericDefinition = genericDefinition.GetGenericTypeDefinition();
+                Type[] arguments = genericInstance.generic_parameters
+                    .Select(GetTypeForCurrentContext)
+                    .ToArray();
+                return genericDefinition.MakeGenericType(arguments);
+            }
+#endif
+            Type type = helper.GetTypeReference(typeNode).tp;
+            return RemapGenericParametersForCurrentContext(type);
+        }
+
+        // NET10-TESTFIX [delegates8, delegates24, TestMultiSlices_1]:
+        // PersistedAssemblyBuilder's ContainsGenericParameters is unreliable for these constructed types.
+        private static bool ContainsGenericParameter(Type type)
+        {
+            if (type.IsGenericParameter)
+                return true;
+            if (type.HasElementType)
+                return ContainsGenericParameter(type.GetElementType());
+            if (type.IsGenericType)
+                return type.GetGenericArguments().Any(ContainsGenericParameter);
+            return false;
+        }
+
         //перевод тела конструктора
         private void ConvertConstructorBody(SemanticTree.ICommonMethodNode value)
         {
+            if (value.polymorphic_state == polymorphic_state.ps_static &&
+                UsesSharedTypedFileImplementation(value.common_comprehensive_type, cur_ti))
+                return;
+
             num_scope++;
             //получаем билдер конструктора
             ConstructorBuilder cnstr = helper.GetConstructorBuilder(value);
@@ -6573,7 +6990,7 @@ namespace PascalABCCompiler.NETGenerator
                         if (cur_type.IsValueType)
                         {
                             il.Emit(OpCodes.Ldarg_0);
-                            il.Emit(OpCodes.Call, cur_ti.init_meth);
+                            il.Emit(OpCodes.Call, GetCurrentTypeMethodForEmit(cur_ti.init_meth));
                         }
                         //il.Emit(OpCodes.Ldarg_0);
                         //il.Emit(OpCodes.Call, cur_ti.init_meth);
@@ -6638,6 +7055,15 @@ namespace PascalABCCompiler.NETGenerator
             num_scope++;
             MakeAttribute(value);
             MethodBuilder methb = helper.GetMethodBuilder(value);
+#if PABCNET_MODERN
+            // NET10-TESTFIX [use_abstract1, use_abstract3]: an abstract MethodBuilder
+            // must not have a body; modern Reflection.Emit rejects GetILGenerator().
+            if ((methb.Attributes & MethodAttributes.Abstract) != 0)
+            {
+                num_scope--;
+                return;
+            }
+#endif
             //helper.GetMethod(value)
             MethodBuilder tmp = cur_meth;
             MethInfo copy_mi = null;
@@ -7095,6 +7521,9 @@ namespace PascalABCCompiler.NETGenerator
         private void ConvertConstructorHeader(SemanticTree.ICommonMethodNode value)
         {
             if (helper.GetConstructor(value) != null) return;
+            if (value.polymorphic_state == polymorphic_state.ps_static &&
+                UsesSharedTypedFileImplementation(value.common_comprehensive_type, cur_ti))
+                return;
 
             //определяем конструктор
             ConstructorBuilder cnstr;
@@ -7380,6 +7809,68 @@ namespace PascalABCCompiler.NETGenerator
             }
         }
 
+        private void EmitGenericArrayResize(MethodInfo resizeMethod, IExpressionNode array, IExpressionNode size,
+            ITypeNode element, bool tmpDot)
+        {
+            var elementType = helper.GetTypeReference(element).tp;
+            var arrayType = elementType.MakeArrayType();
+            var address = il.DeclareLocal(arrayType.MakeByRefType());
+            var newLength = il.DeclareLocal(typeof(int));
+            var oldLength = il.DeclareLocal(typeof(int));
+            var hasArray = il.DefineLabel();
+            var saveLength = il.DefineLabel();
+
+            // Keep the managed reference so the var argument (including any
+            // index expressions) and the requested size are evaluated once.
+            is_addr = true;
+            array.visit(this);
+            il.Emit(OpCodes.Stloc, address);
+            is_addr = false;
+            size.visit(this);
+            il.Emit(OpCodes.Stloc, newLength);
+
+            il.Emit(OpCodes.Ldloc, address);
+            il.Emit(OpCodes.Ldind_Ref);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brtrue, hasArray);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Br, saveLength);
+            il.MarkLabel(hasArray);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I4);
+            il.MarkLabel(saveLength);
+            il.Emit(OpCodes.Stloc, oldLength);
+
+            il.Emit(OpCodes.Ldloc, address);
+            il.Emit(OpCodes.Ldloc, newLength);
+            il.EmitCall(OpCodes.Call, resizeMethod.MakeGenericMethod(elementType), null);
+
+            var resizedArray = il.DeclareLocal(arrayType);
+            il.Emit(OpCodes.Ldloc, address);
+            il.Emit(OpCodes.Ldind_Ref);
+            il.Emit(OpCodes.Stloc, resizedArray);
+            il.Emit(OpCodes.Ldloc, resizedArray);
+            il.Emit(OpCodes.Ldloc, oldLength);
+            il.Emit(OpCodes.Call, GenericInitialization.GetOrCreateTryInitializeArrayMethod());
+
+            // TypedSet, Text and BinaryFile retain the existing PABCSystem path.
+            if (element is ICommonTypeNode generic && generic.runtime_initialization_marker != null &&
+                SystemLibrary.SystemLibInitializer.RuntimeInitializeFunction?.sym_info != null)
+            {
+                var done = il.DefineLabel();
+                il.Emit(OpCodes.Brtrue, done);
+                CreateInitCodeForUnsizedArray(il, element, array, newLength, oldLength, resizedArray);
+                il.MarkLabel(done);
+            }
+            else
+                il.Emit(OpCodes.Pop);
+
+            is_dot_expr = tmpDot;
+            EmitFreePinnedVariables();
+            il.Emit(OpCodes.Nop);
+        }
+
         //вызов откомпилированного статического метода
         public override void visit(SemanticTree.ICompiledStaticMethodCallNode value)
         {
@@ -7392,6 +7883,13 @@ namespace PascalABCCompiler.NETGenerator
             MethodInfo mi = value.static_method.method_info;
             IExpressionNode[] real_parameters = value.real_parameters;
             IParameterNode[] parameters = value.static_method.parameters;
+            if (mi.DeclaringType == TypeFactory.ArrayType && mi.Name == "Resize" && real_parameters.Length == 2 &&
+                real_parameters[0].type.element_type?.is_generic_parameter == true)
+            {
+                EmitGenericArrayResize(mi, real_parameters[0], real_parameters[1],
+                    real_parameters[0].type.element_type, tmp_dot);
+                return;
+            }
             if (mi.DeclaringType == TypeFactory.ArrayType && mi.Name == "Resize" && helper.GetTypeReference(value.template_parametres[0]).tp.IsPointer)
             {
                 is_addr = true;
@@ -7502,7 +8000,10 @@ namespace PascalABCCompiler.NETGenerator
                 Type[] type_arr = new Type[value.template_parametres.Length];
                 for (int int_i = 0; int_i < value.template_parametres.Length; int_i++)
                 {
-                    type_arr[int_i] = helper.GetTypeReference(value.template_parametres[int_i]).tp;
+                    // NET10-TESTFIX [for_step1]: PersistedAssemblyBuilder cannot encode EnumBuilder
+                    // directly as a generic method argument; use its underlying TypeBuilder.
+                    type_arr[int_i] = NormalizeGenericArgumentType(
+                        helper.GetTypeReference(value.template_parametres[int_i]).tp);
                 }
                 mi = mi.MakeGenericMethod(type_arr);
             }
@@ -7518,6 +8019,16 @@ namespace PascalABCCompiler.NETGenerator
                 }
                 is_dot_expr = tmp_dot;
             }
+            #if PABCNET_MODERN
+            else if (mi.ReturnType.IsByRef && is_addr == false && !(value.type is IRefTypeNode))
+            {
+                // NET10-TESTFIX [FrozenDictionary indexer]: compiled_type_node deliberately
+                // represents a CLR ref/ref readonly return as its element type. In value
+                // context the managed reference returned by the compiled method must therefore
+                // be dereferenced explicitly. Keep it intact for address and dot contexts.
+                il.Emit(OpCodes.Ldobj, helper.GetTypeReference(value.static_method.return_value_type).tp);
+            }
+            #endif
             if (mi.DeclaringType == TypeFactory.ArrayType && mi.Name == "Resize")
             {
                 if (real_parameters.Length == 2)
@@ -7624,6 +8135,10 @@ namespace PascalABCCompiler.NETGenerator
             else
             {
                 is_dot_expr = false;
+                #if PABCNET_MODERN
+                if (mi.ReturnType.IsByRef && is_addr == false && !(value.type is IRefTypeNode))
+                    il.Emit(OpCodes.Ldobj, helper.GetTypeReference(value.compiled_method.return_value_type).tp);
+                #endif
             }
             if (mi.ReturnType == TypeFactory.VoidType)
                 il.Emit(OpCodes.Nop);
@@ -7642,6 +8157,7 @@ namespace PascalABCCompiler.NETGenerator
             bool is_comp_gen = false;
             IParameterNode[] parameters = value.static_method.parameters;
             EmitArguments(parameters, real_parameters);
+            mi = GetCurrentTypeMethodForEmit(mi);
             il.EmitCall(OpCodes.Call, mi, null);
             if (tmp_dot)
             {
@@ -7734,6 +8250,7 @@ namespace PascalABCCompiler.NETGenerator
             //bool need_fee = false;
             IParameterNode[] parameters = value.method.parameters;
             EmitArguments(parameters, real_parameters);
+            mi = GetCurrentTypeMethodForEmit(mi);
             //вызов метода
             //(ssyy) Функции размерных типов всегда вызываются через call
             if (value.method.comperehensive_type.is_value_type || !value.virtual_call && value.method.polymorphic_state == polymorphic_state.ps_virtual || value.method.polymorphic_state == polymorphic_state.ps_static /*|| !value.virtual_call || (value.method.polymorphic_state != polymorphic_state.ps_virtual && value.method.polymorphic_state != polymorphic_state.ps_virtual_abstract && !value.method.common_comprehensive_type.IsInterface)*/)
@@ -7849,6 +8366,18 @@ namespace PascalABCCompiler.NETGenerator
                 real_parameters[i].visit(this);
                 is_dot_expr = false;
                 CallCloneIfNeed(il, parameters[i], real_parameters[i]);
+#if PABCNET_MODERN
+                // NET10-TESTFIX [diapasons1]: a diapason is represented in IL by its base numeric type. The semantic
+                // conversion may be omitted when passing one diapason to another, so make
+                // the stack type match the actual method signature explicitly.
+                if (tn2.type_special_kind == type_special_kind.diap_type &&
+                    parameters[i].parameter_type != parameter_type.var && !box_awaited)
+                {
+                    ITypeNode emittedType = real_parameters[i].conversion_type ?? ctn3;
+                    emit_numeric_conversion(helper.GetTypeReference(tn2).tp,
+                        helper.GetTypeReference(emittedType).tp);
+                }
+#endif
                 if (box_awaited)
                     il.Emit(OpCodes.Box, helper.GetTypeReference(ctn3).tp);
                 is_addr = false;
@@ -7921,11 +8450,25 @@ namespace PascalABCCompiler.NETGenerator
                         else if (rank == 1)
                         {
                             CreateUnsizedArray(il, ti, real_parameters[2]);
+                            if (ti.tp.IsGenericParameter && real_parameters.Length == 3)
+                            {
+                                il.Emit(OpCodes.Dup);
+                                il.Emit(OpCodes.Ldc_I4_0);
+                                il.Emit(OpCodes.Call, GenericInitialization.GetOrCreateTryInitializeArrayMethod());
+                                il.Emit(OpCodes.Pop);
+                            }
                         }
                         else
                         {
                             if (real_parameters.Length <= 2 + rank)
+                            {
                                 CreateNDimUnsizedArray(il, ti, ((ITypeOfOperator)real_parameters[0]).oftype, rank, real_parameters);
+                                if (ti.tp.IsGenericParameter)
+                                {
+                                    il.Emit(OpCodes.Dup);
+                                    il.Emit(OpCodes.Call, GenericInitialization.GetOrCreateInitializeRectangularArrayMethod());
+                                }
+                            }
                         }
                     }
                     if (real_parameters.Length > 2 + rank)
@@ -8193,6 +8736,18 @@ namespace PascalABCCompiler.NETGenerator
                 real_parameters[i].visit(this);
                 is_dot_expr = false;
                 CallCloneIfNeed(il, parameters[i], real_parameters[i]);
+#if PABCNET_MODERN
+                // NET10-TESTFIX [diapasons1]: a diapason is represented in IL by its base numeric type. The semantic
+                // conversion may be omitted when passing one diapason to another, so make
+                // the stack type match the actual method signature explicitly.
+                if (tn2.type_special_kind == type_special_kind.diap_type &&
+                    parameters[i].parameter_type != parameter_type.var && !box_awaited)
+                {
+                    ITypeNode emittedType = ctn4 ?? ctn3;
+                    emit_numeric_conversion(helper.GetTypeReference(tn2).tp,
+                        helper.GetTypeReference(emittedType).tp);
+                }
+#endif
                 if (box_awaited)
                 {
                 	if (use_stn4)
@@ -10508,6 +11063,9 @@ namespace PascalABCCompiler.NETGenerator
             IParameterNode[] parameters = value.static_method.parameters;
             MethInfo ci = helper.GetConstructor(value.static_method);
             ConstructorInfo cnstr = ci.cnstr;
+#if PABCNET_MODERN
+            Type constructorType = GetTypeForCurrentContext(value.common_type);
+#endif
 
             SemanticTree.IRuntimeManagedMethodBody irmmb = value.static_method.function_code as SemanticTree.IRuntimeManagedMethodBody;
             if (irmmb != null)
@@ -10534,6 +11092,64 @@ namespace PascalABCCompiler.NETGenerator
                         }
                     }
                     PushObjectCommand(ifc);
+#if PABCNET_MODERN
+                    if (!ContainsGenericParameter(constructorType))
+                    {
+                        if (mi.IsVirtual || mi.IsAbstract)
+                        {
+                            il.Emit(OpCodes.Dup);
+                            il.Emit(OpCodes.Ldvirtftn, mi);
+                        }
+                        else
+                            il.Emit(OpCodes.Ldftn, mi);
+                        il.Emit(OpCodes.Newobj, cnstr);
+                        return;
+                    }
+
+                    // NET10-TESTFIX [TestMultiSlices_1; preserves delegates8/delegates24]:
+                    // PersistedAssemblyBuilder cannot encode the synthetic
+                    // ConstructorOnTypeBuilderInstantiation returned for delegates such as
+                    // Func<T[], bool>. Build the closed delegate through the public runtime API.
+                    // PushObjectCommand has already left the delegate target on the stack.
+                    // Static methods need the CreateDelegate overload without a target.
+                    bool hasDelegateTarget = !(ifc is ICommonNamespaceFunctionCallNode) &&
+                        !(ifc is ICommonStaticMethodCallNode) &&
+                        !(ifc is ICompiledStaticMethodCallNode);
+                    LocalBuilder delegateTarget = null;
+                    if (!hasDelegateTarget)
+                        il.Emit(OpCodes.Pop);
+                    else
+                    {
+                        delegateTarget = il.DeclareLocal(TypeFactory.ObjectType);
+                        il.Emit(OpCodes.Stloc, delegateTarget);
+                    }
+                    il.Emit(OpCodes.Ldtoken, constructorType);
+                    il.Emit(OpCodes.Call, typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle)));
+                    if (delegateTarget != null)
+                        il.Emit(OpCodes.Ldloc, delegateTarget);
+
+                    mi = GetCurrentTypeMethodForEmit(mi);
+                    il.Emit(OpCodes.Ldtoken, mi);
+                    if (mi.DeclaringType != null && mi.DeclaringType.IsGenericType)
+                    {
+                        il.Emit(OpCodes.Ldtoken, mi.DeclaringType);
+                        il.Emit(OpCodes.Call, typeof(MethodBase).GetMethod(nameof(MethodBase.GetMethodFromHandle),
+                            new Type[] { typeof(RuntimeMethodHandle), typeof(RuntimeTypeHandle) }));
+                    }
+                    else
+                    {
+                        il.Emit(OpCodes.Call, typeof(MethodBase).GetMethod(nameof(MethodBase.GetMethodFromHandle),
+                            new Type[] { typeof(RuntimeMethodHandle) }));
+                    }
+                    il.Emit(OpCodes.Castclass, typeof(MethodInfo));
+                    if (delegateTarget == null)
+                        il.Emit(OpCodes.Call, typeof(Delegate).GetMethod(nameof(Delegate.CreateDelegate),
+                            new Type[] { typeof(Type), typeof(MethodInfo) }));
+                    else
+                        il.Emit(OpCodes.Call, typeof(Delegate).GetMethod(nameof(Delegate.CreateDelegate),
+                            new Type[] { typeof(Type), typeof(object), typeof(MethodInfo) }));
+                    il.Emit(OpCodes.Castclass, constructorType);
+#else
                     if (mi.IsVirtual || mi.IsAbstract)
                     {
                         il.Emit(OpCodes.Dup);
@@ -10542,6 +11158,7 @@ namespace PascalABCCompiler.NETGenerator
                     else
                         il.Emit(OpCodes.Ldftn, mi);
                     il.Emit(OpCodes.Newobj, cnstr);
+#endif
                     return;
                 }
                 return;
@@ -10589,7 +11206,7 @@ namespace PascalABCCompiler.NETGenerator
             if (init_call_awaited && !value.new_obj_awaited() && cnstr.DeclaringType != cur_type)
             {
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Call, cur_ti.init_meth);
+                il.Emit(OpCodes.Call, GetCurrentTypeMethodForEmit(cur_ti.init_meth));
                 //throw new Exception(cnstr.DeclaringType.Name+"-"+cur_meth.DeclaringType.Name);
                 init_call_awaited = false;
             }
@@ -10674,7 +11291,7 @@ namespace PascalABCCompiler.NETGenerator
             if (init_call_awaited && !value.new_obj_awaited())
             {
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Call, cur_ti.init_meth);
+                il.Emit(OpCodes.Call, GetCurrentTypeMethodForEmit(cur_ti.init_meth));
                 init_call_awaited = false;
             }
         }
@@ -11012,6 +11629,11 @@ namespace PascalABCCompiler.NETGenerator
             }
             for (int i = 0; i < case_labels.Length; i++)
             {
+                // NET10-TESTFIX [boolean case range]: an empty switch has no targets,
+                // so do not emit its index calculation either.
+                if (case_labels[i].labels.Length == 0)
+                    continue;
+
                 if (lb != null)
                 {
                     il.Emit(OpCodes.Ldloc, lb);
@@ -11430,6 +12052,65 @@ namespace PascalABCCompiler.NETGenerator
             il.Emit(OpCodes.Isinst, right);
         }
 
+#if PABCNET_MODERN
+        // .deps.json populates CoreCLR's native probing directories, but wrappers
+        // calling Win32 LoadLibrary directly bypass that probing. Append only the
+        // manifest writer's selected native package directories before unit startup.
+        // Do not replace the Win32 search policy, preload DLLs or change parent PATH.
+        private static void EmitNativePackageSearchPaths(ILGenerator generator)
+        {
+            var done = generator.DefineLabel();
+            var directories = generator.DeclareLocal(typeof(string));
+            generator.Emit(OpCodes.Call, typeof(OperatingSystem).GetMethod("IsWindows", Type.EmptyTypes));
+            generator.Emit(OpCodes.Brfalse, done);
+            generator.Emit(OpCodes.Ldstr, "PascalABCNET.NativeSearchPaths");
+            generator.Emit(OpCodes.Call, typeof(AppContext).GetMethod("GetData", new[] { typeof(string) }));
+            generator.Emit(OpCodes.Isinst, typeof(string));
+            generator.Emit(OpCodes.Stloc, directories);
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Call, typeof(string).GetMethod("IsNullOrEmpty", new[] { typeof(string) }));
+            generator.Emit(OpCodes.Brtrue, done);
+            var resolvedDirectories = generator.DefineLabel();
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Ldstr, ".");
+            generator.Emit(OpCodes.Call, typeof(string).GetMethod("op_Equality", new[] { typeof(string), typeof(string) }));
+            generator.Emit(OpCodes.Brfalse, resolvedDirectories);
+            generator.Emit(OpCodes.Call, typeof(AppContext).GetProperty("BaseDirectory").GetGetMethod());
+            generator.Emit(OpCodes.Stloc, directories);
+            generator.MarkLabel(resolvedDirectories);
+            // Remove trailing separators rather than introduce an empty
+            // PATH entry (which could enable an unintended working-directory probe).
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Ldc_I4, (int)';');
+            generator.Emit(OpCodes.Callvirt, typeof(string).GetMethod("Trim", new[] { typeof(char) }));
+            generator.Emit(OpCodes.Stloc, directories);
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Call, typeof(string).GetMethod("IsNullOrEmpty", new[] { typeof(string) }));
+            generator.Emit(OpCodes.Brtrue, done);
+            var oldPath = generator.DeclareLocal(typeof(string));
+            var noOldPath = generator.DefineLabel();
+            var setPath = generator.DefineLabel();
+            generator.Emit(OpCodes.Ldstr, "PATH");
+            generator.Emit(OpCodes.Call, typeof(Environment).GetMethod("GetEnvironmentVariable", new[] { typeof(string) }));
+            generator.Emit(OpCodes.Stloc, oldPath);
+            generator.Emit(OpCodes.Ldloc, oldPath);
+            generator.Emit(OpCodes.Call, typeof(string).GetMethod("IsNullOrEmpty", new[] { typeof(string) }));
+            generator.Emit(OpCodes.Brtrue, noOldPath);
+            generator.Emit(OpCodes.Ldloc, oldPath);
+            generator.Emit(OpCodes.Ldstr, ";");
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Call, typeof(string).GetMethod("Concat", new[] { typeof(string), typeof(string), typeof(string) }));
+            generator.Emit(OpCodes.Stloc, directories);
+            generator.Emit(OpCodes.Br, setPath);
+            generator.MarkLabel(noOldPath);
+            generator.MarkLabel(setPath);
+            generator.Emit(OpCodes.Ldstr, "PATH");
+            generator.Emit(OpCodes.Ldloc, directories);
+            generator.Emit(OpCodes.Call, typeof(Environment).GetMethod("SetEnvironmentVariable", new[] { typeof(string), typeof(string) }));
+            generator.MarkLabel(done);
+        }
+#endif
+
         private void PushSize(Type t)
         {
             if (t.IsGenericParameter)
@@ -11461,9 +12142,19 @@ namespace PascalABCCompiler.NETGenerator
                 il.Emit(OpCodes.Call, TypeFactory.EnvironmentIs64BitProcessGetMethod);
                 Label brf = il.DefineLabel();
                 Label bre = il.DefineLabel();
+#if PABCNET_MODERN
+                // NET10-TESTFIX [string2]: PersistedAssemblyBuilder can corrupt these
+                // adjacent short-branch fixups, producing a branch into an instruction.
+                il.Emit(OpCodes.Brfalse, brf);
+#else
                 il.Emit(OpCodes.Brfalse_S, brf);
+#endif
                 il.Emit(OpCodes.Ldc_I4_8);
+#if PABCNET_MODERN
+                il.Emit(OpCodes.Br, bre);
+#else
                 il.Emit(OpCodes.Br_S, bre);
+#endif
                 il.MarkLabel(brf);
                 il.Emit(OpCodes.Ldc_I4_4);
                 il.MarkLabel(bre);
@@ -11629,23 +12320,45 @@ namespace PascalABCCompiler.NETGenerator
             Type elementType = helper.GetTypeReference(value.ElementType).tp;
 
             bool is_generic = value.IsGeneric;
+            bool uses_non_generic_open_element_fallback = false;
 
             if (is_generic)
             {
+                // NET10-TESTFIX [foreach over Pascal enum array; clean PABCSystem/PABCExtensions bootstrap]:
+                // map IEnumerable<T> members through TypeBuilder when T was declared in Pascal code.
+                // Source-built standard units can expose element types such as T[] whose generic
+                // parameter belongs to an earlier builder context; remap it to the current method first.
                 // если элемент перечисления объявлен в коде
                 // или типоаргумент элемента перечисления объявлен в коде
                 // например IEnumerable<MyType>, array of MyType
                 if (helper.IsPascalType(elementType))
                 {
-                    enumer_mi = TypeBuilder.GetMethod(
-                        TypeFactory.IEnumerableGenericType.MakeGenericType(elementType),
-                        TypeFactory.IEnumerableGenericGetEnumeratorMethod
-                    );
+                    Type genericElementType = NormalizeGenericArgumentType(
+                        RemapGenericParametersForCurrentContext(elementType));
+#if PABCNET_MODERN
+                    // PersistedAssemblyBuilder cannot encode a member reference such as
+                    // IEnumerable<T[]>.GetEnumerator when T[] is an Emit SymbolType.
+                    // The non-generic interface is equivalent for enumeration; Current
+                    // is cast back to the Pascal foreach variable type below.
+                    if (genericElementType.IsArray && ContainsGenericParameter(genericElementType))
+                    {
+                        enumer_mi = TypeFactory.IEnumerableGetEnumeratorMethod;
+                        return_type = enumer_mi.ReturnType;
+                        uses_non_generic_open_element_fallback = true;
+                    }
+                    else
+#endif
+                    {
+                        enumer_mi = TypeBuilder.GetMethod(
+                            TypeFactory.IEnumerableGenericType.MakeGenericType(genericElementType),
+                            TypeFactory.IEnumerableGenericGetEnumeratorMethod
+                        );
 
-                    // IEnumerator<elementType>
-                    return_type = enumer_mi.ReturnType
-                        .GetGenericTypeDefinition()
-                        .MakeGenericType(elementType);
+                        // IEnumerator<elementType>
+                        return_type = enumer_mi.ReturnType
+                            .GetGenericTypeDefinition()
+                            .MakeGenericType(genericElementType);
+                    }
                 }
                 // для полностью скомпилированных типов TypeBuilder не требуется
                 // IEnumerable<integer>, array of string
@@ -11690,6 +12403,12 @@ namespace PascalABCCompiler.NETGenerator
                     get_current_meth = return_type.GetMethod("get_Current");
             }
             il.Emit(OpCodes.Callvirt, get_current_meth);
+            Type foreachVariableType = vi.kind == VarKind.vkLocal ? vi.lb.LocalType : vi.fb.FieldType;
+            if (uses_non_generic_open_element_fallback &&
+                get_current_meth.ReturnType == TypeFactory.ObjectType &&
+                !foreachVariableType.IsValueType && !foreachVariableType.IsGenericParameter &&
+                foreachVariableType != TypeFactory.ObjectType)
+                il.Emit(OpCodes.Castclass, foreachVariableType);
             if (vi.kind == VarKind.vkLocal)
             {
                 if (!lb.LocalType.IsValueType && (vi.lb.LocalType.IsValueType || vi.lb.LocalType.IsGenericParameter))
@@ -11741,7 +12460,9 @@ namespace PascalABCCompiler.NETGenerator
             ConvertStatement(value.Body);
             LeaveSafeBlock(safe_block);
             //MarkSequencePoint(value.Location);
+#if PABCNET_LEGACY
             il.MarkSequencePoint(doc, 0xFeeFee, 0xFeeFee, 0xFeeFee, 0xFeeFee);
+#endif
             il.MarkLabel(l2);
             if (lb.LocalType.IsValueType)
                 il.Emit(OpCodes.Ldloca, lb);

@@ -55,6 +55,10 @@
 %token <ex> tkInteger tkBigInteger tkFloat tkHex
 %token <id> tkUnknown
 %token <ti> tkStep 
+%token <ti> tkExport
+
+%type <stn> unit_reexport_nonempty
+%type <stn> unit_reexport_clauses unit_reexport_list unit_reexport_item unit_reexport_after_declarations
 
 %type <ti> unit_key_word class_or_static 
 %type <stn> assignment 
@@ -84,7 +88,7 @@
 %type <stn> exception_handler  
 %type <stn> exception_handler_list  
 %type <stn> exception_identifier  
-%type <stn> typed_const_list1 typed_const_list optional_expr_list optional_expr_list_func_param elem_list optional_expr_list_with_bracket expr_list expr_list_func_param const_elem_list1 /*const_expr_list*/ case_label_list const_elem_list optional_const_func_expr_list elem_list1  
+%type <stn> typed_const_list1 typed_const_list optional_expr_list optional_expr_list_func_param elem_list optional_expr_list_with_bracket optional_expr_list_func_param_with_bracket expr_list expr_list_func_param const_elem_list1 /*const_expr_list*/ case_label_list const_elem_list optional_const_func_expr_list elem_list1  
 %type <stn> enumeration_id expr_l1_or_unpacked_list
 // %type <stn> expr_l1_list
 %type <stn> enumeration_id_list  
@@ -108,6 +112,9 @@
 %type <stn> inherited_message  
 %type <stn> implementation_part  
 %type <stn> interface_part abc_interface_part  
+%type <stn> interface_declarations
+%type <stn> interface_uses_clause_one interface_uses_clause_nonempty inline_reexport_list inline_reexport_item
+%type <stn> simple_unit_declarations simple_unit_decl_list simple_unit_decl
 %type <stn> simple_type_list  
 %type <ex> literal one_literal
 %type <stn> literal_list  
@@ -167,6 +174,7 @@
 %type <td> template_type
 %type <stn> try_stmt  
 %type <stn> uses_clause used_units_list uses_clause_one uses_clause_one_or_empty 
+%type <stn> uses_clause_nonempty
 %type <stn> unit_file  
 %type <stn> used_unit_name
 %type <stn> unit_header  
@@ -363,38 +371,24 @@ uses_clause_one_or_empty
 	;
 
 uses_clause
-    :
-		{ 
-			$$ = null; 
-		}
-    | uses_clause uses_clause_one            
-        { 
-   			if (parserTools.buildTreeForFormatter)
-   			{
-	        	if ($1 == null)
-                {
-	        		$$ = new uses_closure($2 as uses_list,@$);
-                }
-	        	else {
-                    ($1 as uses_closure).AddUsesList($2 as uses_list,@$);
-                    $$ = $1;
-                }
-   			}
-   			else 
-   			{
-	        	if ($1 == null)
-                {
-                    $$ = $2;
-                    $$.source_context = @$;
-                }
-	        	else 
-                {
-                    ($1 as uses_list).AddUsesList($2 as uses_list,@$);
-                    $$ = $1;
-                    $$.source_context = @$;
-                }
-			}
-		}
+    : { $$ = null; }
+    | uses_clause_nonempty { $$ = $1; }
+    ;
+
+uses_clause_nonempty
+    : uses_clause_one
+        {
+            $$ = parserTools.buildTreeForFormatter ? new uses_closure((uses_list)$1, @1) : $1;
+        }
+    | uses_clause_nonempty uses_clause_one
+        {
+            if (parserTools.buildTreeForFormatter)
+                ((uses_closure)$1).AddUsesList((uses_list)$2, @$);
+            else
+                ((uses_list)$1).AddUsesList((uses_list)$2, @$);
+            $$ = $1;
+            $$.source_context = @$;
+        }
     ;
 
 used_units_list
@@ -462,10 +456,105 @@ unit_name
     ;
 
 interface_part
-    : tkInterface uses_clause interface_decl_sect_list 
-        { 
-			$$ = new interface_node($3 as declarations, $2 as uses_list, null, LexLocation.MergeAll(@1,@2,@3)); 
+    : tkInterface interface_uses_clause_nonempty interface_declarations
+        {
+            var imports = (interface_node)$2;
+            var defs = (declarations)$3;
+            defs.defs.InsertRange(0, imports.interface_definitions.defs);
+            $$ = new interface_node(defs, imports.uses_modules, null, LexLocation.MergeAll(@1,@2,@3));
         }
+    | tkInterface interface_declarations
+        {
+            $$ = new interface_node((declarations)$2, null, null, LexLocation.MergeAll(@1,@2));
+        }
+    | tkInterface unit_reexport_nonempty interface_uses_clause_nonempty unit_reexport_clauses interface_decl_sect_list
+        {
+            parserTools.AddErrorFromResource("REEXPORT_BEFORE_USES", @2);
+            $$ = new interface_node((declarations)$5, ((interface_node)$3).uses_modules, null, @$);
+        }
+    ;
+
+// Kept separate from uses_clause: this syntax is not available in programs,
+// implementation sections or local declarations.
+interface_uses_clause_nonempty
+    : interface_uses_clause_one
+        {
+            var imports = (interface_node)$1;
+            if (parserTools.buildTreeForFormatter)
+                imports.uses_modules = new uses_closure(imports.uses_modules, @1);
+            $$ = imports;
+        }
+    | interface_uses_clause_nonempty interface_uses_clause_one
+        {
+            var imports = (interface_node)$1;
+            var next = (interface_node)$2;
+            if (parserTools.buildTreeForFormatter)
+                ((uses_closure)imports.uses_modules).Add(next.uses_modules, @$);
+            else
+                imports.uses_modules.AddUsesList(next.uses_modules, @$);
+            imports.interface_definitions.defs.AddRange(next.interface_definitions.defs);
+            $$ = imports;
+        }
+    ;
+
+interface_uses_clause_one
+    : uses_clause_one
+        { $$ = new interface_node(new declarations(), (uses_list)$1, null, @$); }
+    | tkUses used_unit_name tkExport inline_reexport_list tkSemiColon
+        { $$ = NewInlineReexportClause((unit_or_namespace)$2, (declarations)$4, @$); }
+    ;
+
+inline_reexport_list
+    : inline_reexport_item { $$ = new declarations().Add((declaration)$1, @$); }
+    | inline_reexport_list tkComma inline_reexport_item
+        { $$ = ((declarations)$1).Add((declaration)$3, @$); }
+    ;
+
+inline_reexport_item
+    : identifier { $$ = new unit_reexport(null, $1, null, @$); }
+    | identifier tkAs identifier { $$ = new unit_reexport(null, $1, $3, @$); }
+    ;
+
+interface_declarations
+    : unit_reexport_clauses interface_decl_sect_list
+        {
+            var defs = (declarations)$2;
+            defs.defs.InsertRange(0, ((declarations)$1).defs);
+            $$ = defs;
+        }
+    ;
+
+unit_reexport_clauses
+    : { $$ = new declarations(); }
+    | unit_reexport_nonempty { $$ = $1; }
+    ;
+
+unit_reexport_nonempty
+    : tkExport unit_reexport_list tkSemiColon { $$ = $2; }
+    | unit_reexport_nonempty tkExport unit_reexport_list tkSemiColon
+        {
+            var defs = (declarations)$1;
+            defs.defs.AddRange(((declarations)$3).defs);
+            $$ = defs;
+        }
+    ;
+
+unit_reexport_list
+    : unit_reexport_item
+        { $$ = $1 == null ? new declarations() : new declarations().Add((declaration)$1, @$); }
+    | unit_reexport_list tkComma unit_reexport_item
+        { $$ = $3 == null ? $1 : ((declarations)$1).Add((declaration)$3, @$); }
+    ;
+
+unit_reexport_item
+    : identifier tkPoint identifier
+        { $$ = new unit_reexport($1, $3, null, @$); }
+    | identifier tkPoint identifier tkAs identifier
+        { $$ = new unit_reexport($1, $3, $5, @$); }
+    | identifier
+        { parserTools.AddErrorFromResource("REEXPORT_REQUIRES_MODULE_NAME{0}", @1, $1.name); $$ = null; }
+    | identifier tkAs identifier
+        { parserTools.AddErrorFromResource("REEXPORT_REQUIRES_MODULE_NAME{0}", @1, $1.name); $$ = null; }
     ;
 
 implementation_part
@@ -476,10 +565,50 @@ implementation_part
 	;
 		
 abc_interface_part
-    : uses_clause decl_sect_list    
-        { 
-			$$ = new interface_node($2 as declarations, $1 as uses_list, null, null); 
+    : interface_uses_clause_nonempty simple_unit_declarations
+        {
+            var imports = (interface_node)$1;
+            var defs = (declarations)$2;
+            defs.defs.InsertRange(0, imports.interface_definitions.defs);
+            $$ = new interface_node(defs, imports.uses_modules, null, null);
         }
+    | simple_unit_declarations
+        {
+            $$ = new interface_node((declarations)$1, null, null, null);
+        }
+    | unit_reexport_nonempty interface_uses_clause_nonempty unit_reexport_clauses simple_unit_decl_list
+        {
+            parserTools.AddErrorFromResource("REEXPORT_BEFORE_USES", @1);
+            $$ = new interface_node((declarations)$4, ((interface_node)$2).uses_modules, null, null);
+        }
+    ;
+
+simple_unit_declarations
+    : unit_reexport_clauses simple_unit_decl_list
+        {
+            var defs = (declarations)$2;
+            defs.defs.InsertRange(0, ((declarations)$1).defs);
+            $$ = defs;
+        }
+    ;
+
+simple_unit_decl_list
+    :
+        {
+            $$ = new declarations();
+            if (GlobalDecls == null)
+                GlobalDecls = (declarations)$$;
+        }
+    | simple_unit_decl_list simple_unit_decl
+        { $$ = ((declarations)$1).Add((declaration)$2, @$); }
+    ;
+
+simple_unit_decl
+    : decl_sect { $$ = $1; }
+    | const_decl_sect unit_reexport_after_declarations { $$ = $1; }
+    | var_decl_sect unit_reexport_after_declarations { $$ = $1; }
+    | type_decl_sect attribute_declarations unit_reexport_after_declarations { $$ = $1; }
+    | proc_func_constr_destr_decl_with_attr unit_reexport_after_declarations { $$ = $1; }
     ;
 
 initialization_part                                          
@@ -595,16 +724,32 @@ inclass_decl_sect_list1
 int_decl_sect
     : const_decl_sect
 		{ $$ = $1; }
+    | const_decl_sect unit_reexport_after_declarations
+        { $$ = $1; }
     | res_str_decl_sect
 		{ $$ = $1; }
     | type_decl_sect
 		{ $$ = $1; }
+    // Share the optional attribute prefix with type_decl so "export = ..." stays a type declaration.
+    | type_decl_sect attribute_declarations unit_reexport_after_declarations
+        { $$ = $1; }
     | var_decl_sect
 		{ $$ = $1; }
+    | var_decl_sect unit_reexport_after_declarations
+        { $$ = $1; }
     | int_proc_header
 		{ $$ = $1; }
+    | int_proc_header unit_reexport_after_declarations
+        { $$ = $1; }
     | int_func_header
 		{ $$ = $1; }
+    | int_func_header unit_reexport_after_declarations
+        { $$ = $1; }
+    ;
+
+unit_reexport_after_declarations
+    : unit_reexport_nonempty
+        { parserTools.AddErrorFromResource("REEXPORT_AFTER_DECLARATIONS", @1); $$ = $1; }
     ;
 
 decl_sect
@@ -1492,7 +1637,7 @@ range_factor
 		}
     | literal
 		{ $$ = $1; }
-    | range_factor tkRoundOpen const_elem_list tkRoundClose // f(1)..f(2) - странно - вызовы функций тут вроде запрещены
+    | range_factor tkRoundOpen const_elem_list tkRoundClose // f(1)..f(2) - для операции преобразования типа, например byte(1)
         { 
 			$$ = new method_call($1 as addressed_value, $3 as expression_list, @$);
         }
@@ -3523,7 +3668,7 @@ optional_array_initializer
     ;
 
 new_expr
-    : tkNew simple_or_template_type_reference optional_expr_list_with_bracket
+    : tkNew simple_or_template_type_reference optional_expr_list_func_param_with_bracket
         {
 			$$ = new new_expr($2, $3 as expression_list, false, null, @$);
         }      
@@ -3614,6 +3759,13 @@ optional_expr_list_with_bracket
     |  tkRoundOpen optional_expr_list tkRoundClose    
         { $$ = $2; }
     ;
+    
+optional_expr_list_func_param_with_bracket
+    :
+		{ $$ = null; }
+    |  tkRoundOpen optional_expr_list_func_param tkRoundClose    
+        { $$ = $2; }
+    ;    
 
 relop_expr
     : simple_expr
@@ -4657,6 +4809,8 @@ meth_modificators
 identifier
     : tkIdentifier 
 		{ $$ = $1; }
+    | tkExport
+        { $$ = new ident($1.text, @$); }
     | property_specifier_directives
 		{ $$ = $1; }
     | non_reserved

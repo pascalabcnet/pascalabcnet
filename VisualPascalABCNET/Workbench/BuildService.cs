@@ -98,6 +98,8 @@ namespace VisualPascalABC
 
         public string Compile(string FileName, bool rebuild, string RuntimeServicesModule, bool ForRun, bool RunWithEnvironment)
         {
+            if (RejectInstalledLibrarySource(FileName)) return null;
+
             Workbench.WidgetController.CompilingAndRunButtonsEnabled = false;
 
             var UserOptions = Workbench.UserOptions;
@@ -192,6 +194,8 @@ namespace VisualPascalABC
 
         public void StartCompile(string FileName, bool rebuild, string RuntimeServicesModule, bool ForRun, bool RunWithEnvironment)
         {
+            if (RejectInstalledLibrarySource(FileName)) return;
+
             __RuntimeServicesModule = RuntimeServicesModule;
             __ForRun = ForRun;
             Workbench.CompilerConsoleWindow.ClearConsole();
@@ -254,6 +258,7 @@ namespace VisualPascalABC
 
         public bool Build()
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Build, false)) return true;
             Workbench.OutputWindow.ClearTextBox();
             Workbench.ErrorsListWindow.ClearErrorList();
             DesignerService.GenerateAllDesignersCode();
@@ -276,6 +281,7 @@ namespace VisualPascalABC
 
         public bool Rebuild()
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Build, true)) return true;
             Workbench.OutputWindow.ClearTextBox();
             Workbench.ErrorsListWindow.ClearErrorList();
             DesignerService.GenerateAllDesignersCode();
@@ -288,6 +294,7 @@ namespace VisualPascalABC
 
         public void StartCompile(bool rebuild)
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Build, rebuild)) return;
             VisualPABCSingleton.MainForm.OutputWindow.outputTextBox.Clear();
             Workbench.ErrorsListWindow.ClearErrorList();
             DesignerService.GenerateAllDesignersCode();
@@ -296,6 +303,34 @@ namespace VisualPascalABC
                 StartCompile(DocumentService.CurrentCodeFileDocument.FileName, rebuild, null, false, false);
             else
                 StartCompile(ProjectFactory.Instance.CurrentProject, rebuild, null, false, false);
+        }
+
+        private bool RejectInstalledLibrarySource(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return false;
+
+            var directories = WorkbenchStorage.StandartDirectories;
+            string ideDirectory = directories[Constants.SystemDirectoryIdent];
+            // NSIS writes this only beside the installed IDE, not in the developer bin.
+            if (!File.Exists(Path.Combine(ideDirectory, "Uninstall.exe"))) return false;
+
+            string path = Path.GetFullPath(fileName);
+            if (!IsUnderDirectory(path, directories[Constants.LibSourceDirectoryIdent]) &&
+                !IsUnderDirectory(path, Path.Combine(ideDirectory, "Net10", "LibSource")))
+                return false;
+
+            string message = Form1StringResources.Get("COMPILE_LIBRARY_SOURCE_WARNING_TEXT");
+            VisualPABCSingleton.MainForm.SetStateText("VP_MF_COMPILE_LIBRARY_SOURCE_WARNING_TEXT");
+            Workbench.CompilerConsoleWindow.ClearConsole();
+            WorkbenchServiceFactory.OperationsService.AddTextToCompilerMessagesSync(message + Environment.NewLine);
+            return true;
+        }
+
+        private static bool IsUnderDirectory(string path, string directory)
+        {
+            string prefix = Path.GetFullPath(directory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         }
 
         void CompilationOnChangeCompilerState(PascalABCCompiler.ICompiler sender, PascalABCCompiler.CompilerState State, string FileName)

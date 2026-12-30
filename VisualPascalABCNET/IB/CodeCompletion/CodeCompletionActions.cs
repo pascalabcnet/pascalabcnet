@@ -9,7 +9,9 @@ using ICSharpCode.TextEditor;
 using ICSharpCode.TextEditor.Document;
 using ICSharpCode.TextEditor.Gui.CompletionWindow;
 using PascalABCCompiler;
-using PascalABCCompiler.Parsers;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Contracts.CodeCompletion;
+using PascalABCCompiler.CoreUtils;
 
 namespace VisualPascalABC
 {
@@ -64,7 +66,7 @@ namespace VisualPascalABC
             ccp = new CodeCompletionProvider();
             IDocument doc = null;
             CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-            string text = WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(FileName, PascalABCCompiler.SourceFileOperation.GetText) as string;
+            string text = WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(FileName, SourceFileOperation.GetText) as string;
             PascalABCCompiler.SyntaxTree.compilation_unit cu = controller.ParseOnlySyntaxTree(FileName, text);
             if (cu == null)
                 return;
@@ -178,6 +180,7 @@ namespace VisualPascalABC
 
         public static void GotoRealization(TextArea textArea)
         {
+            if (ExternalIntelliSenseSession.TryNavigate(textArea, true)) return;
             if (!CodeCompletion.CodeCompletionController.IntellisenseAvailable()) return;
             position = GetRealizationPosition(textArea);
             if (position == null || position.Count == 0) return;
@@ -211,7 +214,7 @@ namespace VisualPascalABC
             List<Position> poses = GetDefinitionPosition(textArea, true);
             if (poses == null || poses.Count == 0) return false;
             foreach (Position pos in poses)
-                if (pos.from_metadata || pos.file_name != null && (bool)WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(pos.file_name, PascalABCCompiler.SourceFileOperation.Exists))
+                if (pos.from_metadata || pos.file_name != null && (bool)WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(pos.file_name, SourceFileOperation.Exists))
                     return true;
             return false;
             //string file_name = GetDefinitionPosition(textArea).file_name;
@@ -224,7 +227,7 @@ namespace VisualPascalABC
             List<Position> poses = GetRealizationPosition(textArea);
             if (poses == null || poses.Count == 0) return false;
             foreach (Position pos in poses)
-                if (pos.file_name != null && (bool)WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(pos.file_name, PascalABCCompiler.SourceFileOperation.Exists))
+                if (pos.file_name != null && (bool)WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(pos.file_name, SourceFileOperation.Exists))
                     return true;
             return false;
             //        	string file_name = GetRealizationPosition(textArea).file_name;
@@ -503,6 +506,7 @@ namespace VisualPascalABC
 
         public static void GotoDefinition(TextArea _textArea)
         {
+            if (ExternalIntelliSenseSession.TryNavigate(_textArea, false)) return;
             if (!CodeCompletion.CodeCompletionController.IntellisenseAvailable()) return;
             position = GetDefinitionPosition(_textArea, false);
             if (position == null) return;
@@ -536,9 +540,9 @@ namespace VisualPascalABC
             }
         }
 
-        private static string FindFullExpression(string Text, TextArea _textArea, out PascalABCCompiler.Parsers.KeywordKind keyw, out string full_expr)
+        private static string FindFullExpression(string Text, TextArea _textArea, out KeywordKind keyw, out string full_expr)
         {
-            keyw = PascalABCCompiler.Parsers.KeywordKind.None;
+            keyw = KeywordKind.None;
             string expr_without_brackets = null;
             full_expr = null;
             if (CodeCompletion.CodeCompletionController.IntellisenseAvailable())
@@ -682,53 +686,72 @@ namespace VisualPascalABC
 
     public class CodeFormattingAction : ICSharpCode.TextEditor.Actions.AbstractEditAction
     {
+        private static IParser GetFormattingParser(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName))
+                return null;
+
+            // Formatting is a syntax-only Pascal service, not a legacy IntelliSense request.
+            var language = Languages.Facade.LanguageProvider.Instance.SelectLanguageByExtensionSafe(fileName);
+            return language?.Name == StringConstants.pascalLanguageName ? language.Parser : null;
+        }
+
+        public static bool IsAvailable(string fileName) => GetFormattingParser(fileName) != null;
+
         public override void Execute(TextArea textArea)
         {
-            if (WorkbenchServiceFactory.DebuggerManager.IsRunning || !CodeCompletion.CodeCompletionController.IntellisenseAvailable())
+            if (WorkbenchServiceFactory.DebuggerManager.IsRunning)
                 return;
-            WorkbenchServiceFactory.Workbench.ErrorsListWindow.ClearErrorList();
-            VisualPABCSingleton.MainForm.CurrentCodeFileDocument.DeselectAll();
-            CodeFormatters.CodeFormatter cf = new CodeFormatters.CodeFormatter(VisualPABCSingleton.MainForm.UserOptions.TabIndent);
-            List<PascalABCCompiler.Errors.Error> Errors = new List<PascalABCCompiler.Errors.Error>();
-            //PascalABCCompiler.SyntaxTree.syntax_tree_node sn =
-            //    MainForm.VisualEnvironmentCompiler.Compiler.ParsersController.Compile(
-            //    file_name, TextEditor.Text, null, Errors, PascalABCCompiler.Parsers.ParseMode.Normal);
-            string text = WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.SourceFilesProvider(VisualPABCSingleton.MainForm.CurrentCodeFileDocument.FileName, PascalABCCompiler.SourceFileOperation.GetText) as string;
 
-            PascalABCCompiler.SyntaxTree.compilation_unit cu =
-                CodeCompletion.CodeCompletionController.CurrentLanguage.Parser.GetCompilationUnitForFormatter(
-                VisualPABCSingleton.MainForm.CurrentCodeFileDocument.FileName,
-               text, //VisualPascalABC.Form1.Form1_object._currentCodeFileDocument.TextEditor.Text,
-                Errors,
+            var mainForm = VisualPABCSingleton.MainForm;
+            var document = mainForm.CurrentCodeFileDocument;
+            string fileName = document?.FileName;
+            var parser = GetFormattingParser(fileName);
+            if (parser == null)
+                return;
+
+            var workbench = WorkbenchServiceFactory.Workbench;
+            var compiler = workbench.VisualEnvironmentCompiler;
+            string text = compiler.SourceFilesProvider(fileName, SourceFileOperation.GetText) as string;
+            if (text == null)
+                return;
+
+            workbench.ErrorsListWindow.ClearErrorList();
+            document.DeselectAll();
+            var errors = new List<PascalABCCompiler.Errors.Error>();
+            var unit = parser.GetCompilationUnitForFormatter(fileName, text, errors,
                 new List<PascalABCCompiler.Errors.CompilerWarning>());
+            if (errors.Count != 0)
+            {
+                compiler.ExecuteAction(VisualPascalABCPlugins.VisualEnvironmentCompilerAction.AddMessageToErrorListWindow,
+                    new List<PascalABCCompiler.Errors.Error> { errors[0] });
+                return;
+            }
+            if (unit == null)
+                return;
 
-            if (Errors.Count == 0)
-            {
-                string formattedText = cf.FormatTree(text, cu, textArea.Caret.Line + 1, textArea.Caret.Column + 1);
-                bool success = true;
-                if (success)
-                {
-                    //WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.ExecuteAction(VisualPascalABCPlugins.VisualEnvironmentCompilerAction.SetCurrentSourceFileTextFormatting, "");
-                    WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.ExecuteAction(VisualPascalABCPlugins.VisualEnvironmentCompilerAction.SetCurrentSourceFileTextFormatting, formattedText);
-                    WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.ExecuteSourceLocationAction(
-                                new PascalABCCompiler.SourceLocation(VisualPABCSingleton.MainForm.CurrentCodeFileDocument.FileName, cf.Line, cf.Column, cf.Line, cf.Column), VisualPascalABCPlugins.SourceLocationAction.GotoBeg);
-                }
-            }
-            else
-            {
-                WorkbenchServiceFactory.Workbench.VisualEnvironmentCompiler.ExecuteAction(VisualPascalABCPlugins.VisualEnvironmentCompilerAction.AddMessageToErrorListWindow, new List<PascalABCCompiler.Errors.Error>(new PascalABCCompiler.Errors.Error[] { Errors[0] }));
-            }
+            var formatter = new CodeFormatters.CodeFormatter(mainForm.UserOptions.TabIndent);
+            string formattedText = formatter.FormatTree(text, unit, textArea.Caret.Line + 1, textArea.Caret.Column + 1);
+            compiler.ExecuteAction(VisualPascalABCPlugins.VisualEnvironmentCompilerAction.SetCurrentSourceFileTextFormatting, formattedText);
+            compiler.ExecuteSourceLocationAction(
+                new PascalABCCompiler.SourceLocation(fileName, formatter.Line, formatter.Column, formatter.Line, formatter.Column),
+                VisualPascalABCPlugins.SourceLocationAction.GotoBeg);
         }
     }
 
     public class CodeCompletionAllNamesAction : ICSharpCode.TextEditor.Actions.AbstractEditAction
     {
+        // The .NET 10 plugin supplies this only while its editor mode is active.
+        public static Func<TextArea, bool> PackageDirectiveAtCaret;
+        public static Func<TextArea, bool> PackageCompletion;
         PABCNETCodeCompletionWindow codeCompletionWindow;
         public static TextArea textArea;
         public static Hashtable comp_windows = new Hashtable();
 
         public override void Execute(TextArea _textArea)
         {
+            if (PackageCompletion?.Invoke(_textArea) == true)
+                return;
             //try
             {
                 if (!WorkbenchServiceFactory.Workbench.UserOptions.CodeCompletionDot)
@@ -743,6 +766,9 @@ namespace VisualPascalABC
                 CodeCompletionProvider completionDataProvider = new CodeCompletionProvider();
 
                 completionDataProvider.preSelection = CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.FindPattern(off, text, out var is_pattern);
+                int dotOffset = off - (is_pattern ? completionDataProvider.preSelection.Length : 0) - 1;
+                bool afterDot = dotOffset >= 0 && text[dotOffset] == '.' &&
+                    (dotOffset == 0 || text[dotOffset - 1] != '.');
 
                 codeCompletionWindow = PABCNETCodeCompletionWindow.ShowCompletionWindow(
                     VisualPABCSingleton.MainForm,					// The parent window for the completion window
@@ -751,7 +777,7 @@ namespace VisualPascalABC
                     completionDataProvider,		// Provider to get the list of possible completions
                     '_',							// Key pressed - will be passed to the provider
                     false,
-                    false,
+                    afterDot,
                     KeywordKind.None
                 );
                 CodeCompletionShiftSpaceActions.comp_windows[textArea] = codeCompletionWindow;

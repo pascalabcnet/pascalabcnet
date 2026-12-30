@@ -7,5 +7,5 @@ begin
 end;
 
 begin
-  var a{@var a: (IEnumerable<byte>,IEnumerable<word>);@} := f1(Seq(0));
+  var a{@var a: (sequence of byte, sequence of word)@} := f1(Seq(0));
 end.

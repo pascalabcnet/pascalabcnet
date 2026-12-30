@@ -7,5 +7,5 @@ type
   end;
   
 begin
-  var x{@var x: TA<Nullable<byte>>;@} := TA&<byte?>(new TB<byte?>());
+  var x{@var x: TA<Nullable<byte>>@} := TA&<byte?>(new TB<byte?>());
 end.

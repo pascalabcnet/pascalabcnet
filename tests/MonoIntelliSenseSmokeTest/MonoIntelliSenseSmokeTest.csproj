@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PabcBinDir Condition="'$(PabcBinDir)' == ''">$(MSBuildProjectDirectory)/../../bin</PabcBinDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="CodeCompletion" HintPath="$(PabcBinDir)/CodeCompletion.dll" Private="false" />
+    <Reference Include="CodeCompletionContracts" HintPath="$(PabcBinDir)/CodeCompletionContracts.dll" Private="false" />
+    <Reference Include="Compiler" HintPath="$(PabcBinDir)/Compiler.dll" Private="false" />
+    <Reference Include="LanguageIntegrator" HintPath="$(PabcBinDir)/LanguageIntegrator.dll" Private="false" />
+  </ItemGroup>
+</Project>

@@ -13,6 +13,7 @@ using ICSharpCode.TextEditor.Gui;
 using ICSharpCode.TextEditor.Document;
 using ICSharpCode.TextEditor.Gui.CompletionWindow;
 using ICSharpCode.TextEditor.Gui.InsightWindow;
+using PascalABCCompiler.Contracts.Parsers;
 
 namespace VisualPascalABC
 {
@@ -62,6 +63,15 @@ namespace VisualPascalABC
         /// </summary>
         bool TextAreaKeyEventHandler(char key)
         {
+            if (CodeCompletionAllNamesAction.PackageDirectiveAtCaret?.Invoke(editor.ActiveTextAreaControl.TextArea) == true)
+            {
+                var automaticWindow = codeCompletionWindow;
+                automaticWindow?.Close();
+                var oldWindow = CodeCompletionShiftSpaceActions.comp_windows[editor.ActiveTextAreaControl.TextArea] as PABCNETCodeCompletionWindow;
+                if (oldWindow != automaticWindow)
+                    oldWindow?.Close();
+                return false;
+            }
             if (!WorkbenchServiceFactory.Workbench.UserOptions.AllowCodeCompletion || !VisualPABCSingleton.MainForm.VisualEnvironmentCompiler.compilerLoaded)
                 return false;
             if (!CodeCompletion.CodeCompletionController.IntellisenseAvailable()) return false;
@@ -91,6 +101,11 @@ namespace VisualPascalABC
                 else if (ccw != null && ccw.ProcessKeyEvent(key))
                     return true;
             }
+            if ((key == '.' || key == '(') && !CodeCompletion.CodeCompletionController.TryEditorQuery(() => true))
+            {
+                RetryAfterDom(key);
+                return false;
+            }
             if (key == '.')
             {
                 if (!string.IsNullOrEmpty(WorkbenchServiceFactory.DocumentService.CurrentCodeFileDocument.TextEditor.ActiveTextAreaControl.SelectionManager.SelectedText))
@@ -111,7 +126,7 @@ namespace VisualPascalABC
                         key,							// Key pressed - will be passed to the provider
                         true,
                         true,
-                        PascalABCCompiler.Parsers.KeywordKind.None
+                        KeywordKind.None
                     );
                     CodeCompletionShiftSpaceActions.is_begin = true;
                     CodeCompletionShiftSpaceActions.comp_windows[editor.ActiveTextAreaControl.TextArea] = codeCompletionWindow;
@@ -123,29 +138,20 @@ namespace VisualPascalABC
             {
                 if (VisualPABCSingleton.MainForm.UserOptions.CodeCompletionParams)
                 {
-                    ICSharpCode.TextEditor.Gui.InsightWindow.IInsightDataProvider idp = new DefaultInsightDataProvider(-1, false, key);
-                    if (insightWindow == null || insightWindow.InsightProviderStackLength == 0)
-                    {
-                        insightWindow = new PABCNETInsightWindow(VisualPABCSingleton.MainForm, editor);
-                        insightWindow.Font = new Font(Constants.CompletionInsightWindowFontName, insightWindow.Font.Size);
-                        insightWindow.Closed += new EventHandler(OnInsightWindowClosed);
-                    }
+                    var initialAnalysis = WorkbenchServiceFactory.CodeCompletionParserController.InitialPascalAnalysis;
+                    if (key == '(' && !initialAnalysis.IsCompleted &&
+                        string.Equals(System.IO.Path.GetExtension(editor.FileName), ".pas", StringComparison.OrdinalIgnoreCase))
+                        ShowInsightAfterInitialAnalysis(initialAnalysis);
                     else
-                    {
-                        (idp as DefaultInsightDataProvider).defaultIndex = insightWindow.GetCurrentData();
-                        (idp as DefaultInsightDataProvider).cur_param_num = (insightWindow.GetInsightProvider() as DefaultInsightDataProvider).param_count;
-
-                    }
-                    insightWindow.AddInsightDataProvider(idp, editor.FileName);
-                    insightWindow.ShowInsightWindow();
+                        ShowInsight(key);
                 }
             }
             else if (key == ' ')
             {
                 if (VisualPABCSingleton.MainForm.UserOptions.CodeCompletionDot)
                 {
-                    PascalABCCompiler.Parsers.KeywordKind keyw = KeywordChecker.TestForKeyword(editor.Document.TextContent, editor.ActiveTextAreaControl.TextArea.Caret.Offset - 1);
-                    if (keyw == PascalABCCompiler.Parsers.KeywordKind.New || keyw == PascalABCCompiler.Parsers.KeywordKind.Uses)
+                    KeywordKind keyw = KeywordChecker.TestForKeyword(editor.Document.TextContent, editor.ActiveTextAreaControl.TextArea.Caret.Offset - 1);
+                    if (keyw == KeywordKind.New || keyw == KeywordKind.Uses)
                     {
                         completionDataProvider = new CodeCompletionProvider();
                         codeCompletionWindow = PABCNETCodeCompletionWindow.ShowCompletionWindow(
@@ -171,13 +177,8 @@ namespace VisualPascalABC
                 {
                     try
                     {
-                        CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[editor.FileName];
-                        if (dconv != null)
-                        {
-                            // TODO: check endl error | added null check    EVA
-                            CodeCompletion.SymScope ss = dconv.FindScopeByLocation(editor.ActiveTextAreaControl.TextArea.Caret.Line + 1, editor.ActiveTextAreaControl.TextArea.Caret.Column + 1);
-                            ss?.IncreaseEndLine();
-                        }
+                        var caret = editor.ActiveTextAreaControl.TextArea.Caret;
+                        CodeCompletion.CodeCompletionController.TryExtendScopeOnEnter(editor.FileName, caret.Line + 1, caret.Column + 1);
                     }
                     catch
                     {
@@ -189,7 +190,7 @@ namespace VisualPascalABC
             {
                 if (VisualPABCSingleton.MainForm.UserOptions.CodeCompletionDot)
                 {
-                    PascalABCCompiler.Parsers.KeywordKind keyw = KeywordChecker.TestForKeyword(editor.Document.TextContent, editor.ActiveTextAreaControl.TextArea.Caret.Offset - 1);
+                    KeywordKind keyw = KeywordChecker.TestForKeyword(editor.Document.TextContent, editor.ActiveTextAreaControl.TextArea.Caret.Offset - 1);
                     if (CodeCompletion.CodeCompletionController.CurrentLanguage.LanguageIntellisenseSupport.IsDefinitionIdentifierAfterKeyword(keyw))
                         return false;
 
@@ -247,6 +248,68 @@ namespace VisualPascalABC
             }*/
 
             return false;
+        }
+
+        // The key is inserted by the editor while the short DOM pass is running.
+        // Retry only while the original request is still relevant.
+        private async void RetryAfterDom(char key)
+        {
+            var area = editor.ActiveTextAreaControl.TextArea;
+            var document = editor.Document;
+            var file = editor.FileName;
+            int offset = area.Caret.Offset;
+            do
+            {
+                await System.Threading.Tasks.Task.Delay(25);
+                if (editor.IsDisposed || !area.Focused || editor.Document != document || editor.FileName != file ||
+                    area.Caret.Offset != offset + 1 || offset >= document.TextLength || document.GetCharAt(offset) != key ||
+                    !CodeCompletion.CodeCompletionController.IntellisenseAvailable()) return;
+            } while (!CodeCompletion.CodeCompletionController.TryEditorQuery(() => true));
+
+            if (key == '.' && WorkbenchServiceFactory.Workbench.UserOptions.CodeCompletionDot)
+                new CodeCompletionAllNamesAction().Execute(area);
+            else if (key == '(' && VisualPABCSingleton.MainForm.UserOptions.CodeCompletionParams)
+                ShowInsight(key, offset);
+        }
+
+        private async void ShowInsightAfterInitialAnalysis(System.Threading.Tasks.Task initialAnalysis)
+        {
+            var area = editor.ActiveTextAreaControl.TextArea;
+            string fileName = editor.FileName;
+            var document = editor.Document;
+            int offset = area.Caret.Offset;
+            string prefix = document.GetText(0, offset);
+
+            // This key handler runs before the editor inserts the opening parenthesis.
+            await System.Threading.Tasks.Task.Yield();
+            await initialAnalysis;
+            if (editor.IsDisposed || !area.Focused || editor.Document != document ||
+                editor.FileName != fileName || area.Caret.Offset != offset + 1 ||
+                offset >= document.TextLength || document.GetCharAt(offset) != '(' ||
+                document.GetText(0, offset) != prefix ||
+                !CodeCompletion.CodeCompletionController.IntellisenseAvailable() ||
+                !VisualPABCSingleton.MainForm.UserOptions.CodeCompletionParams)
+                return;
+
+            ShowInsight('(', offset);
+        }
+
+        private void ShowInsight(char key, int insertedTriggerOffset = -1)
+        {
+            var provider = new DefaultInsightDataProvider(insertedTriggerOffset, false, key, insertedTriggerOffset >= 0);
+            if (insightWindow == null || insightWindow.InsightProviderStackLength == 0)
+            {
+                insightWindow = new PABCNETInsightWindow(VisualPABCSingleton.MainForm, editor);
+                insightWindow.Font = new Font(Constants.CompletionInsightWindowFontName, insightWindow.Font.Size);
+                insightWindow.Closed += new EventHandler(OnInsightWindowClosed);
+            }
+            else if (insightWindow.GetInsightProvider() is DefaultInsightDataProvider previous)
+            {
+                provider.defaultIndex = insightWindow.GetCurrentData();
+                provider.cur_param_num = previous.param_count;
+            }
+            insightWindow.AddInsightDataProvider(provider, editor.FileName);
+            insightWindow.ShowInsightWindow();
         }
 
         void OnInsightWindowClosed(object sender, EventArgs e)

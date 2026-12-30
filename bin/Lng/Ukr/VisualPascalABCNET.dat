@@ -214,7 +214,7 @@ FTS_LOADING=завантаження...
 FTS_KILLPROCESS=завершення програм...
 FTS_CANCELLOADING=відміна завантаження...
 
-ER_NUM=
+ER_NUM=№
 ER_LINE=Рядок
 ER_FILE=Файл
 ER_DESCRIPTION=Опис
@@ -344,9 +344,9 @@ UPDATE_CHECK_ERROR=Не вдалося перевірити оновлення
 UPDATE_CHECK=Перевірка оновлення
 PABC_DOWNLOAD_PAGE=http://pascalabc.net/ssyilki-dlya-skachivaniya
 M_CHECKUPDATES=Перевірити оновлення
-FRAMEWORK_DOWNLOAD_PAGE=https://www.microsoft.com/ru-RU/download/details.aspx?id=56116
+FRAMEWORK_DOWNLOAD_PAGE=https://dotnet.microsoft.com/download/dotnet-framework/net472
 DOTNET_UPDATE_CHECK=Перевірка оновлення .NET Framework
-DOTNET_AVAILABLE=Доступна нова версія .NET Framework (.NET Framework 4.7.1). Перейти на сторінку завантаження?
+DOTNET_AVAILABLE=Доступна нова версія .NET Framework (.NET Framework 4.7.2). Перейти на сторінку завантаження?
 //Options
 %PREFIX%=VP_OC_VIEWOPTIONS_
 NAME=Загальні
@@ -417,9 +417,9 @@ PROJECT_ADMIN=Керівник проекту:
 PROJECT_ADMIN_FIO=Михалкович С.С.
 DEVELOPERS=Розробники
 DEVELOPERS1=Ivan Bondarev (ЮФУ, Німеччина)
-DEVELOPERS2=Мальований Михайло
-DEVELOPERS3=Саушкін Роман
-MADEIN=Росія, ЮФУ, мехмат; Німеччина
+DEVELOPERS2=
+DEVELOPERS3=
+MADEIN=Росія, Південний федеральний університет, мехмат
 CORE=Ядро:
 VISUAL=Оболонка:
 COMPONENTS=Компоненти
@@ -483,6 +483,7 @@ INVALID_EXPRESSION_TYPE_IN_DIAPASON=Неприпустимий тип для д�
 NO_SUITABLE_METHOD=Немає відповідного методу для таких аргументів
 
 %PREFIX%=DEBUG_VIEW_
+MORE_ELEMENTS=Показати ще…
 RAW_VIEW=Неформатований вид
 BASE=Базовий клас
 MODULE=Глобальні змінні

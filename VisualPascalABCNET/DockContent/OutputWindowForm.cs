@@ -90,7 +90,8 @@ namespace VisualPascalABC
         }
         public void OutputTextBoxScrolToEnd()
         {
-            outputTextBox.SelectionStart = outputTextBox.Text.Length;
+            // SSM 25/12/26 outputTextBox.SelectionStart = outputTextBox.Text.Length;
+            outputTextBox.SelectionStart = outputTextBox.TextLength;
             outputTextBox.ScrollToCaret();
         }
         public void InputTextBoxCursorToEnd()
@@ -178,6 +179,8 @@ namespace VisualPascalABC
 
         private void button2_Click(object sender, EventArgs e)
         {
+            var external = WorkbenchServiceFactory.RunService as VisualPascalABCPlugins.IExternalRunInputService;
+            if (external != null && external.TryStopExternalInput()) return;
             WorkbenchServiceFactory.RunService.Stop();
         }
 

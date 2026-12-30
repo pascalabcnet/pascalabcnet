@@ -11,7 +11,7 @@ using VisualPascalABCPlugins;
 
 namespace VisualPascalABC
 {
-    public partial class WorkbenchRunService : IWorkbenchRunService
+    public partial class WorkbenchRunService : IWorkbenchRunService, IExternalRunInputService, IExternalRunService
     {
         string RedirectIOModeModuleName = "__RedirectIOMode";
         string RunModeModuleName = "__RunMode";
@@ -27,6 +27,76 @@ namespace VisualPascalABC
         private DebugHelper DebuggerManager;
         private Dictionary<string, ICodeFileDocument> RunTabs = new Dictionary<string, ICodeFileDocument>();
         private Dictionary<ICodeFileDocument, string> ReadRequests = new Dictionary<ICodeFileDocument, string>();
+        private ExternalInputSession externalInput;
+        private ICodeFileDocument externalDocument;
+        private string externalOutputFile;
+
+        private sealed class ExternalCompileScope : IDisposable
+        {
+            private Action release;
+            public ExternalCompileScope(Action release) { this.release = release; }
+            public void Dispose() { var action = release; release = null; action?.Invoke(); }
+        }
+
+        public IDisposable PrepareExternalCompile(string sourceFileName)
+        {
+            if (RunnerManager.IsRun())
+                throw new InvalidOperationException("Сначала остановите выполняющуюся программу IDE.");
+            Workbench.WidgetController.SetCompilingAndRunButtonsEnabled(false);
+            Workbench.WidgetController.SetDebugButtonsEnabled(false);
+            Workbench.WidgetController.SetOptionsEnabled(false);
+            var scope = new ExternalCompileScope(() =>
+            {
+                if (!Workbench.MainForm.IsDisposed && !RunnerManager.IsRun())
+                    ButtonsEnableDisable_RunStop();
+            });
+            try
+            {
+                DesignerService.GenerateAllDesignersCode();
+                BuildService.BeforeCompile?.Invoke(sourceFileName);
+                return scope;
+            }
+            catch { scope.Dispose(); throw; }
+        }
+
+        public string PrepareExternalArguments(string arguments) => RunnerManager.PrepareExternalArguments(arguments);
+
+        public string GetExternalOutputFile(ICodeFileDocument document) =>
+            document != null && document == externalDocument ? externalOutputFile : null;
+
+        public IExternalRunSession RegisterExternalRun(ICodeFileDocument document, string outputFile, Action stop)
+        {
+            if (externalDocument != null || RunnerManager.IsRun())
+                throw new InvalidOperationException("Уже запущена программа IDE.");
+            outputFile = Path.GetFullPath(outputFile);
+            return new ExternalRunSession(() =>
+            {
+                externalDocument = document;
+                externalOutputFile = outputFile;
+                RunTabsAdd(outputFile, document);
+                DocumentService.ActiveCodeFileDocument = document;
+                WorkbenchStorage.SetCurrentTabPageIfWriteToOutputWindow = true;
+                RunnerManager.ExternalStarted(outputFile, stop);
+            }, () =>
+            {
+                try
+                {
+                    if (!Workbench.MainForm.IsDisposed) RunnerManager.ExternalExited(outputFile);
+                    else RunnerManager.ForgetExternalRun(outputFile);
+                }
+                finally
+                {
+                    document.Run = false;
+                    RunTabs.Remove(Tools.FileNameToLower(outputFile));
+                    externalDocument = null;
+                    externalOutputFile = null;
+                }
+            }, error => RunnerManager_RunnerManagerUnhanledRuntimeException(outputFile, error.Type, error.Message,
+                error.Stack, error.Frames.Select(frame => new RunManager.StackTraceItem
+                {
+                    FunctionName = frame.FunctionName, SourceFileName = frame.FileName, LineNumber = frame.Line
+                }).ToList()), text => RunnerManager.ExternalOutput(outputFile, text));
+        }
         private Dictionary<string, string> RunArgumentsTable = new Dictionary<string, string>();
         bool RunActiveTabPage = false;
 
@@ -82,6 +152,8 @@ namespace VisualPascalABC
 
         public bool Run(bool RedirectConsoleIO)
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Run,
+                new IdeRunCommand { Document = DocumentService.CurrentCodeFileDocument, RedirectConsoleIO = RedirectConsoleIO })) return true;
             Workbench.UserOptions.RedirectConsoleIO = RedirectConsoleIO;
 
             if (Workbench.UserOptions.RedirectConsoleIO)
@@ -110,6 +182,15 @@ namespace VisualPascalABC
 
         public bool Run(ICodeFileDocument tabPage, bool forDebugging, bool startWithGoto, bool needFirstBreakpoint)
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Run,
+                new IdeRunCommand { Document = tabPage, DebugRequested = forDebugging || startWithGoto || needFirstBreakpoint,
+                    RedirectConsoleIO = Workbench.UserOptions.RedirectConsoleIO })) return true;
+            // The external process must release the shared input panel before a legacy run starts.
+            if (externalDocument != null)
+            {
+                RunnerManager.Stop(externalOutputFile);
+                return false;
+            }
             lock (o)
             {
                 bool attachdbg = forDebugging || startWithGoto || needFirstBreakpoint; //|| WorkbenchServiceFactory.DebuggerManager.HasBreakpoints();
@@ -289,6 +370,7 @@ namespace VisualPascalABC
 
         public bool Stop() // Èíòåðåñíî, çà÷åì ñäåëàëè private
         {
+            if (WorkbenchServiceFactory.CommandRouter.TryExecute(VisualEnvironmentCompilerAction.Stop)) return true;
             if (RunnerManager.IsRun(Workbench.CurrentEXEFileName))
             {
                 RunnerManager.Stop(Workbench.CurrentEXEFileName);
@@ -308,11 +390,45 @@ namespace VisualPascalABC
 
         public void SendInputTextToProcess()
         {
-            ReadRequests.Remove(DocumentService.CurrentCodeFileDocument);
-            RunnerManager.WritelnStringToProcess(Workbench.CurrentEXEFileName, Workbench.OutputWindow.InputTextBoxText);
+            var document = DocumentService.CurrentCodeFileDocument;
+            if (externalInput != null && externalInput.Owns(document))
+            {
+                if (!externalInput.TrySend(document, Workbench.OutputWindow.InputTextBoxText)) return;
+                ReadRequests.Remove(document);
+            }
+            else
+            {
+                ReadRequests.Remove(DocumentService.CurrentCodeFileDocument);
+                RunnerManager.WritelnStringToProcess(Workbench.CurrentEXEFileName, Workbench.OutputWindow.InputTextBoxText);
+            }
             Workbench.OutputWindow.AppendTextToOutputBox(Environment.NewLine);
             WorkbenchServiceFactory.OperationsService.SendNewLineToInputTextBox();
             Workbench.OutputWindow.InputPanelVisible = false;
+        }
+
+        public IExternalInputSession RegisterInput(ICodeFileDocument document, Action<string> send, Action stop)
+        {
+            if (externalInput != null || RunnerManager.IsRun())
+                throw new InvalidOperationException("Another program already owns the input panel.");
+            externalInput = new ExternalInputSession(document, send, stop,
+                () =>
+                {
+                    ReadRequests[document] = "";
+                    UpdateReadRequest(false);
+                },
+                () =>
+                {
+                    ReadRequests.Remove(document);
+                    externalInput = null;
+                    if (!Workbench.MainForm.IsDisposed && !Workbench.MainForm.Disposing)
+                        UpdateReadRequest(false);
+                });
+            return externalInput;
+        }
+
+        public bool TryStopExternalInput()
+        {
+            return externalInput != null && externalInput.TryStop(DocumentService.CurrentCodeFileDocument);
         }
 
         public bool IsRun()

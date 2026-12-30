@@ -8,8 +8,7 @@ using System.IO;
 using System.Text;
 using System.Windows.Forms;
 using VisualPascalABCPlugins;
-using Languages.Integration;
-using Languages.Facade;
+using PascalABCCompiler.CoreUtils;
 
 namespace VisualPascalABC
 {
@@ -24,6 +23,7 @@ namespace VisualPascalABC
     
     public class VisualEnvironmentCompiler: IVisualEnvironmentCompiler
     {
+        public ConvertTextDelegate ConvertUnitTextProperty { get; set; }
         PascalABCCompiler.CompilerType defaultCompilerType = PascalABCCompiler.CompilerType.Remote;
 
         public static Encoding DefaultFileEncoding = new System.Text.UTF8Encoding(false);
@@ -239,7 +239,7 @@ namespace VisualPascalABC
         }
 
         
-        public object SourceFilesProvider(string FileName, PascalABCCompiler.SourceFileOperation FileOperation)
+        public object SourceFilesProvider(string FileName, SourceFileOperation FileOperation)
         {
 
 
@@ -251,22 +251,25 @@ namespace VisualPascalABC
             
             switch (FileOperation)
             {
-                case PascalABCCompiler.SourceFileOperation.GetText:
+                case SourceFileOperation.GetText:
                     if (tp != null)
-                        return ed.Document.TextContent;
+                    {
+                        string editorText = ed.Document.TextContent;
+                        return ConvertUnitTextProperty == null ? editorText : ConvertUnitTextProperty(FileName, editorText);
+                    }
                     if (!File.Exists(FileName))
                         return null;
-                    string Text = PascalABCCompiler.FileReader.ReadFileContent(FileName, null);
-                    return Text;
-                case PascalABCCompiler.SourceFileOperation.Exists:
+                    string Text = FileReader.ReadFileContent(FileName, null);
+                    return ConvertUnitTextProperty == null ? Text : ConvertUnitTextProperty(FileName, Text);
+                case SourceFileOperation.Exists:
                     if (tp != null)
                         return true;
                     return File.Exists(FileName);
-                case PascalABCCompiler.SourceFileOperation.GetLastWriteTime:
+                case SourceFileOperation.GetLastWriteTime:
                     if (tp != null)
                         return tp.ModifyDateTime;
                     return File.GetLastWriteTime(FileName);
-                case PascalABCCompiler.SourceFileOperation.FileEncoding:
+                case SourceFileOperation.FileEncoding:
                     return DefaultFileEncoding;
             }
             return null;
@@ -385,7 +388,7 @@ namespace VisualPascalABC
                         AddCompilerTextToCompilerMessages(sender, VECStringResources.Get("SUPPORTED_LANGUAGES") + Environment.NewLine);
                         foreach (ILanguage lang in LanguageProvider.Instance.Languages)
                             AddCompilerTextToCompilerMessages(sender, string.Format(VECStringResources.Get("CM_LANGUAGE_{0}"),
-                                PascalABCCompiler.FormatTools.LanguageAndExtensionsFormatted(lang.Name, lang.FilesExtensions) + Environment.NewLine));
+                                PascalABCCompiler.CoreUtils.FormatTools.LanguageAndExtensionsFormatted(lang.Name, lang.FilesExtensions) + Environment.NewLine));
                         if (StartingCompleted)
                         {
                             ChangeVisualEnvironmentState(VisualEnvironmentState.FinishCompilerLoading, standartCompiler);
@@ -393,9 +396,9 @@ namespace VisualPascalABC
             				VisualPABCSingleton.MainForm.StartTimer();
                             /*if (!ThreadPool.QueueUserWorkItem(new WaitCallback(CompileTestProgram)))
                                 CompileTestProgram(null);*/
-                            // SSM 20/06/22 Linux - запретил плагины
-                            //if (!ThreadPool.QueueUserWorkItem(new WaitCallback(LoadPlugins)))
-                            //    LoadPlugins(null);
+                            // Plugin constructors and GetGUI can create WinForms controls.
+                            // Run them on the IDE thread after startup, not in the ThreadPool.
+                            BeginInvoke(new Action(() => LoadPlugins(null)));
                             
                             SetCompilingAndRunButtonsEnabled(true);
                             if (CodeCompletion.CodeCompletionController.IntellisenseAvailable())

@@ -2,6 +2,8 @@
 
 on:
   push:
+    branches:
+      - master
   pull_request:
   workflow_dispatch:
 
@@ -36,6 +38,29 @@ jobs:
         PABCNET_RUN_TESTS:  false
         PABCNET_INC_BUILD:  false
         PABCNET_VERBOSE:    false
+
+    - name: Check PCU-only console mode and ordinary compilation
+      run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\PCUOnlyTests\Test-PCUOnly.ps1 -Target net472
+      timeout-minutes: 5
+
+    - name: Check PABCRtl interface operators without compiler warm-up
+      run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\LegacyTestRunnerTests\Test-PABCRtlOperators.ps1
+      timeout-minutes: 3
+
+    - name: Check type lookup after loading a new DLL
+      run: dotnet run --project tests\TypeLookupCacheTests\TypeLookupCacheTests.csproj --framework net472 --configuration Release -p:PABCNET_LEGACY_ONLY=true
+      timeout-minutes: 3
+
+    - name: Check tuple rewriting inside key-value expressions
+      run: dotnet run --project tests\ToTupleTests\ToTupleTests.csproj --framework net472 --configuration Release -p:PABCNET_LEGACY_ONLY=true
+      timeout-minutes: 3
+
+    - name: Check repository contents (warnings)
+      working-directory: bin
+      run: |
+        pabcnetcclear.exe GitIgnoreTester.pas
+        if errorlevel 1 exit /b 1
+        GitIgnoreTester.exe NoWait WarningsOnly GitHubActions
 
     #- name: Publish artifacts (5/5)...
     #  uses: actions/upload-artifact@v2

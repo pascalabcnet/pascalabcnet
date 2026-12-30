@@ -4,5 +4,5 @@
   end;
 
 begin
-  new t1{@constructor t1();@};
+  new t1{@constructor t1;@};
 end.

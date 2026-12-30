@@ -1,4 +1,6 @@
-﻿using PascalABCCompiler.Parsers;
+﻿using PascalABCCompiler.Contracts.Languages;
+using PascalABCCompiler.Contracts.Parsers;
+using PascalABCCompiler.Parsers;
 using PascalABCCompiler;
 
 namespace Languages.Example.Frontend.Data
@@ -15,7 +17,7 @@ namespace Languages.Example.Frontend.Data
 
         public override string[] SystemUnitNames => new string[] { StringConstants.pascalSystemUnitName };
 
-        public override BaseKeywords KeywordsStorage { get; } = new Core.ExampleKeywords();
+        public override IKeywords KeywordsStorage { get; } = new Core.ExampleKeywords();
 
         public override bool CaseSensitive => true;
     }

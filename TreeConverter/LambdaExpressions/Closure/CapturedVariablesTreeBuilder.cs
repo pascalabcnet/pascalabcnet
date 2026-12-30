@@ -8,6 +8,7 @@ using PascalABCCompiler.SemanticTree;
 using PascalABCCompiler.SyntaxTree;
 using PascalABCCompiler.TreeConverter;
 using PascalABCCompiler.TreeRealization;
+using PascalABCCompiler.CoreUtils;
 
 namespace TreeConverter.LambdaExpressions.Closure
 {
@@ -22,6 +23,7 @@ namespace TreeConverter.LambdaExpressions.Closure
         private CapturedVariablesTreeNodeClassScope _classScope;
         private CapturedVariablesTreeNodeProcedureScope _procedureScope;
         private List<CapturedVariablesTreeNode.CapturedSymbolInfo> _pendingCapturedSymbols = new List<CapturedVariablesTreeNode.CapturedSymbolInfo>();
+        private readonly GeneratedNamesManager _generatedNamesManager;
 
         public class CapturedVariablesInfo
         {
@@ -57,11 +59,12 @@ namespace TreeConverter.LambdaExpressions.Closure
                 return _currentLambdaScopeNodeStack.Count > 0;
             }
         }
-        public CapturedVariablesTreeBuilder(syntax_tree_visitor visitor)
+        public CapturedVariablesTreeBuilder(syntax_tree_visitor visitor, GeneratedNamesManager generatedNamesManager)
         {
             _visitor = visitor;
             _scopesCapturedVarsNodesDictionary = new Dictionary<int, CapturedVariablesTreeNode>();
             _identsReferences = new Dictionary<SubstitutionKey, List<ident>>();
+            _generatedNamesManager = generatedNamesManager;
         }
 
         public override void visit(semantic_check_sugared_statement_node sn)
@@ -147,7 +150,7 @@ namespace TreeConverter.LambdaExpressions.Closure
                 }
             }
 
-            _visitor.convertion_data_and_alghoritms.statement_list_stack.pop();
+            _visitor.convertion_data_and_alghoritms.statement_list_stack.Pop();
 
             _currentTreeNode = _currentTreeNode.ParentNode;
         }
@@ -454,7 +457,7 @@ namespace TreeConverter.LambdaExpressions.Closure
                     {
                         if (!clScope.NonPublicMembersNamesMapping.ContainsKey(idName))
                         {
-                            var name = LambdaHelper.GetNameForNonPublicMember(idName);
+                            var name = LambdaHelper.GetNameForNonPublicMember(idName, _generatedNamesManager);
                             var semClassField = (class_field) si.sym_info;
                             var pn = new common_property_node(name, _visitor.context._ctn, null, field_access_level.fal_public, semClassField.polymorphic_state);
                             pn.internal_property_type = _visitor.convert_strong(id).type;
@@ -694,7 +697,7 @@ namespace TreeConverter.LambdaExpressions.Closure
             ProcessNode(_foreach_stmt.stmt);
 
             _visitor.context.loop_var_stack.Pop();
-            _visitor.convertion_data_and_alghoritms.statement_list_stack.pop();
+            _visitor.convertion_data_and_alghoritms.statement_list_stack.Pop();
             _visitor.context.leave_cycle();
 
             _currentTreeNode = _currentTreeNode.ParentNode;
@@ -779,7 +782,7 @@ namespace TreeConverter.LambdaExpressions.Closure
 
             _visitor.context.leave_cycle();
             _visitor.context.loop_var_stack.Pop();
-            _visitor.convertion_data_and_alghoritms.statement_list_stack.pop();
+            _visitor.convertion_data_and_alghoritms.statement_list_stack.Pop();
 
             _currentTreeNode = _currentTreeNode.ParentNode;
         }
@@ -833,7 +836,7 @@ namespace TreeConverter.LambdaExpressions.Closure
             
             var newTreeNode = new CapturedVariablesTreeNodeLambdaScope(_currentTreeNode, 
                 lambdaDefinition, 
-                _visitor.context.func_stack.top().scope.ScopeNum, lambdaDefinition);
+                _visitor.context.func_stack.Peek().scope.ScopeNum, lambdaDefinition);
 
             _currentTreeNode.LambdasDefinedInScope.Add(newTreeNode);
             _currentLambdaScopeNodeStack.Push(newTreeNode);
@@ -908,9 +911,9 @@ namespace TreeConverter.LambdaExpressions.Closure
                 _classScope = (CapturedVariablesTreeNodeClassScope) _rootNode;
             }
 
-            if (_visitor.context.func_stack.top() != null)
+            if (_visitor.context.func_stack.FirstOrDefault() != null)
             {
-                var newTreeNode = new CapturedVariablesTreeNodeProcedureScope(_currentTreeNode, _visitor.context.func_stack.top(), _visitor.context.func_stack.top().scope.ScopeNum, null);
+                var newTreeNode = new CapturedVariablesTreeNodeProcedureScope(_currentTreeNode, _visitor.context.func_stack.Peek(), _visitor.context.func_stack.Peek().scope.ScopeNum, null);
 
                 if (_rootNode == null)
                 {
@@ -922,7 +925,7 @@ namespace TreeConverter.LambdaExpressions.Closure
                 }
                 _currentTreeNode = newTreeNode;
 
-                _scopesCapturedVarsNodesDictionary.Add(_visitor.context.func_stack.top().scope.ScopeNum, _currentTreeNode);
+                _scopesCapturedVarsNodesDictionary.Add(_visitor.context.func_stack.Peek().scope.ScopeNum, _currentTreeNode);
 
                 _procedureScope = (CapturedVariablesTreeNodeProcedureScope) _currentTreeNode;
             }

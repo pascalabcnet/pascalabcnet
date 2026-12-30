@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PascalABCCompiler.CoreUtils;
 
 namespace VisualPascalABC
 {
@@ -38,9 +39,9 @@ namespace VisualPascalABC
             ccp = new CodeCompletionProvider();
         }
 
-        public PascalABCCompiler.Parsers.ICodeCompletionDomConverter GetConverter(string fileName)
+        public PascalABCCompiler.Contracts.CodeCompletion.ICodeCompletionDomConverter GetConverter(string fileName)
         {
-            return CodeCompletion.CodeCompletionController.comp_modules[fileName] as PascalABCCompiler.Parsers.ICodeCompletionDomConverter;
+            return CodeCompletion.CodeCompletionController.comp_modules[fileName] as PascalABCCompiler.Contracts.CodeCompletion.ICodeCompletionDomConverter;
         }
 
         public static string CurrentTwoLetterISO
@@ -65,13 +66,27 @@ namespace VisualPascalABC
         {
             if (string.Compare(OldFileName, NewFileName, true) != 0)
             {
-                CodeCompletion.CodeCompletionController.comp_modules[NewFileName] = CodeCompletion.CodeCompletionController.comp_modules[OldFileName];
-                if (CodeCompletion.CodeCompletionController.comp_modules.ContainsKey(OldFileName))
-                    CodeCompletion.CodeCompletionController.comp_modules.Remove(OldFileName);
-                filesToParse[NewFileName] = filesToParse[OldFileName];
-                if (filesToParse.ContainsKey(OldFileName))
-                    filesToParse.Remove(OldFileName);
+                var modules = CodeCompletion.CodeCompletionController.comp_modules;
+                if (modules.ContainsKey(OldFileName))
+                {
+                    modules[NewFileName] = modules[OldFileName];
+                    modules.Remove(OldFileName);
+                }
+                else
+                    modules.Remove(NewFileName);
+
+                // Files opened while legacy analysis is suspended may not be queued.
+                if (!filesToParse.TryGetValue(OldFileName, out bool pending)) pending = true;
+                filesToParse[NewFileName] = pending;
+                filesToParse.Remove(OldFileName);
             }
+        }
+
+        public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
+        {
+            foreach (string name in fileNames)
+                if (!string.IsNullOrEmpty(name)) RegisterFileForParsing(name);
+            foreach (string name in filesToParse.Keys.ToArray()) filesToParse[name] = true;
         }
 
         public void RegisterFileForParsing(string FileName)
@@ -81,6 +96,7 @@ namespace VisualPascalABC
 
         public void CloseFile(string FileName)
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover(FileName);
             if (CodeCompletion.CodeCompletionController.comp_modules[FileName] != null)
                 CodeCompletion.CodeCompletionController.comp_modules.Remove(FileName);
             filesToParse.Remove(FileName);
@@ -88,12 +104,16 @@ namespace VisualPascalABC
 
         public void SetAsChanged(string FileName)
         {
+            if (FileName == null) return;
+            CodeCompletion.HoverService.DocumentEdited(FileName,
+                CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter);
             if (FileName != null && filesToParse.ContainsKey(FileName))
                 filesToParse[FileName] = true;
         }
 
         public void SetAllInProjectChanged()
         {
+            CodeCompletion.CodeCompletionController.InvalidateSemanticHover();
             try
             {
                 foreach (string s in filesToParse.Keys.ToArray())
@@ -145,96 +165,64 @@ namespace VisualPascalABC
 
         internal void ParseInThread()
         {
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;
             try
             {
-                Dictionary<string, string> recomp_files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> recomp_files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 bool is_comp = false;
                 foreach (string FileName in filesToParse.Keys.ToArray()) // копирование ключей обязательно, иначе будет InvalidOperationException EVA
                 {
-                    
+
                     if (filesToParse[FileName])
                     {
+                        // Попытка компиляции была
+                        filesToParse[FileName] = false;
+
                         is_comp = true;
-                        CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-                        string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, PascalABCCompiler.SourceFileOperation.GetText) as string;
+                        string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, SourceFileOperation.GetText) as string;
                         if (string.IsNullOrEmpty(text))
                             text = "begin end.";
-                        CodeCompletion.DomConverter tmp = CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter;
-                        long cur_mem = Environment.WorkingSet;
-                        CodeCompletion.DomConverter dc = controller.Compile(FileName, text);
-                        mem_delta += Environment.WorkingSet - cur_mem;
-                        filesToParse[FileName] = false;
-                        if (dc.is_compiled)
+
+                        if (CompileWatchedFile(FileName, text, true))
                         {
-                            //CodeCompletion.CodeCompletionController.comp_modules.Remove(file_name);
-                            if (tmp != null && tmp.visitor.entry_scope != null)
-                            {
-                                tmp.visitor.entry_scope.Clear();
-                                if (tmp.visitor.cur_scope != null)
-                                    tmp.visitor.cur_scope.Clear();
-                            }
-                            CodeCompletion.CodeCompletionController.comp_modules[FileName] = dc;
-                            recomp_files[FileName] = FileName;
-                            filesToParse[FileName] = false;
-                            if (ParseInformationUpdated != null)
-                                ParseInformationUpdated(dc.visitor.entry_scope, FileName);
+                            // успешная компиляция
+                            recomp_files.Add(FileName);
                         }
-                        else if (CodeCompletion.CodeCompletionController.comp_modules[FileName] == null)
-                            CodeCompletion.CodeCompletionController.comp_modules[FileName] = dc;
                     }
                 }
-                foreach (string FileName in filesToParse.Keys.ToArray()) // копирование ключей обязательно, иначе будет InvalidOperationException EVA
+                if (recomp_files.Count > 0)
                 {
-                    CodeCompletion.DomConverter dc = CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter;
-                    CodeCompletion.SymScope ss = null;
-                    if (dc != null)
+                    foreach (string FileName in filesToParse.Keys.ToArray()) // копирование ключей обязательно, иначе будет InvalidOperationException EVA
                     {
-                        if (dc.visitor.entry_scope != null) ss = dc.visitor.entry_scope;
-                        else if (dc.visitor.impl_scope != null) ss = dc.visitor.impl_scope;
-                        int j = 0;
-                        while (j < 2)
+                        CodeCompletion.DomConverter dc = CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter;
+
+                        if (dc != null)
                         {
-                            if (j == 0)
+                            CodeCompletion.SymScope watchedUnitScope = dc.visitor.entry_scope;
+                            if (watchedUnitScope != null)
                             {
-                                ss = dc.visitor.entry_scope;
-                                j++;
-                            }
-                            else
-                            {
-                                ss = dc.visitor.impl_scope;
-                                j++;
-                            }
-                            if (ss != null)
-                            {
-                                for (int i = 0; i < ss.used_units.Count; i++)
+                                var usedUnitsTransitive = watchedUnitScope.GetRealUsedUnitsTransitive();
+
+                                for (int i = 0; i < usedUnitsTransitive.Length; i++)
                                 {
-                                    string s = ss.used_units[i].file_name;
-                                    if (s != null && filesToParse.ContainsKey(s) && recomp_files.ContainsKey(s))
+                                    string usedUnitFileName = usedUnitsTransitive[i].file_name;
+
+                                    // Если какая-то из зависимостей была перекомпилирована
+                                    if (recomp_files.Contains(usedUnitFileName))
                                     {
+                                        // Помечаем нужные модули для будущей перекомпиляции
+                                        InvalidateDependentModules(usedUnitsTransitive, usedUnitFileName, filesToParse, FileName);
+
+                                        // Перекомпилируем текущий модуль
                                         is_comp = true;
-                                        CodeCompletion.CodeCompletionController controller = new CodeCompletion.CodeCompletionController();
-                                        string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, PascalABCCompiler.SourceFileOperation.GetText) as string;
-                                        CodeCompletion.DomConverter tmp = CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter;
-                                        long cur_mem = Environment.WorkingSet;
-                                        dc = controller.Compile(FileName, text);
-                                        mem_delta += Environment.WorkingSet - cur_mem;
-                                        filesToParse[FileName] = false;
-                                        CodeCompletion.CodeCompletionController.comp_modules[FileName] = dc;
-                                        if (dc.is_compiled)
+                                        string text = visualEnvironmentCompiler.SourceFilesProvider(FileName, SourceFileOperation.GetText) as string;
+
+                                        // Здесь третий параметр false, потому что старые данные компиляции еще могут пригодиться до новой перекомпиляции  EVA
+                                        if (CompileWatchedFile(FileName, text, false))
                                         {
-                                            /*if (tmp != null && tmp.stv.entry_scope != null)
-                                            {
-                                                tmp.stv.entry_scope.Clear();
-                                                if (tmp.stv.cur_scope != null) tmp.stv.cur_scope.Clear();
-                                            }*/
-                                            CodeCompletion.CodeCompletionController.comp_modules[FileName] = dc;
-                                            recomp_files[FileName] = FileName;
-                                            ss.used_units[i] = dc.visitor.entry_scope;
-                                            if (ParseInformationUpdated != null)
-                                                ParseInformationUpdated(dc.visitor.entry_scope, FileName);
+                                            // успешная компиляция
+                                            recomp_files.Add(FileName);
                                         }
-                                        else if (CodeCompletion.CodeCompletionController.comp_modules[FileName] == null)
-                                            CodeCompletion.CodeCompletionController.comp_modules[FileName] = dc;
                                     }
                                 }
                             }
@@ -252,6 +240,91 @@ namespace VisualPascalABC
 
         }
 
+        /// <summary>
+        /// Вызов компиляции (интеллисенсом) файла с именем fileName и содержимым fileText.
+        /// Возвращает true, если компиляция была успешна, false в противном случае.
+        /// </summary>
+        private bool CompileWatchedFile(string fileName, string fileText, bool clearOldScope)
+        {
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+            CodeCompletion.DomConverter dc;
+            lock (CodeCompletion.CodeCompletionController.ModelSyncRoot)
+            {
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+                var tmp = CodeCompletion.CodeCompletionController.comp_modules[fileName] as CodeCompletion.DomConverter;
+                long cur_mem = Environment.WorkingSet;
+                var controller = new CodeCompletion.CodeCompletionController();
+                var sources = filesToParse.Keys.ToArray().Where(path => path != fileName)
+                    .SelectMany(path => new[] { path, visualEnvironmentCompiler.SourceFilesProvider(path, SourceFileOperation.GetText) as string })
+                    .ToArray();
+                dc = controller.CompileEditorDocument(fileName, fileText, false, sources);
+                if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return false;
+                mem_delta += Environment.WorkingSet - cur_mem;
+
+                if (dc.is_compiled)
+                {
+                    if (clearOldScope && tmp != null && !ReferenceEquals(tmp, dc))
+                        tmp.Retire();
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
+                }
+                else if (tmp == null)
+                    CodeCompletion.CodeCompletionController.comp_modules[fileName] = dc;
+            }
+
+            // UI notification may use the DOM, so never invoke it while holding the gate.
+            if (dc.is_compiled)
+                ParseInformationUpdated?.Invoke(dc.visitor.entry_scope, fileName);
+            return dc.is_compiled;
+        }
+
+        /// <summary>
+        /// Помечает модули из candidateModulesToCheck и watchedFiles для будущей перекомпиляции, если они завивисимы от модуля с именем recompiledDependencyName
+        /// </summary>
+        private void InvalidateDependentModules(CodeCompletion.SymScope[] candidateModulesToCheck, string recompiledDependencyName, Dictionary<string, bool> watchedFiles, string currentFileForRecompiling)
+        {
+            // Скоупы модулей, соответствующих watchedFiles
+            var compiledWatchedScopes = watchedFiles.Where(watchedFile => watchedFile.Key != currentFileForRecompiling)
+                                                    .Select(watchedFile => CodeCompletion.CodeCompletionController.comp_modules[watchedFile.Key])
+                                                    .SelectMany(converter => converter is CodeCompletion.DomConverter dc ?
+                                                                             new CodeCompletion.SymScope[] { dc.visitor.entry_scope, dc.visitor.impl_scope }
+                                                                             : Enumerable.Empty<CodeCompletion.SymScope>())
+                                                    .Where(sc => sc != null);
+
+            var scopesToCheck = compiledWatchedScopes.Concat(candidateModulesToCheck).Distinct();
+
+            foreach (var scope in scopesToCheck)
+            {
+                string scopeFileName = scope.file_name;
+
+                if (scope is CodeCompletion.ImplementationUnitScope)
+                    scopeFileName = ((CodeCompletion.SymScope)scope.TopScope).file_name;
+
+                if (scopeFileName == recompiledDependencyName)
+                    continue;
+
+                var usedUnitsForUnit = scope.GetRealUsedUnitsTransitive();
+
+                // Если в зависимостях скоупа есть recompiledDependency
+                if (usedUnitsForUnit.FirstOrDefault(u => u.file_name == recompiledDependencyName) != null)
+                {
+                    var unitOldConverter = CodeCompletion.CodeCompletionController.comp_modules[scopeFileName];
+
+                    if (unitOldConverter != null)
+                    {
+                        // Помечаем для перекомпиляции
+                        if (watchedFiles.ContainsKey(scopeFileName))
+                        {
+                            watchedFiles[scopeFileName] = true;
+                        }
+                        else
+                        {
+                            CodeCompletion.CodeCompletionController.comp_modules.Remove(scopeFileName);
+                        }
+                    }
+                }
+            }
+        }
+
         public bool IsParsing()
         {
             return th != null && th.ThreadState == System.Threading.ThreadState.Running;
@@ -259,7 +332,7 @@ namespace VisualPascalABC
 
         public void ParseAllFiles()
         {
-            if (visualEnvironmentCompiler.UserOptions.AllowCodeCompletion)// && visualEnvironmentCompiler.compilerLoaded)
+            if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended && visualEnvironmentCompiler.UserOptions.AllowCodeCompletion)// && visualEnvironmentCompiler.compilerLoaded)
             {
                 if (th.ThreadState != System.Threading.ThreadState.Running)
                 {
