@@ -575,10 +575,10 @@ namespace VisualPascalABC
             lastUsedMember = null;
             CodeCompletion.DomConverter dconv = (CodeCompletion.DomConverter)CodeCompletion.CodeCompletionController.comp_modules[FileName];
             var smartIntellisense = WorkbenchServiceFactory.Workbench.UserOptions.EnableSmartIntellisense;
-            if (PreparedModel != null)
+            if (PreparedModel != null && !MapPreparedPosition)
                 dconv = PreparedModel;
             else if (context.DotPressed || ctrlOrShiftSpaceAfterDot)
-                dconv = CodeCompletion.CodeCompletionController.GetEditorCompletionModel(dconv, FileName,
+                dconv = CodeCompletion.CodeCompletionController.GetEditorCompletionModel(PreparedModel ?? dconv, FileName,
                     documentText, context.DotPressed ? receiverEnd : receiverEnd - 1, '.', ref line, ref col);
             Func<CodeCompletion.DomConverter, CodeCompletion.CompletionSymbolResult> getSymbols = converter =>
                 CodeCompletion.CompletionSymbolService.GetSymbols(
@@ -612,6 +612,7 @@ namespace VisualPascalABC
         }
 
         internal CodeCompletion.DomConverter PreparedModel;
+        internal bool MapPreparedPosition;
         internal bool Provisional;
         private CodeCompletion.CodeCompletionController controller;
         private string FileName;

@@ -240,17 +240,21 @@ namespace VisualPascalABC
             return false;
         }
 
-        private bool ShowDot(CodeCompletion.DomConverter prepared)
+        private bool ShowDot(CodeCompletion.DomConverter prepared, bool mapPosition = false)
         {
             bool inserted = prepared != null;
-            completionDataProvider = new CodeCompletionProvider { PreparedModel = prepared };
+            completionDataProvider = new CodeCompletionProvider { PreparedModel = prepared, MapPreparedPosition = mapPosition };
             try
             {
                 codeCompletionWindow = PABCNETCodeCompletionWindow.ShowCompletionWindow(
                     editor.FindForm() ?? VisualPABCSingleton.MainForm, editor, editor.FileName, completionDataProvider,
                     inserted ? '_' : '.', !inserted, true, KeywordKind.None);
             }
-            finally { completionDataProvider.PreparedModel = null; }
+            finally
+            {
+                completionDataProvider.PreparedModel = null;
+                completionDataProvider.MapPreparedPosition = false;
+            }
             CodeCompletionShiftSpaceActions.is_begin = !inserted && codeCompletionWindow != null;
             CodeCompletionShiftSpaceActions.comp_windows[editor.ActiveTextAreaControl.TextArea] = codeCompletionWindow;
             if (codeCompletionWindow == null) return false;
@@ -285,9 +289,12 @@ namespace VisualPascalABC
             var parser = WorkbenchServiceFactory.CodeCompletionParserController;
             try
             {
-                for (int attempt = 0; attempt < 2; attempt++)
+                // Для точки сначала пробуем готовый DOM, затем обычный разбор и разбор до курсора.
+                for (int attempt = key == '.' ? -1 : 0; attempt < 2; attempt++)
                 {
-                    var model = await parser.RequestCompletion(file, text, offset, prefixOnly: attempt != 0);
+                    bool reuse = attempt < 0;
+                    var model = await parser.RequestCompletion(file, text, offset, prefixOnly: attempt > 0, tryExisting: reuse);
+                    if (reuse && model == null && Current() && document.TextContent == text) continue;
                     if (model == null) return;
                     while (Current() && document.TextContent == text)
                     {
@@ -298,7 +305,7 @@ namespace VisualPascalABC
                             if (previousWindow != null)
                             {
                                 if (previousWindow != codeCompletionWindow) return true;
-                                var fresh = new CodeCompletionProvider { PreparedModel = model };
+                                var fresh = new CodeCompletionProvider { PreparedModel = model, MapPreparedPosition = reuse };
                                 var items = fresh.GenerateCompletionDataWithKeyword(file, area, '_', KeywordKind.None);
                                 fresh.PreparedModel = null;
                                 if (items == null || items.Length == 0) return false;
@@ -312,7 +319,7 @@ namespace VisualPascalABC
                             }
                             if (key == '.' && (codeCompletionWindow != null ||
                                 CodeCompletionShiftSpaceActions.comp_windows[area] != null)) return true;
-                            return key == '.' ? ShowDot(model) : ShowInsight(key, offset, model);
+                            return key == '.' ? ShowDot(model, reuse) : ShowInsight(key, offset, model);
                         });
                         if (shown == true) return;
                         if (shown == false) break;

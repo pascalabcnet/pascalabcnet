@@ -30,6 +30,7 @@ namespace VisualPascalABC
             internal string Text;
             internal int Offset;
             internal bool PrefixOnly;
+            internal bool TryExisting;
             internal readonly TaskCompletionSource<CodeCompletion.DomConverter> Ready =
                 new TaskCompletionSource<CodeCompletion.DomConverter>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -39,7 +40,7 @@ namespace VisualPascalABC
 
         // The editor has already inserted the trigger. Wake the regular parser
         // immediately, preserving the usual debounce for ordinary edits.
-        internal Task<CodeCompletion.DomConverter> RequestCompletion(string file, string text, int offset, bool prefixOnly)
+        internal Task<CodeCompletion.DomConverter> RequestCompletion(string file, string text, int offset, bool prefixOnly, bool tryExisting = false)
         {
             lock (parseQueueGate)
             {
@@ -47,7 +48,7 @@ namespace VisualPascalABC
                     string.IsNullOrEmpty(file) || !filesToParse.ContainsKey(file) || offset <= 0 || offset >= text.Length)
                     return Task.FromResult<CodeCompletion.DomConverter>(null);
                 CancelCompletion(file);
-                var request = new CompletionRequest { Text = text, Offset = offset, PrefixOnly = prefixOnly };
+                var request = new CompletionRequest { Text = text, Offset = offset, PrefixOnly = prefixOnly, TryExisting = tryExisting };
                 completionRequests[file] = request;
                 editDeadlines.Remove(file);
                 filesToParse[file] = true;
@@ -393,6 +394,25 @@ namespace VisualPascalABC
                 string text = visualEnvironmentCompiler.SourceFilesProvider(file, SourceFileOperation.GetText) as string;
                 if (string.IsNullOrEmpty(text)) text = "begin end.";
                 bool matches = request != null && request.Text == text;
+                if (request?.TryExisting == true)
+                {
+                    // Пока точка ждала в очереди, предыдущий разбор мог уже завершиться.
+                    // Оставляем обычный разбор в очереди, но сначала даём редактору
+                    // возможность показать подсказку по готовому DOM.
+                    lock (parseQueueGate)
+                    {
+                        if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
+                            filesToParse.TryUpdate(file, true, false))
+                        {
+                            editDeadlines[file] = Stopwatch.GetTimestamp() +
+                                Stopwatch.Frequency * AnalysisDebounceMilliseconds / 1000;
+                            parseRequested.Set();
+                            if (matches)
+                                request.Ready.TrySetResult(CodeCompletion.CodeCompletionController.comp_modules[file] as CodeCompletion.DomConverter);
+                        }
+                    }
+                    return false;
+                }
                 bool compiled = (!matches || !request.PrefixOnly) && CompileWatchedFile(file, text, true);
                 if (matches && !CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
                     filesToParse.TryGetValue(file, out bool pending) && !pending)
@@ -407,7 +427,7 @@ namespace VisualPascalABC
             finally
             {
                 request?.Ready.TrySetResult(null);
-                if (!CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
+                if (request?.TryExisting != true && !CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
                     string.Equals(Path.GetExtension(file), ".pas", StringComparison.OrdinalIgnoreCase))
                     initialPascalAnalysis.TrySetResult(true);
             }
