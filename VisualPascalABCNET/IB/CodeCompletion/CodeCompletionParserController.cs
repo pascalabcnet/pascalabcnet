@@ -151,6 +151,7 @@ namespace VisualPascalABC
 
         public void RegisterFileForParsing(string FileName)
         {
+            DotTiming("enqueue register " + Path.GetFileName(FileName));
             lock (parseQueueGate)
             {
                 if (!filesToParse.ContainsKey(FileName))
@@ -177,6 +178,7 @@ namespace VisualPascalABC
         public void SetAsChanged(string FileName)
         {
             if (FileName == null) return;
+            DotTiming("enqueue edit " + Path.GetFileName(FileName));
             CodeCompletion.HoverService.DocumentEdited(FileName,
                 CodeCompletion.CodeCompletionController.comp_modules[FileName] as CodeCompletion.DomConverter);
             lock (parseQueueGate)
@@ -207,6 +209,7 @@ namespace VisualPascalABC
 
         public void InvalidateAllFiles()
         {
+            DotTiming("enqueue invalidate all");
             foreach (string fileName in filesToParse.Keys)
                 filesToParse.TryUpdate(fileName, true, false);
             parseRequested.Set();
@@ -417,6 +420,8 @@ namespace VisualPascalABC
 
         }
 
+        private readonly Dictionary<string, string> previousTexts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         private bool AnalyzeFile(string file, CompletionRequest request)
         {
             try
@@ -449,7 +454,14 @@ namespace VisualPascalABC
                 bool compiled = false;
                 if (!matches || !request.PrefixOnly)
                 {
-                    DotTiming("parse start " + Path.GetFileName(file));
+                    if (Environment.GetEnvironmentVariable("PABC_FRAMEWORK_TIMING") != null)
+                    {
+                        // Сравниваем снимки редактора, не записывая исходный текст в журнал.
+                        string comparison = previousTexts.TryGetValue(file, out var previous)
+                            ? (previous == text ? "same" : "changed") : "first";
+                        previousTexts[file] = text;
+                        DotTiming("parse start " + Path.GetFileName(file) + " text=" + comparison);
+                    }
                     try { compiled = CompileWatchedFile(file, text, true); }
                     finally { DotTiming("parse end " + Path.GetFileName(file) + " success=" + compiled); }
                 }
