@@ -22,6 +22,8 @@ namespace VisualPascalABCPlugins
 
     public sealed class Net10Diagnostic
     {
+        public bool internalError { get; set; }
+        public string details { get; set; }
         public string severity { get; set; }
         public string fileName { get; set; }
         public int line { get; set; }

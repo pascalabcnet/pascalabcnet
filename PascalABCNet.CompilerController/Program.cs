@@ -441,6 +441,28 @@ internal static class Program
             if (line.Length == 0)
                 continue;
 
+            if (line.StartsWith("INTERNAL\t", StringComparison.Ordinal))
+            {
+                var fields = line.Split('\t');
+                if (fields.Length == 4)
+                {
+                    var title = DecodeBase64(fields[2]);
+                    diagnostics.Add(new Dictionary<string, object?>
+                    {
+                        ["fileName"] = DecodeBase64(fields[1]),
+                        ["line"] = 0,
+                        ["column"] = 0,
+                        ["severity"] = "error",
+                        ["internalError"] = true,
+                        ["message"] = title,
+                        ["details"] = DecodeBase64(fields[3])
+                    });
+                    if (message.Length > 0) message.AppendLine();
+                    message.Append(title);
+                    continue;
+                }
+            }
+
             bool warning = line.StartsWith("WARNING\t", StringComparison.Ordinal);
             if (warning || line.StartsWith("DIAGNOSTIC\t", StringComparison.Ordinal))
             {

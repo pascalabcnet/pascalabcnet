@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using VisualPascalABCPlugins;
@@ -412,6 +413,12 @@ internal static partial class Program
                 CheckLanguageSynchronizationAsync(args.Length > 1 ? args[1] : null).GetAwaiter().GetResult();
                 return 0;
             }
+            if (args.Length == 2 && args[0] == "--internal-error")
+            {
+                System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+                await CheckInternalCompilerError(Path.GetFullPath(args[1]));
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--runtime-errors")
             {
                 await CheckRedirectedRuntimeErrors(Path.GetFullPath(args[1]));
@@ -818,6 +825,46 @@ internal static partial class Program
             Check(error.Frames.Exists(frame => string.Equals(frame.FileName, source, StringComparison.OrdinalIgnoreCase) && frame.Line == 5),
                 "runtime exception carries the throw location for IDE highlighting");
         }
+    }
+
+    private static async Task CheckInternalCompilerError(string runtime)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "PABC-internal-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string source = Path.Combine(root, "Program1.pas");
+        const string text = @"type
+  C = class
+    class function F(x: (C, C) := (C(nil), C(nil))): (C, C);
+  end;
+class function C.F(x: (C, C)): (C, C);
+begin
+  Result := x;
+end;
+begin end.";
+        try
+        {
+            using (var compiler = new Net10ControllerClient(runtime, "dotnet"))
+            {
+                var response = await compiler.CompileAsync(source, root,
+                    sourceFiles: new List<Net10SourceFile> { new Net10SourceFile { fileName = source, text = text } },
+                    language: "ru");
+                var diagnostic = response.diagnostics.Find(item => item.internalError);
+                Check(!response.success && diagnostic != null && diagnostic.line == 0 && diagnostic.column == 0,
+                    "the worker and controller preserve the unpositioned internal error");
+                Check(diagnostic.message.Contains("Внутренняя ошибка компилятора") &&
+                    !diagnostic.message.Contains("Object reference") && !response.message.Contains("syntax_tree_visitor"),
+                    "the Russian summary does not contain the exception stack");
+                var error = Net10Diagnostics.Create(response, source).OfType<ExternalCompilerInternalError>().Single();
+                Check(error.Message.Contains("Compiler.Compile[Program1.pas]") &&
+                    error.Message.Contains("System.NullReferenceException") &&
+                    error.Message.Contains("Ссылка на объект") && !error.Message.Contains("syntax_tree_visitor"),
+                    "the IDE displays the module, exception type and localized description");
+                Check(error.FileName == source && error.Details.Contains("NullReferenceException") &&
+                    error.Details.Contains("convert_strong_to_constant_node"),
+                    "the report retains the original compiler stack and file name");
+            }
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     private static void CheckUnpositionedRestoreDiagnostic()

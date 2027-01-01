@@ -12,8 +12,10 @@ using System.IO;
 
 namespace VisualPascalABC
 {
-    public partial class ErrorsListWindowForm : BottomDockContentForm, VisualPascalABCPlugins.IErrorListWindow
+    public partial class ErrorsListWindowForm : BottomDockContentForm, VisualPascalABCPlugins.IErrorListWindow,
+        VisualPascalABCPlugins.IExternalCompilerErrorSource
     {
+        public event Action<VisualPascalABCPlugins.ExternalCompilerInternalError> ExternalCompilerError;
         private int ErrorListPict = 0;
         private int ErrorListNumCol = 1;
         private int ErrorListLineCol = 2;
@@ -200,6 +202,12 @@ namespace VisualPascalABC
             }
             else
                 MainForm.SetFocusToEditor();
+            foreach (var error in errors)
+                if (error is VisualPascalABCPlugins.ExternalCompilerInternalError internalError)
+                {
+                    ExternalCompilerError?.Invoke(internalError);
+                    break;
+                }
         }
 
         private void lvErrorsList_MouseDoubleClick(object sender, MouseEventArgs e)

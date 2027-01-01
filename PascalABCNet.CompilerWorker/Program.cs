@@ -521,6 +521,26 @@ internal static class Program
         string defaultFileName,
         bool warning = false)
     {
+#if !NETFRAMEWORK
+        if (error is CompilerInternalError internalError)
+        {
+            var exception = internalError.exception;
+            var description = exception.Message;
+            if (StringResourcesLanguage.CurrentTwoLetterISO == "ru")
+            {
+                var key = "RUNTIME_NET_RU_TEXT_" + description;
+                var translation = StringResources.Get(key);
+                if (translation != key) description = translation;
+            }
+            var format = StringResources.Get("COMPILER_INTERNAL_ERROR_IN_UNIT_{0}_:{1}");
+            var title = string.Format(format, internalError.Module,
+                exception.GetType().FullName + ": " + description);
+            var details = string.Format(format, internalError.Module, exception);
+            response.AppendLine("INTERNAL\t" + EncodeBase64(defaultFileName) + "\t" +
+                EncodeBase64(title) + "\t" + EncodeBase64(details));
+            return;
+        }
+#endif
         var locatedError = error as LocatedError;
         var location = locatedError?.SourceLocation;
         var fileName = location?.FileName ?? locatedError?.FileName ?? defaultFileName;

@@ -19,8 +19,31 @@ namespace VisualPascalABCPlugins
             VisualEnvironmentCompiler.StandartCompiler.OnChangeCompilerState += new PascalABCCompiler.ChangeCompilerStateEventDelegate(Compiler_OnChangeCompilerState);
             if(VisualEnvironmentCompiler.RemoteCompiler!=null)
                 VisualEnvironmentCompiler.RemoteCompiler.OnChangeCompilerState += new PascalABCCompiler.ChangeCompilerStateEventDelegate(Compiler_OnChangeCompilerState);
+            if (Workbench.ErrorsListWindow is IExternalCompilerErrorSource external)
+                external.ExternalCompilerError += ShowExternalError;
             //CompilerInternalErrorReport.Parent=(VisualEnvironmentCompiler as System.Windows.Forms.Control);
         }
+        private void ShowExternalError(ExternalCompilerInternalError error)
+        {
+            var files = new List<string>();
+            if (!string.IsNullOrEmpty(error.FileName))
+                files.Add(error.FileName);
+            var report = DateTime.Now + Environment.NewLine + ".NET 10" + Environment.NewLine +
+                "OS version: " + Environment.OSVersion + Environment.NewLine +
+                "Processor count: " + Environment.ProcessorCount + Environment.NewLine +
+                error.Details;
+            ShowReport(error.Details, report, files);
+        }
+
+        private void ShowReport(string message, string report, List<string> files)
+        {
+            CompilerInternalErrorReport.ErrorMessage.Text = message;
+            CompilerInternalErrorReport.ReportText = report;
+            CompilerInternalErrorReport.FileNames = files;
+            CompilerInternalErrorReport.VEC = VisualEnvironmentCompiler;
+            CompilerInternalErrorReport.ShowDialog();
+        }
+
         private string GetInfo()
         {
             string s;
@@ -63,11 +86,7 @@ namespace VisualPascalABCPlugins
                             ReportText += "StatesList: " + Environment.NewLine + States + Environment.NewLine;
                             for (int i = 0; i < VisualEnvironmentCompiler.Compiler.ErrorsList.Count; i++)
                                 ReportText += string.Format("Error[{0}]: {1}{2}", i, VisualEnvironmentCompiler.Compiler.ErrorsList[i].ToString(),Environment.NewLine);
-                            CompilerInternalErrorReport.ErrorMessage.Text = error.ToString();
-                            CompilerInternalErrorReport.ReportText = ReportText;
-                            CompilerInternalErrorReport.FileNames = FileNames;
-                            CompilerInternalErrorReport.VEC = VisualEnvironmentCompiler;
-                            CompilerInternalErrorReport.ShowDialog();
+                            ShowReport(error.ToString(), ReportText, FileNames);
                             return;
                         }
                     break;
