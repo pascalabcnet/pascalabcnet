@@ -214,6 +214,19 @@ namespace VisualPascalABC
 
         private int warmupPending = 1;
 
+        internal static void DotTiming(string stage)
+        {
+            try
+            {
+                var path = Environment.GetEnvironmentVariable("PABC_FRAMEWORK_TIMING");
+                if (string.IsNullOrEmpty(path)) return;
+                var time = Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+                lock (typeof(CodeCompletionParserController))
+                    File.AppendAllText(path, $"{time:F1} {stage}{Environment.NewLine}");
+            }
+            catch (Exception) { }
+        }
+
         public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
         {
             Interlocked.Exchange(ref warmupPending, 1);
@@ -306,7 +319,11 @@ namespace VisualPascalABC
                 if (CodeCompletion.CodeCompletionController.comp != null &&
                     visualEnvironmentCompiler?.UserOptions?.AllowCodeCompletion == true &&
                     Interlocked.Exchange(ref warmupPending, 0) != 0)
-                    CodeCompletion.CodeCompletionController.WarmupStandardEnvironment();
+                {
+                    DotTiming("warmup start");
+                    try { CodeCompletion.CodeCompletionController.WarmupStandardEnvironment(); }
+                    finally { DotTiming("warmup end"); }
+                }
             }
             catch (Exception error)
             {
@@ -408,18 +425,29 @@ namespace VisualPascalABC
                                 Stopwatch.Frequency * AnalysisDebounceMilliseconds / 1000;
                             parseRequested.Set();
                             if (matches)
+                            {
+                                DotTiming("existing DOM ready");
                                 request.Ready.TrySetResult(CodeCompletion.CodeCompletionController.comp_modules[file] as CodeCompletion.DomConverter);
+                            }
                         }
                     }
                     return false;
                 }
-                bool compiled = (!matches || !request.PrefixOnly) && CompileWatchedFile(file, text, true);
+                bool compiled = false;
+                if (!matches || !request.PrefixOnly)
+                {
+                    DotTiming("parse start " + Path.GetFileName(file));
+                    try { compiled = CompileWatchedFile(file, text, true); }
+                    finally { DotTiming("parse end " + Path.GetFileName(file) + " success=" + compiled); }
+                }
                 if (matches && !CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended &&
                     filesToParse.TryGetValue(file, out bool pending) && !pending)
                 {
+                    if (!compiled) DotTiming("prefix start");
                     var model = compiled
                         ? CodeCompletion.CodeCompletionController.comp_modules[file] as CodeCompletion.DomConverter
                         : new CodeCompletion.CodeCompletionController().CompileCompletionPrefix(file, text, request.Offset);
+                    DotTiming("request ready full=" + compiled + " model=" + (model != null));
                     request.Ready.TrySetResult(model);
                 }
                 return compiled;

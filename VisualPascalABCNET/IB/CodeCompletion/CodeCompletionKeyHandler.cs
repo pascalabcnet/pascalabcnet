@@ -121,6 +121,7 @@ namespace VisualPascalABC
                     
                 if (WorkbenchServiceFactory.Workbench.UserOptions.CodeCompletionDot)
                 {
+                    CodeCompletionParserController.DotTiming("dot key");
                     if (!ShowDot(null) || completionDataProvider.Provisional) RetryAfterDom(key);
                 }
             }
@@ -258,6 +259,7 @@ namespace VisualPascalABC
             CodeCompletionShiftSpaceActions.is_begin = !inserted && codeCompletionWindow != null;
             CodeCompletionShiftSpaceActions.comp_windows[editor.ActiveTextAreaControl.TextArea] = codeCompletionWindow;
             if (codeCompletionWindow == null) return false;
+            CodeCompletionParserController.DotTiming("dot window");
             codeCompletionWindow.Closed += OnCodeCompletionWindowClosed;
             return true;
         }
@@ -293,7 +295,9 @@ namespace VisualPascalABC
                 for (int attempt = key == '.' ? -1 : 0; attempt < 2; attempt++)
                 {
                     bool reuse = attempt < 0;
+                    if (key == '.') CodeCompletionParserController.DotTiming("dot queue " + attempt);
                     var model = await parser.RequestCompletion(file, text, offset, prefixOnly: attempt > 0, tryExisting: reuse);
+                    if (key == '.') CodeCompletionParserController.DotTiming("dot resumed " + attempt + " model=" + (model != null));
                     if (reuse && model == null && Current() && document.TextContent == text) continue;
                     if (model == null) return;
                     while (Current() && document.TextContent == text)
@@ -310,6 +314,7 @@ namespace VisualPascalABC
                                 fresh.PreparedModel = null;
                                 if (items == null || items.Length == 0) return false;
                                 previousWindow.RefreshItems(fresh, items, false);
+                                CodeCompletionParserController.DotTiming("dot refreshed");
                                 return true;
                             }
                             if (previousInsight != null && previousInsight == insightWindow)
