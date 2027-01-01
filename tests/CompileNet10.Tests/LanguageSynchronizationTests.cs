@@ -268,7 +268,7 @@ internal static partial class Program
                 sync.SetActive(true);
                 sync.WhenIdleAsync().GetAwaiter().GetResult();
                 var fake = clients[0];
-                Check(fake.Starts == 1 && !fake.Warmup && fake.Messages.Count == 2 && fake.Messages.All(item => item.Item1 == "textDocument/didOpen"),
+                Check(fake.Starts == 1 && fake.Warmup && fake.Messages.Count == 2 && fake.Messages.All(item => item.Item1 == "textDocument/didOpen"),
                     "activate opens unsaved and floating Pascal editors only, without a compiler DLL copy");
                 Check(fake.Messages.Any(item => (string)DocumentValue(item, "text") == first.TextEditor.Document.TextContent),
                     "initial LSP snapshot contains unsaved editor text");
@@ -307,6 +307,8 @@ internal static partial class Program
                 sync.SetActive(true); sync.WhenIdleAsync().GetAwaiter().GetResult();
                 Check(clients.Count == 1 && (string)DocumentValue(fake.Messages.Last(), "text") == "begin Print(4); end.",
                     "resume replays latest unsaved state without another server process");
+                Check(fake.Messages.Count(item => item.Item1 == "pascalabc/warmup") == 1,
+                    "reactivating the platform requests one warmup on the existing server");
                 fake.FailNext = true;
                 first.TextEditor.Document.TextContent = "begin Print(5); end.";
                 sync.Flush(); sync.WhenIdleAsync().GetAwaiter().GetResult();

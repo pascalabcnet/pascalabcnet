@@ -134,6 +134,14 @@ internal sealed class PascalLanguageServerTarget
         return Task.CompletedTask;
     }
 
+    [JsonRpcMethod("pascalabc/warmup")]
+    public Task WarmupAsync()
+    {
+        if (_languageService is PascalLanguageService service)
+            service.StartBackgroundWarmup();
+        return Task.CompletedTask;
+    }
+
     [JsonRpcMethod("textDocument/didOpen", UseSingleObjectParameterDeserialization = true)]
     public Task DidOpenAsync(
         DidOpenTextDocumentParams notification,

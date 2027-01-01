@@ -51,6 +51,7 @@ namespace VisualPascalABCPlugins
         private Task work = Task.CompletedTask;
         private bool working;
         private volatile bool active;
+        private int warmupPending;
         private volatile bool disposed;
         private bool cleanupStarted;
         private INet10LanguageClient client;
@@ -117,6 +118,7 @@ namespace VisualPascalABCPlugins
             debounce.Stop();
             if (active)
             {
+                Interlocked.Exchange(ref warmupPending, 1);
                 foreach (var document in events.GetOpenDocuments()) Attach(document);
                 Flush(); // Initial snapshot includes inactive and unsaved tabs.
             }
@@ -387,9 +389,11 @@ namespace VisualPascalABCPlugins
                     if (active && !disposed && ReferenceEquals(client, connection))
                         Report("LSP: связь потеряна — " + error.Message);
                 };
-                // A real didOpen already initializes the standard environment.
-                await client.StartAsync(warmup: snapshots.Length == 0).ConfigureAwait(false);
+                Interlocked.Exchange(ref warmupPending, 0);
+                await client.StartAsync(warmup: true).ConfigureAwait(false);
             }
+            else if (active && client != null && Interlocked.Exchange(ref warmupPending, 0) != 0)
+                await client.NotifyAsync("pascalabc/warmup", null).ConfigureAwait(false);
             if (disposed || client == null) return;
 #if PABC_LINUX_PLUGIN
             var names = new HashSet<string>(snapshots.Select(item => item.Uri), StringComparer.Ordinal);

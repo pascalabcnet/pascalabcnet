@@ -28,7 +28,7 @@ namespace CodeCompletion
 #else
         public override object InitializeLifetimeService() => null;
 #endif
-        private delegate object[] Analyze(string file, string text, string iso, string[] directories, string[] sources, Func<bool> isCurrent);
+        private delegate object[] Analyze(string file, string text, string iso, string[] directories, string[] sources, Func<bool> isCurrent, byte[] standardDom);
 
 #if !PABCNET_MODERN
         // Keep the snapshot in the host AppDomain. Only the callback target crosses by reference.
@@ -44,6 +44,7 @@ namespace CodeCompletion
         private sealed class Slot
         {
             internal Analyze Analyze;
+            internal bool RestoredStandardDom;
             internal Func<string, string, int, char, object[]> Query;
             internal readonly object Gate = new object();
         }
@@ -55,15 +56,15 @@ namespace CodeCompletion
             var context = new WorkerContext();
             var isolated = context.LoadFromAssemblyPath(type.Assembly.Location).GetType(type.FullName, true);
             var instance = Activator.CreateInstance(isolated);
-            var run = (Analyze)isolated.GetMethod(nameof(Run)).CreateDelegate(typeof(Analyze), instance);
+            var run = (Analyze)isolated.GetMethod(nameof(RunWithStandardDom)).CreateDelegate(typeof(Analyze), instance);
             var query = (Func<string, string, int, char, object[]>)isolated.GetMethod(nameof(Query))
                 .CreateDelegate(typeof(Func<string, string, int, char, object[]>), instance);
             return new Slot
             {
-                Analyze = (file, text, iso, dirs, sources, isCurrent) =>
+                Analyze = (file, text, iso, dirs, sources, isCurrent, standardDom) =>
                 {
                     using (context.EnterContextualReflection())
-                        return run(file, text, iso, dirs, sources, isCurrent);
+                        return run(file, text, iso, dirs, sources, isCurrent, standardDom);
                 },
                 Query = (file, text, offset, trigger) =>
                 {
@@ -74,7 +75,7 @@ namespace CodeCompletion
 #else
             var domain = AppDomain.CreateDomain("IntelliSense.Semantics", null, AppDomain.CurrentDomain.SetupInformation);
             var worker = (SemanticWorker)domain.CreateInstanceFromAndUnwrap(type.Assembly.Location, type.FullName);
-            return new Slot { Analyze = worker.Run, Query = worker.Query };
+            return new Slot { Analyze = worker.RunWithStandardDom, Query = worker.Query };
 #endif
         }
 
@@ -163,6 +164,11 @@ namespace CodeCompletion
 
         private static string publishedFile;
         public object[] Run(string file, string text, string iso, string[] directories, string[] sources, Func<bool> isCurrent)
+            => (object[])RunWithStandardDom(file, text, iso, directories, sources, isCurrent, null)[0];
+
+        internal static bool PublishedFromStandardDom => Volatile.Read(ref published)?.RestoredStandardDom == true;
+
+        public object[] RunWithStandardDom(string file, string text, string iso, string[] directories, string[] sources, Func<bool> isCurrent, byte[] standardDom)
         {
             Assembly.Load("PascalABCLanguageInfo").GetType("Languages.Pascal.PascalLanguageRegistration", true)
                 .GetMethod("RegisterPascalLanguage").Invoke(null, null);
@@ -193,12 +199,15 @@ namespace CodeCompletion
             };
             try
             {
+                StandardDomPacket.Incoming = standardDom;
+                StandardDomPacket.Restored = false;
                 model = controller.CompileOpenDocument(file, text, false, isCurrent);
                 modelFile = file;
                 var snapshot = model.HoverSnapshot;
-                return snapshot?.Index?.Export(snapshot) ?? new object[] { model.SemanticHoverDiagnosticStatus, snapshot?.DiagnosticDetail };
+                var result = snapshot?.Index?.Export(snapshot) ?? new object[] { model.SemanticHoverDiagnosticStatus, snapshot?.DiagnosticDetail };
+                return new object[] { result, StandardDomPacket.Restored };
             }
-            finally { compiler.SourceFilesProvider = provider; }
+            finally { compiler.SourceFilesProvider = provider; StandardDomPacket.Incoming = null; }
         }
 
         private static readonly object queue = new object();
@@ -228,7 +237,9 @@ namespace CodeCompletion
                         var slot = first.IsValueCreated && Volatile.Read(ref published) == first.Value ? second.Value : first.Value;
                         lock (slot.Gate)
                         {
-                            var result = slot.Analyze(snapshot.FileName, snapshot.Text, iso, dirs, sources, isCurrent);
+                            var response = slot.Analyze(snapshot.FileName, snapshot.Text, iso, dirs, sources, isCurrent, StandardDomPacket.Current);
+                            var result = (object[])response[0];
+                            slot.RestoredStandardDom = (bool)response[1];
                             if (result.Length == 2) snapshot.Report((string)result[0], (string)result[1]);
                             else snapshot.Import(result);
                             if (snapshot.Index != null)

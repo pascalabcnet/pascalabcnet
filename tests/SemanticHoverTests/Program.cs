@@ -51,12 +51,98 @@ end.";
         Console.WriteLine("PASS " + detail);
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
         var language = PascalLanguageRegistration.RegisterPascalLanguage();
         CodeCompletionBootstrap.Initialize("en");
         DomSyntaxTreeVisitor.use_semantic_for_intellisense = true;
+        if (args.Length >= 2 && args[0] == "--dom-file")
+            StandardDomFile.DirectoryOverride = args[1];
+        var previousSource = CodeCompletionController.comp.CompilerOptions.SourceFileName;
+        Check(CodeCompletionController.WarmupStandardEnvironment(), "IntelliSense warms up without an open document");
+        var modules = CodeCompletionController.comp_modules.Keys.OfType<string>().ToArray();
+        Check(!modules.Any(path => Path.GetFileName(path).StartsWith("__pabc_warmup_", StringComparison.Ordinal)) &&
+            CodeCompletionController.comp.CompilerOptions.SourceFileName == previousSource,
+            "warmup does not publish a synthetic document or change the current source");
+        if (args.Length == 1 && args[0] == "--warmup") return 0;
+        if (args.Length >= 2 && args[0] == "--dom-file")
+        {
+            Check(StandardDomPacket.Current != null && File.Exists(StandardDomFile.FileName), "standard DOM file");
+            Console.WriteLine(StandardDomPacket.Restored ? "DOM from file" : "DOM from source");
+            if (args.Length == 3)
+            {
+                Check(StandardDomPacket.Restored, "loaded the original packet after relocation");
+                var source = "begin Print(1); var f := OpenFileInteger('a'); end.";
+                var navigationFile = Path.Combine(Path.GetTempPath(), "Navigation.pas");
+                var model = new CodeCompletionController().CompileOpenDocument(navigationFile, source, false);
+                foreach (var name in new[] { "Print", "OpenFileInteger" })
+                {
+                    var module = name == "Print" ? "PABCSystem.pas" : "PABCExtensions.pas";
+                    var expected = Path.GetFullPath(Path.Combine(args[2], module));
+                    var expression = language.Parser.GetExpression(navigationFile, name, new List<Error>(), new List<CompilerWarning>());
+                    var positions = model.GetDefinition(expression, 0, source.IndexOf(name, StringComparison.Ordinal) + 1,
+                        KeywordKind.None, false);
+                    var position = positions.FirstOrDefault(p => string.Equals(p.file_name, expected, StringComparison.OrdinalIgnoreCase));
+                    Check(position.line > 0 && File.ReadLines(expected).ElementAt(position.line - 1).Contains(name),
+                        name + " -> " + position.file_name + ":" + position.line);
+                }
+            }
+            args = new[] { "--dom-compare" };
+        }
         var controller = new CodeCompletionController();
+        if (args.Length == 1 && args[0] == "--dom-compare")
+        {
+            var packet = StandardDomPacket.Current;
+            Check(packet != null, "standard DOM packet");
+            var path = Path.Combine(Path.GetTempPath(), "CompareDOM_" + Guid.NewGuid().ToString("N") + ".pas");
+            var source = "begin var s := 'one two'; var a := Arr(1,2,3); var b := s.ToWords; Print(a.Sum); Print(s.Substring(0,1)); end.";
+            string[] Hints(bool restore)
+            {
+                StandardDomPacket.Current = restore ? packet : null;
+                var model = controller.CompileEditorDocument(path, source, true, Array.Empty<string>());
+                Check(model.SemanticReady.Wait(15000) && model.HoverSnapshot?.Index != null, model.HoverSnapshot?.DiagnosticStatus);
+                Check(SemanticWorker.PublishedFromStandardDom == restore, restore ? "restored DOM" : "source DOM");
+                var result = new List<string>();
+                int At(string token) => source.IndexOf(token, StringComparison.Ordinal);
+                foreach (var token in new[] { "Print", "Arr", "ToWords", "Sum", "var b" })
+                {
+                    int offset = At(token) + (token == "var b" ? 4 : 1);
+                    var hint = SemanticWorker.PreviousHover(path, source, offset);
+                    Check(!string.IsNullOrEmpty(hint), token + " hover");
+                    result.Add(hint);
+                }
+                foreach (var token in new[] { "s.ToWords", "a.Sum" })
+                {
+                    var members = SemanticWorker.PreviousMembers(path, source, At(token) + 1);
+                    Check(members?.Any(m => m.name == token.Substring(2)) == true, token + " members");
+                    result.AddRange(members.Select(m => m.name + "|" + m.kind + "|" + m.description).OrderBy(s => s, StringComparer.Ordinal));
+                }
+                foreach (var token in new[] { "Substring(", "Print(" })
+                {
+                    var help = SemanticWorker.PreviousSignature(path, source, At(token) + token.Length - 1);
+                    Check(help?.Signatures?.Length > 0, token + " signatures");
+                    result.AddRange(help.Signatures);
+                }
+                return result.ToArray();
+            }
+            var original = Hints(false);
+            var restored = Hints(true);
+            Check(original.SequenceEqual(restored), "same hints and signatures: " + original.Length);
+            return 0;
+        }
+        if (args.Length == 1 && args[0] == "--warmup-edits")
+        {
+            var document = Path.Combine(Path.GetTempPath(), "WarmupEdits_" + Guid.NewGuid().ToString("N") + ".pas");
+            var versions = new[] { "begin end.", "begin Print(1) end.", "begin Print(2) end.",
+                "begin var x := 3; Print(x) end.", "begin var x := 4; Print(x) end." };
+            foreach (var source in versions)
+            {
+                var model = controller.CompileEditorDocument(document, source, true, Array.Empty<string>());
+                Check(model.is_compiled && model.SemanticReady.Wait(15000) && model.HoverSnapshot?.Index != null,
+                    source + " " + model.HoverSnapshot?.DiagnosticStatus + " " + model.HoverSnapshot?.DiagnosticDetail);
+            }
+            return 0;
+        }
         var dir = Path.Combine(Path.GetTempPath(), "pabc-hover-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "Program1.pas");

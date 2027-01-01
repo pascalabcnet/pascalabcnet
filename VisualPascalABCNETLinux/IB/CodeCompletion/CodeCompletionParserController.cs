@@ -82,8 +82,11 @@ namespace VisualPascalABC
             }
         }
 
+        private int warmupPending = 1;
+
         public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
         {
+            System.Threading.Interlocked.Exchange(ref warmupPending, 1);
             foreach (string name in fileNames)
                 if (!string.IsNullOrEmpty(name)) RegisterFileForParsing(name);
             foreach (string name in filesToParse.Keys.ToArray()) filesToParse[name] = true;
@@ -166,6 +169,10 @@ namespace VisualPascalABC
         internal void ParseInThread()
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;
+            if (visualEnvironmentCompiler.UserOptions.AllowCodeCompletion &&
+                CodeCompletion.CodeCompletionController.comp != null &&
+                System.Threading.Interlocked.Exchange(ref warmupPending, 0) != 0)
+                CodeCompletion.CodeCompletionController.WarmupStandardEnvironment();
             try
             {
                 HashSet<string> recomp_files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

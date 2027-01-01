@@ -3970,6 +3970,24 @@ namespace PascalABCCompiler
             return false;
         }
 
+        // Замер охватывает и чтение PCU, и компиляцию из исходника, включая зависимости.
+        public Action<string, long> IntelliSenseSystemUnitTiming { get; set; }
+
+        private sealed class SystemUnitTimer : IDisposable
+        {
+            private readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+            private readonly Action<string, long> report;
+            private readonly string fileName;
+
+            public SystemUnitTimer(Action<string, long> report, string fileName)
+            {
+                this.report = report;
+                this.fileName = fileName;
+            }
+
+            public void Dispose() => report(fileName, clock.ElapsedMilliseconds);
+        }
+
         /// <summary>
         /// Компилирует основную программу и все используемые ей юниты рекурсивно
         /// </summary>
@@ -3985,6 +4003,15 @@ namespace PascalABCCompiler
         public CompilationUnit CompileUnit(unit_node_list unitsFromUsesSection, Dictionary<unit_node, CompilationUnit> directUnitsFromUsesSection, SyntaxTree.unit_or_namespace currentUnitNode, string previousPath, ILanguage previousUnitLanguage = null)
         {
             string unitFileName = GetUnitFileName(currentUnitNode, previousPath, previousUnitLanguage);
+            var timer = IntelliSenseSystemUnitTiming != null &&
+                StringConstants.pascalDefaultStandardModules.Contains(Path.GetFileNameWithoutExtension(unitFileName), StringComparer.OrdinalIgnoreCase)
+                ? new SystemUnitTimer(IntelliSenseSystemUnitTiming, unitFileName) : null;
+            using (timer)
+                return CompileResolvedUnit(unitsFromUsesSection, directUnitsFromUsesSection, currentUnitNode, previousUnitLanguage, unitFileName);
+        }
+
+        private CompilationUnit CompileResolvedUnit(unit_node_list unitsFromUsesSection, Dictionary<unit_node, CompilationUnit> directUnitsFromUsesSection, SyntaxTree.unit_or_namespace currentUnitNode, ILanguage previousUnitLanguage, string unitFileName)
+        {
             string unitId = GetCompilationUnitKey(unitFileName);
             // Имя папки, в которой лежит текущий модуль
             // Используется для подключения модулей, $include и т.п. из модуля, подключённого с uses-in

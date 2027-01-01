@@ -112,6 +112,8 @@ namespace CodeCompletion
 
         internal void Convert(compilation_unit cu, bool deferSemanticCorrection)
         {
+            var domTimer = converter.HoverSnapshot != null && SemanticHoverDiagnostics.Enabled
+                ? System.Diagnostics.Stopwatch.StartNew() : null;
 #if PABCNET_MODERN
             using var desktop = converter.WpfReferences == null ? null : new PascalABCCompiler.NetHelper.WpfTypeIndex.Scope();
 #endif
@@ -143,6 +145,8 @@ namespace CodeCompletion
                 desktop != null ? new PascalABCCompiler.NetHelper.WpfTypeIndex.DocumentAssemblies(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies) :
 #endif
                 new HashSet<Assembly>(PascalABCCompiler.NetHelper.NetHelper.cur_used_assemblies);
+            if (domTimer != null)
+                SemanticHoverDiagnostics.Write(converter.HoverSnapshot.FileName, "stage-dom", null, domTimer.ElapsedMilliseconds);
             if (!deferSemanticCorrection && CanApplySemanticCorrection)
                 ApplySemanticCorrection(cu);
         }
@@ -1056,12 +1060,16 @@ namespace CodeCompletion
             co.ForIntellisense = true;
             co.SaveDocumentation = false;
             co.CollectIntellisenseStatements = snapshot != null && ConversionSucceeded;
+            var stageTimer = snapshot != null && SemanticHoverDiagnostics.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
             var sourceNodes = snapshot == null ? null : new SemanticHoverIndex.SourceNodes(cu);
             var provider = CodeCompletionController.comp?.SourceFilesProvider;
             #if !PABCNET_MODERN
             if (snapshot == null) provider = null;
 #endif
             var semanticCompiler = new Compiler(snapshot?.Bind(provider) ?? provider, null);
+            if (stageTimer != null)
+                semanticCompiler.IntelliSenseSystemUnitTiming = (path, ms) =>
+                    SemanticHoverDiagnostics.Write(snapshot.FileName, "stage-system-semantic", path, ms);
 #if PABCNET_MODERN
             if (converter.WpfReferences != null)
                 semanticCompiler.FilterIntelliSenseReferences = converter.WpfReferences.Filter;
@@ -1077,7 +1085,17 @@ namespace CodeCompletion
             try
             {
                 System.Threading.Interlocked.Increment(ref SemanticCompilationCount);
+                if (stageTimer != null)
+                {
+                    SemanticHoverDiagnostics.Write(snapshot.FileName, "stage-semantic-prepare", null, stageTimer.ElapsedMilliseconds);
+                    stageTimer.Restart();
+                }
                 semanticCompiler.Compile();
+                if (stageTimer != null)
+                {
+                    SemanticHoverDiagnostics.Write(snapshot.FileName, "stage-semantic-compile", null, stageTimer.ElapsedMilliseconds);
+                    stageTimer.Restart();
+                }
                 if (snapshot?.StopIfOutdated("after-compile") == true) return;
                 if (snapshot != null)
                 {
@@ -1106,9 +1124,16 @@ namespace CodeCompletion
 #endif
                     try
                     {
+                        if (stageTimer != null)
+                        {
+                            SemanticHoverDiagnostics.Write(snapshot.FileName, "stage-correction", null, stageTimer.ElapsedMilliseconds);
+                            stageTimer.Restart();
+                        }
                         snapshot.Publish(SemanticHoverIndex.Build(semanticCompiler.SemanticTree,
                             snapshot.FileName, snapshot.Text, this, sourceNodes, semanticHoverParameters.Values, semanticHoverReferences,
                             semanticHoverValues.Values, semanticCompiler.CompiledVariables, semanticCompiler.CompiledTypeReferences));
+                        if (stageTimer != null)
+                            SemanticHoverDiagnostics.Write(snapshot.FileName, "stage-index", null, stageTimer.ElapsedMilliseconds);
                     }
                     catch (Exception error)
                     {
@@ -3851,16 +3876,38 @@ namespace CodeCompletion
         	return CodeCompletionController.comp.FindPCUFileName(UnitName, curr_path, out _, currentUnitLanguage);
         }
         
+        internal void RestoreStandardUnit(InterfaceUnitScope scope, bool docsFromText)
+        {
+            entry_scope = cur_scope = scope;
+            impl_scope = scope.impl_scope;
+            doc_name = cur_unit_file_name = scope.file_name;
+            currentUnitLanguage = Languages.Facade.LanguageProvider.Instance.SelectLanguageByExtension(doc_name);
+            add_doc_from_text = docsFromText;
+            parse_only_interface = true;
+            ConversionSucceeded = true;
+            if (!docsFromText) UnitDocCache.LoadWithSources(scope, doc_name);
+        }
+
+        internal static string FindStandardUnitPath(string unitName, Languages.Facade.ILanguage language, string file)
+        {
+            return CodeCompletionController.comp?.CompilerOptions.StandardLibrarySourceDirectory != null &&
+                !string.IsNullOrEmpty(file)
+                ? CodeCompletionNameHelper.FindSourceFileName(unitName, out _, language,
+                    Path.GetDirectoryName(Path.GetFullPath(file)))
+                : CodeCompletionNameHelper.FindSourceFileName(unitName, out _, language);
+        }
+
         private void AddStandardUnit(string unitName, Languages.Facade.ILanguage currentUnitLanguage)
         {
-            string unitPath = CodeCompletionController.comp?.CompilerOptions.StandardLibrarySourceDirectory != null &&
-                !string.IsNullOrEmpty(doc_name)
-                ? CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage,
-                    Path.GetDirectoryName(Path.GetFullPath(doc_name)))
-                : CodeCompletionNameHelper.FindSourceFileName(unitName, out _, currentUnitLanguage);
+            var timer = SemanticHoverDiagnostics.Enabled && StringConstants.pascalDefaultStandardModules.Contains(unitName, StringComparer.OrdinalIgnoreCase)
+                ? System.Diagnostics.Stopwatch.StartNew() : null;
+            string unitPath = FindStandardUnitPath(unitName, currentUnitLanguage, doc_name);
             if (unitPath != null)
             {
                 DomConverter dc = CodeCompletionController.comp_modules[unitPath] as DomConverter;
+                if (dc == null && StandardDomPacket.Restore(doc_name, unitPath, converter.controller))
+                    dc = CodeCompletionController.comp_modules[unitPath] as DomConverter;
+                bool cached = dc != null;
                 if (dc == null)
                 {
                     CodeCompletionController ccc = this.converter.controller.CreateDependencyController();
@@ -3900,6 +3947,8 @@ namespace CodeCompletion
                         entry_scope.AddName(unitName, dc.visitor.entry_scope);
                     }
                 }
+                if (timer != null)
+                    SemanticHoverDiagnostics.Write(doc_name, cached ? "stage-system-dom-cache" : "stage-system-dom", unitPath, timer.ElapsedMilliseconds);
             }
         }
 

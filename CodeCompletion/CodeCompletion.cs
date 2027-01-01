@@ -186,6 +186,48 @@ namespace CodeCompletion
 
         private static bool standardEnvironmentReady;
 
+        // Служебная программа не попадает в редактор и не подменяет модель открытого файла.
+        public static bool WarmupStandardEnvironment()
+        {
+            lock (compilationLock)
+            {
+                if (LegacyAnalysisSuspended || comp == null) return false;
+                var options = comp.CompilerOptions;
+                var previous = options.SourceFileName;
+                var path = Path.Combine(Path.GetTempPath(), "__pabc_warmup_" + Guid.NewGuid().ToString("N") + ".pas");
+                var timer = SemanticHoverDiagnostics.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
+                try
+                {
+                    StandardDomPacket.Restored = false;
+                    StandardDomPacket.Incoming = StandardDomPacket.Current ?? StandardDomFile.Load(path);
+                    var document = new CodeCompletionController().CompileOpenDocument(path, "begin end.", publishModule: false);
+                    if (document.is_compiled)
+                    {
+                        if (StandardDomPacket.Restored)
+                            StandardDomPacket.Current = StandardDomPacket.Incoming;
+                        else if (StandardDomPacket.Current == null)
+                        {
+                            StandardDomPacket.Capture(document);
+                            StandardDomFile.Save(path, StandardDomPacket.Current);
+                        }
+                    }
+                    return document.is_compiled;
+                }
+                catch (Exception error)
+                {
+                    SemanticHoverDiagnostics.Write(path, "warmup-error", error.Message, timer?.ElapsedMilliseconds ?? 0);
+                    return false;
+                }
+                finally
+                {
+                    StandardDomPacket.Incoming = null;
+                    options.SourceFileName = previous;
+                    if (timer != null)
+                        SemanticHoverDiagnostics.Write(path, "stage-warmup", null, timer.ElapsedMilliseconds);
+                }
+            }
+        }
+
         public static void InvalidateSemanticHover(string fileName = null)
         {
             SemanticHoverSnapshot.Invalidate(fileName);
@@ -353,6 +395,7 @@ namespace CodeCompletion
         private DomConverter CompileCore(string FileName, string Text, ParseMode mode, bool publishModule,
             bool standardEnvironmentOnly = false, bool deferSemanticCorrection = false, SemanticHoverSnapshot snapshot = null)
         {
+            var stageTimer = snapshot != null && SemanticHoverDiagnostics.Enabled ? System.Diagnostics.Stopwatch.StartNew() : null;
 #if PABCNET_MODERN
             RefreshReferenceAssemblies();
 #endif
@@ -447,6 +490,8 @@ namespace CodeCompletion
                 }
 #endif
                 PascalABCCompiler.NetHelper.NetHelper.reset();
+                if (stageTimer != null)
+                    SemanticHoverDiagnostics.Write(FileName, "stage-parse-references", null, stageTimer.ElapsedMilliseconds);
                 
                 if (snapshot != null)
                 {
@@ -632,9 +677,7 @@ namespace CodeCompletion
 
             DomConverter dconv = new DomConverter(this) { PublishModule = !navigationHeaders };
             dconv.visitor.IncludeImplementationHeaders = navigationHeaders;
-#if PABCNET_MODERN
             dconv.AnalysisSourceText = Text;
-#endif
 
             ILanguage currentLanguage = LanguageProvider.SelectLanguageByExtensionSafe(FileName);
             
