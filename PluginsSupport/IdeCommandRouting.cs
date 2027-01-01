@@ -9,6 +9,12 @@ namespace VisualPascalABCPlugins
         bool TryExecute(VisualEnvironmentCompilerAction action, object context);
     }
 
+    // Необязательный контракт: старые оболочки не обязаны запускать второй анализатор.
+    public interface IFrameworkIntelliSenseWarmup
+    {
+        System.Threading.Tasks.Task WarmupFrameworkAsync();
+    }
+
     public interface IWorkbenchCommandService
     {
         IDisposable RegisterCommandHandler(IIdeCommandHandler handler);

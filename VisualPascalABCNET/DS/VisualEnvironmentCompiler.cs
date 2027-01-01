@@ -152,7 +152,7 @@ namespace VisualPascalABC
             }
             CodeCompletion.CodeCompletionController.StandartDirectories = StandartDirectories;
 
-            this.CodeCompletionParserController.Init();
+            this.CodeCompletionParserController.Init(waitForPlatform: true);
             if (defaultCompilerType == PascalABCCompiler.CompilerType.Remote && !Tools.IsUnix())
                 LoadRemoteCompiler();
             else
@@ -308,7 +308,8 @@ namespace VisualPascalABC
         private void LoadPlugins(object state)
         {
             AddTextToCompilerMessages(VECStringResources.Get("LOAD_PLUGINS") + Environment.NewLine);
-            PluginsController.AddPlugins();
+            try { PluginsController.AddPlugins(); }
+            finally { CodeCompletionParserController.PlatformSelected(); }
             if (PluginsController.Plugins.Count == 0)
                 AddTextToCompilerMessages(VECStringResources.Get("PLUGINS_NOTFOUND") + Environment.NewLine);
             else

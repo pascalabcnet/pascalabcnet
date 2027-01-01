@@ -373,6 +373,11 @@ begin end.";
                     Check(SemanticWorker.PreviousHover(sampleFile, shifted.Replace("s.Substring", "q.Substring"),
                         nameOffset) == null, "hover does not reuse a renamed identifier");
                     var oldMembers = SemanticWorker.PreviousMembers(sampleFile, editedSample, editedDot);
+                    var changedType = sample.Replace("'abc'", "123");
+                    int changedDot = changedType.IndexOf("s.Substring", StringComparison.Ordinal) + 1;
+                    Check(fast.PreviousCompletionOffset(changedType, changedDot, '.') < 0 &&
+                          SemanticWorker.PreviousMembers(sampleFile, changedType, changedDot) == null,
+                        "changed receiver type cannot reuse string members during analysis");
                     var oldHelp = SemanticWorker.PreviousSignature(sampleFile, editedSample, editedDot + "Substring(".Length);
                     Check(oldMembers?.Any(s => s.name == "Substring") == true &&
                           oldHelp?.Signatures.Any(s => s.Contains("Substring")) == true && !busy.IsCompleted,

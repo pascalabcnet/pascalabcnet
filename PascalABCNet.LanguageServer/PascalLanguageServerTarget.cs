@@ -87,7 +87,7 @@ internal sealed class PascalLanguageServerTarget
                     service.ManualPackageRestore = options.Value<bool?>("manualNuGetRestore") == true;
                     service.BackgroundEditorHints = options.Value<bool?>("backgroundEditorHints") == true;
                     if (options.Value<bool?>("warmup") == true)
-                        service.StartBackgroundWarmup();
+                        _ = service.StartBackgroundWarmup();
                 }
                 return Task.FromResult(new InitializeResult
             {
@@ -138,7 +138,7 @@ internal sealed class PascalLanguageServerTarget
     public Task WarmupAsync()
     {
         if (_languageService is PascalLanguageService service)
-            service.StartBackgroundWarmup();
+            return service.StartBackgroundWarmup();
         return Task.CompletedTask;
     }
 

@@ -75,13 +75,11 @@ namespace CodeCompletion
                 before--;
                 after--;
             }
+            // Если до точки заменили часть старого текста, тип получателя мог
+            // измениться. Сопоставление по общему хвосту этого не проверяет.
+            // Для новой строки, вставленной без замены текста, сохраняем старую область.
+            if (before != prefix) return -1;
             if (offset >= after) return before + offset - after;
-            // A new expression on a new line belongs to the insertion scope.
-            int lineStart = current.LastIndexOf('\n', offset - 1) + 1;
-            int oldStart = before == 0 ? 0 : old.LastIndexOf('\n', before - 1) + 1;
-            if (lineStart >= prefix && oldStart >= prefix && oldStart + offset - lineStart <= before &&
-                string.CompareOrdinal(current, lineStart, old, oldStart, offset - lineStart) == 0)
-                return oldStart + offset - lineStart;
             return prefix;
         }
 

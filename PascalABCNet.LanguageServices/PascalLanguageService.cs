@@ -77,27 +77,24 @@ public sealed class PascalLanguageService : IPascalLanguageService
     }
 
     public DocumentStorage Documents { get; } = new();
-    private int warmupStarted;
+    private readonly object warmupGate = new();
+    private Task? warmup;
 
-    public void StartBackgroundWarmup()
+    public Task StartBackgroundWarmup()
     {
-        if (Interlocked.Exchange(ref warmupStarted, 1) != 0) return;
-        _ = Task.Run(WarmupAsync);
+        lock (warmupGate)
+            return warmup ??= Task.Run(WarmupAsync);
     }
 
     private async Task WarmupAsync()
     {
         try
         {
-            await ExecuteSerializedAsync(CodeCompletionController.WarmupStandardEnvironment, CancellationToken.None).ConfigureAwait(false);
+            await ExecuteSerializedAsync(() => CodeCompletionController.WarmupStandardEnvironment(), CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception error)
         {
             Console.Error.WriteLine("IntelliSense warmup: " + error.Message);
-        }
-        finally
-        {
-            Interlocked.Exchange(ref warmupStarted, 0);
         }
     }
 
@@ -523,7 +520,7 @@ public sealed class PascalLanguageService : IPascalLanguageService
             // A newly inserted line has no exact match in the old text. Use
             // its enclosing scope, just as the isolated background model does.
             modelOffset = ready.DomConverter.PreviousCompletionOffset(document.Text, triggerOffset, trigger);
-            return ready;
+            return modelOffset < 0 ? null : ready;
         }
         // Prefix recovery also reads cached units. Refresh pending imports first,
         // otherwise even a successful lookup may return members of an old base class.

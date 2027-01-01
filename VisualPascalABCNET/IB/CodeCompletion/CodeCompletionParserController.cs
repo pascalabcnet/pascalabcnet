@@ -106,8 +106,9 @@ namespace VisualPascalABC
             }
         }
 
-        public void Init()
+        public void Init(bool waitForPlatform = false)
         {
+            waitingForPlatform = waitForPlatform;
             //LanguageProvider.Instance.SourceFilesProvider = visualEnvironmentCompiler.SourceFilesProvider;
             CodeCompletion.CodeCompletionController.currentLanguageISO = PascalABCCompiler.StringResourcesLanguage.CurrentTwoLetterISO;
             // Поток разбора может стартовать раньше инициализации компилятора.
@@ -215,9 +216,23 @@ namespace VisualPascalABC
             parseRequested.Set();
         }
 
-        private int warmupPending = 1;
-        private readonly bool prewarm = Environment.GetEnvironmentVariable("PABC_FRAMEWORK_PREWARM") == "1";
-        private volatile bool prepared;
+        private volatile bool waitingForPlatform;
+        private volatile bool prewarm;
+        private readonly TaskCompletionSource<bool> warmed =
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void PlatformSelected()
+        {
+            waitingForPlatform = false;
+            parseRequested.Set();
+        }
+
+        internal Task WarmupFrameworkAsync()
+        {
+            prewarm = true;
+            parseRequested.Set();
+            return warmed.Task;
+        }
 
         internal static void DotTiming(string stage)
         {
@@ -234,7 +249,6 @@ namespace VisualPascalABC
 
         public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
         {
-            Interlocked.Exchange(ref warmupPending, prepared ? 0 : 1);
             foreach (string fileName in fileNames)
                 if (!string.IsNullOrEmpty(fileName)) RegisterFileForParsing(fileName);
             InvalidateAllFiles();
@@ -276,7 +290,7 @@ namespace VisualPascalABC
 
         private int GetNextParseDelay()
         {
-            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended)
+            if (waitingForPlatform || CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended)
                 return Timeout.Infinite;
 
             lock (parseQueueGate)
@@ -318,23 +332,19 @@ namespace VisualPascalABC
         internal void ParseInThread()
         {
             bool suspended = CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended;
-            if (suspended && (!prewarm || prepared)) return;
+            if (waitingForPlatform || suspended && !prewarm) return;
             // Сбой прогрева не должен останавливать разбор открытых документов или всю IDE.
             try
             {
                 if (CodeCompletion.CodeCompletionController.comp != null &&
                     visualEnvironmentCompiler?.UserOptions?.AllowCodeCompletion == true &&
-                    Interlocked.Exchange(ref warmupPending, 0) != 0)
+                    !warmed.Task.IsCompleted)
                 {
                     DotTiming(suspended ? "prewarm start" : "warmup start");
                     try
                     {
                         bool success = CodeCompletion.CodeCompletionController.WarmupStandardEnvironment(suspended);
-                        if (prewarm && success)
-                        {
-                            prepared = true;
-                            Interlocked.Exchange(ref warmupPending, 0);
-                        }
+                        warmed.TrySetResult(success);
                         DotTiming("warmup success=" + success);
                     }
                     finally { DotTiming("warmup end"); }
@@ -342,6 +352,7 @@ namespace VisualPascalABC
             }
             catch (Exception error)
             {
+                warmed.TrySetResult(false);
                 System.Diagnostics.Trace.TraceError("IntelliSense warmup: {0}", error);
             }
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;

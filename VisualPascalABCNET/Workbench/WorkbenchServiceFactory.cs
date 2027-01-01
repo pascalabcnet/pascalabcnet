@@ -10,8 +10,11 @@ using VisualPascalABCPlugins;
 
 namespace VisualPascalABC
 {
-    public class WorkbenchServiceContainer: IWorkbenchServiceContainer, IWorkbenchCommandService, IWorkbenchIntelliSenseUI
+    public class WorkbenchServiceContainer: IWorkbenchServiceContainer, IWorkbenchCommandService, IWorkbenchIntelliSenseUI, IFrameworkIntelliSenseWarmup
     {
+        public System.Threading.Tasks.Task WarmupFrameworkAsync() =>
+            WorkbenchServiceFactory.CodeCompletionParserController.WarmupFrameworkAsync();
+
         public IExternalIntelliSenseSession CreateIntelliSenseSession() =>
             new ExternalIntelliSenseSession(WorkbenchServiceFactory.Workbench.MainForm);
 

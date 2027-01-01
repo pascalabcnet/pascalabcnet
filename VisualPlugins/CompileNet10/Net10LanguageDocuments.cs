@@ -51,7 +51,6 @@ namespace VisualPascalABCPlugins
         private Task work = Task.CompletedTask;
         private bool working;
         private volatile bool active;
-        private int warmupPending;
         private volatile bool disposed;
         private bool cleanupStarted;
         private INet10LanguageClient client;
@@ -118,7 +117,6 @@ namespace VisualPascalABCPlugins
             debounce.Stop();
             if (active)
             {
-                Interlocked.Exchange(ref warmupPending, 1);
                 foreach (var document in events.GetOpenDocuments()) Attach(document);
                 Flush(); // Initial snapshot includes inactive and unsaved tabs.
             }
@@ -357,15 +355,51 @@ namespace VisualPascalABCPlugins
             // Retry only on the next editor/platform action, not an endless restart loop.
         }
 
-        private async Task ApplyAsync(Batch batch)
+        // Переключение платформы не ждёт завершения этой цепочки.
+        internal async Task WarmupPlatformsAsync(bool modernFirst, Func<Task> framework)
         {
-            if (disposed || batch.Sequence < appliedSequence) return;
-            var snapshots = batch.Items;
+            for (int step = 0; step < 2 && !disposed; step++)
+            {
+                try
+                {
+                    var prepare = (step == 0) == modernFirst ? WarmupAsync() : framework();
+                    await prepare.ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    if (!disposed) System.Diagnostics.Trace.TraceWarning("IntelliSense warmup: {0}", error);
+                }
+            }
+        }
+
+        // Запуск без подключения вкладок. Ожидание прогрева не занимает очередь редактора.
+        private async Task WarmupAsync()
+        {
+            INet10LanguageClient connection;
+            await operations.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (disposed) return;
+                await EnsureClientAsync(true).ConfigureAwait(false);
+                connection = client;
+            }
+            catch (Exception error)
+            {
+                if (!disposed) ConnectionFailed(error);
+                throw;
+            }
+            finally { operations.Release(); }
+            if (connection != null && !disposed)
+                await connection.RequestAsync("pascalabc/warmup", null, lifetime.Token).ConfigureAwait(false);
+        }
+
+        private async Task EnsureClientAsync(bool start)
+        {
             if (client != null && !client.IsConnected)
             {
                 ConnectionFailed(new IOException("соединение закрыто"));
             }
-            if (client == null && active)
+            if (client == null && start)
             {
                 if (utcNow() < retryAfter) return;
                 Report("LSP: подключение…");
@@ -389,11 +423,15 @@ namespace VisualPascalABCPlugins
                     if (active && !disposed && ReferenceEquals(client, connection))
                         Report("LSP: связь потеряна — " + error.Message);
                 };
-                Interlocked.Exchange(ref warmupPending, 0);
                 await client.StartAsync(warmup: true).ConfigureAwait(false);
             }
-            else if (active && client != null && Interlocked.Exchange(ref warmupPending, 0) != 0)
-                await client.NotifyAsync("pascalabc/warmup", null).ConfigureAwait(false);
+        }
+
+        private async Task ApplyAsync(Batch batch)
+        {
+            if (disposed || batch.Sequence < appliedSequence) return;
+            var snapshots = batch.Items;
+            await EnsureClientAsync(active).ConfigureAwait(false);
             if (disposed || client == null) return;
 #if PABC_LINUX_PLUGIN
             var names = new HashSet<string>(snapshots.Select(item => item.Uri), StringComparer.Ordinal);

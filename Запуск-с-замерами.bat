@@ -10,7 +10,6 @@ echo Log: "%PABC_FRAMEWORK_TIMING%"
 echo IDE: "%ide%">"%PABC_FRAMEWORK_TIMING%"
 if not exist "%PABC_FRAMEWORK_TIMING%" goto failed
 for %%F in ("%ide%") do echo EXE timestamp: %%~tF>>"%PABC_FRAMEWORK_TIMING%"
-set "PABC_FRAMEWORK_PREWARM=1"
 echo ==== Prewarm ====>>"%PABC_FRAMEWORK_TIMING%"
 echo Start in .NET 10, open PABCSystem, wait 10 seconds, switch to Framework and type a.
 start "" /wait "%ide%"

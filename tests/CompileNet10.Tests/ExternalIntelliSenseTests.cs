@@ -160,8 +160,13 @@ internal static partial class Program
                         System.Threading.Thread.Sleep(1);
                     }
                     Check(reopened, "Ctrl+Space opens completion for Sle");
-                    area.ExecuteDialogKey(Keys.Enter);
-                    Check(editor.Document.TextContent == "Sleep", "completion replaces Sle exactly once");
+                    var popup = windowField.GetValue(session);
+                    var beforeEnter = editor.Document.TextContent;
+                    int caretBeforeEnter = area.Caret.Offset;
+                    bool handled = area.ExecuteDialogKey(Keys.Enter);
+                    Check(editor.Document.TextContent == "Sleep", "completion replaces Sle exactly once" +
+                        $"; before=[{beforeEnter}], caret={caretBeforeEnter}, popup={popup != null}, " +
+                        $"handled={handled}, after=[{editor.Document.TextContent}], caret={area.Caret.Offset}");
                     sync.SetActive(false);
                 }
             }

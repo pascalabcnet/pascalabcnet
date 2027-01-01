@@ -37,6 +37,7 @@ namespace VisualPascalABCPlugins
 #endif
 #if !PABC_LINUX_PLUGIN
         private Net10LanguageDocuments languageDocuments;
+        private bool warmupScheduled;
         private IExternalIntelliSenseSession languageUI;
         private Net10Completion languageCompletion;
         private Net10Hover languageHover;
@@ -306,6 +307,14 @@ namespace VisualPascalABCPlugins
             status.SetLanguageRestoreVisible(enabled && runner == null &&
                 !workbench.ServiceContainer.RunService.IsRun() && !workbench.DebuggerManager.IsRunning);
             languageDocuments?.SetActive(enabled);
+            if (!warmupScheduled && modernRuntimeAvailable && languageDocuments != null &&
+                workbench.UserOptions.AllowCodeCompletion && commandService is IFrameworkIntelliSenseWarmup framework)
+            {
+                warmupScheduled = true;
+                var documents = languageDocuments;
+                _ = System.Threading.Tasks.Task.Run(() =>
+                    documents.WarmupPlatformsAsync(selected, framework.WarmupFrameworkAsync));
+            }
             if (!enabled) status.ClearRestores("language");
             languageCompletion?.SetActive(enabled && workbench.UserOptions.CodeCompletionDot);
             languageHover?.SetActive(enabled && workbench.UserOptions.CodeCompletionHint);

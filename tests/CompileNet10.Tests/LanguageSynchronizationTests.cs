@@ -307,8 +307,8 @@ internal static partial class Program
                 sync.SetActive(true); sync.WhenIdleAsync().GetAwaiter().GetResult();
                 Check(clients.Count == 1 && (string)DocumentValue(fake.Messages.Last(), "text") == "begin Print(4); end.",
                     "resume replays latest unsaved state without another server process");
-                Check(fake.Messages.Count(item => item.Item1 == "pascalabc/warmup") == 1,
-                    "reactivating the platform requests one warmup on the existing server");
+                Check(fake.Messages.All(item => item.Item1 != "pascalabc/warmup"),
+                    "reactivating the platform does not warm up the existing server again");
                 fake.FailNext = true;
                 first.TextEditor.Document.TextContent = "begin Print(5); end.";
                 sync.Flush(); sync.WhenIdleAsync().GetAwaiter().GetResult();
@@ -331,6 +331,34 @@ internal static partial class Program
             sync.Flush();
             Check(clients.Last().Messages.Count == finalCount && !Directory.Exists(unique),
                 "disposed synchronization ignores events and never writes unsaved source files");
+        }
+
+        foreach (bool modernFirst in new[] { true, false })
+        {
+            var warmupClient = new FakeLanguageClient();
+            var firstReady = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int frameworkStarts = 0;
+            warmupClient.Request = (method, args, token) => modernFirst ? firstReady.Task : Task.FromResult<object>(null);
+            using (var documents = new Net10LanguageDocuments(new WorkbenchDocumentEventSource(
+                () => Array.Empty<ICodeFileDocument>()), () => warmupClient, _ => { }))
+            {
+                var preparation = documents.WarmupPlatformsAsync(modernFirst, () =>
+                {
+                    frameworkStarts++;
+                    return modernFirst ? Task.CompletedTask : firstReady.Task;
+                });
+                Check(warmupClient.Starts == (modernFirst ? 1 : 0) && frameworkStarts == (modernFirst ? 0 : 1),
+                    "only the selected platform starts before its warmup completes");
+                firstReady.SetResult(null);
+                preparation.GetAwaiter().GetResult();
+                Check(frameworkStarts == 1 && warmupClient.Starts == 1 && warmupClient.Warmup &&
+                    warmupClient.Messages.Count == 1 && warmupClient.Messages.First().Item1 == "pascalabc/warmup",
+                    "both platforms warm up once without opening documents");
+                documents.SetActive(true);
+                documents.WhenIdleAsync().GetAwaiter().GetResult();
+                Check(warmupClient.Starts == 1 && warmupClient.Messages.Count == 1,
+                    "switching to the prewarmed server does not repeat warmup");
+            }
         }
 
         var emptyClient = new FakeLanguageClient();
