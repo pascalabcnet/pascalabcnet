@@ -169,10 +169,18 @@ namespace VisualPascalABC
         internal void ParseInThread()
         {
             if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;
-            if (visualEnvironmentCompiler.UserOptions.AllowCodeCompletion &&
-                CodeCompletion.CodeCompletionController.comp != null &&
-                System.Threading.Interlocked.Exchange(ref warmupPending, 0) != 0)
-                CodeCompletion.CodeCompletionController.WarmupStandardEnvironment();
+            // Сбой прогрева не должен останавливать разбор открытых документов или всю IDE.
+            try
+            {
+                if (CodeCompletion.CodeCompletionController.comp != null &&
+                    visualEnvironmentCompiler?.UserOptions?.AllowCodeCompletion == true &&
+                    System.Threading.Interlocked.Exchange(ref warmupPending, 0) != 0)
+                    CodeCompletion.CodeCompletionController.WarmupStandardEnvironment();
+            }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.TraceError("IntelliSense warmup: {0}", error);
+            }
             try
             {
                 HashSet<string> recomp_files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
