@@ -23,6 +23,7 @@ namespace VisualPascalABC
             get => CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended;
             set
             {
+                CodeCompletionParserController.DotTiming(value ? "switch net10" : "switch framework");
                 CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended = value;
                 var workbench = WorkbenchServiceFactory.Workbench;
                 if (workbench.MainForm.IsDisposed) return;

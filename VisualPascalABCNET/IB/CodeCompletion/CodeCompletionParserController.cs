@@ -213,6 +213,8 @@ namespace VisualPascalABC
         }
 
         private int warmupPending = 1;
+        private readonly bool prewarm = Environment.GetEnvironmentVariable("PABC_FRAMEWORK_PREWARM") == "1";
+        private volatile bool prepared;
 
         internal static void DotTiming(string stage)
         {
@@ -229,7 +231,7 @@ namespace VisualPascalABC
 
         public void ResumeForOpenDocuments(IEnumerable<string> fileNames)
         {
-            Interlocked.Exchange(ref warmupPending, 1);
+            Interlocked.Exchange(ref warmupPending, prepared ? 0 : 1);
             foreach (string fileName in fileNames)
                 if (!string.IsNullOrEmpty(fileName)) RegisterFileForParsing(fileName);
             InvalidateAllFiles();
@@ -312,7 +314,8 @@ namespace VisualPascalABC
 
         internal void ParseInThread()
         {
-            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;
+            bool suspended = CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended;
+            if (suspended && (!prewarm || prepared)) return;
             // Сбой прогрева не должен останавливать разбор открытых документов или всю IDE.
             try
             {
@@ -320,8 +323,17 @@ namespace VisualPascalABC
                     visualEnvironmentCompiler?.UserOptions?.AllowCodeCompletion == true &&
                     Interlocked.Exchange(ref warmupPending, 0) != 0)
                 {
-                    DotTiming("warmup start");
-                    try { CodeCompletion.CodeCompletionController.WarmupStandardEnvironment(); }
+                    DotTiming(suspended ? "prewarm start" : "warmup start");
+                    try
+                    {
+                        bool success = CodeCompletion.CodeCompletionController.WarmupStandardEnvironment(suspended);
+                        if (prewarm && success)
+                        {
+                            prepared = true;
+                            Interlocked.Exchange(ref warmupPending, 0);
+                        }
+                        DotTiming("warmup success=" + success);
+                    }
                     finally { DotTiming("warmup end"); }
                 }
             }
@@ -329,6 +341,7 @@ namespace VisualPascalABC
             {
                 System.Diagnostics.Trace.TraceError("IntelliSense warmup: {0}", error);
             }
+            if (CodeCompletion.CodeCompletionController.LegacyAnalysisSuspended) return;
             try
             {
                 HashSet<string> recomp_files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -187,11 +187,13 @@ namespace CodeCompletion
         private static bool standardEnvironmentReady;
 
         // Служебная программа не попадает в редактор и не подменяет модель открытого файла.
-        public static bool WarmupStandardEnvironment()
+        public static bool WarmupStandardEnvironment() => WarmupStandardEnvironment(false);
+
+        public static bool WarmupStandardEnvironment(bool prepareWhileSuspended)
         {
             lock (compilationLock)
             {
-                if (LegacyAnalysisSuspended || comp == null) return false;
+                if ((LegacyAnalysisSuspended && !prepareWhileSuspended) || comp == null) return false;
                 var options = comp.CompilerOptions;
                 var previous = options.SourceFileName;
                 var path = Path.Combine(Path.GetTempPath(), "__pabc_warmup_" + Guid.NewGuid().ToString("N") + ".pas");
