@@ -13,7 +13,7 @@ using ICSharpCode.TextEditor.Document;
 
 namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 {
-	public class PABCNETCodeCompletionWindow : AbstractCompletionWindow
+	public partial class PABCNETCodeCompletionWindow : AbstractCompletionWindow
 	{
 		ICompletionData[] completionData;
        	PABCNETCodeCompletionListView codeCompletionListView;
@@ -122,15 +122,34 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			Controls.Add(codeCompletionListView);
 			
 			int MaxListLength = VisualPascalABC.Constants.CompletionWindowMaxListLength;
-			if (completionData.Length > MaxListLength) {
+			{
 				vScrollBar.Dock = DockStyle.Right;
 				vScrollBar.Minimum = 0;
 				vScrollBar.Maximum = completionData.Length - 1;
 				vScrollBar.SmallChange = 1;
 				vScrollBar.LargeChange = MaxListLength;
 				codeCompletionListView.FirstItemChanged += new EventHandler(CodeCompletionListViewFirstItemChanged);
+				vScrollBar.Visible = completionData.Length > MaxListLength;
 				Controls.Add(vScrollBar);
 			}
+            UpdateCompletionSize(preserveOrder);
+
+			if (declarationViewWindow == null) {
+				declarationViewWindow = new DeclarationWindow(parentForm);
+				declarationViewWindow.CompletionWindow = this;
+                declarationViewWindow.Font = new Font(VisualPascalABC.Constants.CompletionWindowDeclarationViewWindowFontName, declarationViewWindow.Font.Size);
+			}
+            declarationViewWindow.MouseMove += ControlMouseMove;
+            control.Focus();
+            CodeCompletionListViewSelectedItemChanged(this, EventArgs.Empty);
+            InitializeSelection(completionDataProvider);
+            vScrollBar.ValueChanged += VScrollBarValueChanged;
+            document.DocumentAboutToBeChanged += DocumentAboutToBeChanged;
+        }
+
+        private void UpdateCompletionSize(bool preserveOrder)
+        {
+            int MaxListLength = VisualPascalABC.Constants.CompletionWindowMaxListLength;
             int minWidth = VisualPascalABC.Constants.CompletionWindowWidth;
             // NuGet package IDs need more room; ordinary completion remains capped at a
             // quarter of the working area so unusually long symbols do not fill the screen.
@@ -155,16 +174,10 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
                                         codeCompletionListView.ItemHeight * Math.Min(MaxListLength, completionData.Length) + 2);
 			SetLocation();
 			
-			if (declarationViewWindow == null) {
-				declarationViewWindow = new DeclarationWindow(parentForm);
-				declarationViewWindow.CompletionWindow = this;
-                declarationViewWindow.Font = new Font(VisualPascalABC.Constants.CompletionWindowDeclarationViewWindowFontName, declarationViewWindow.Font.Size);
-			}            
-            //DS закоментил, это желтый квадрат при старте
-			//declarationViewWindow.ShowDeclarationViewWindow();
-			declarationViewWindow.MouseMove += ControlMouseMove;
-			control.Focus();
-			CodeCompletionListViewSelectedItemChanged(this, EventArgs.Empty);
+        }
+
+        private void InitializeSelection(ICompletionDataProvider completionDataProvider)
+        {
 			
 			if (completionDataProvider is VisualPascalABC.CodeCompletionProvider legacy && legacy.DefaultCompletionElement != null) {
 				if ((completionDataProvider as VisualPascalABC.CodeCompletionProvider).ByFirstChar)
@@ -179,8 +192,6 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 				CaretOffsetChanged(this, EventArgs.Empty);
 			}
 			
-			vScrollBar.ValueChanged += VScrollBarValueChanged;
-			document.DocumentAboutToBeChanged += DocumentAboutToBeChanged;
 		}
 		
 		bool inScrollUpdate;

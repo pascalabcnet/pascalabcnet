@@ -92,6 +92,7 @@
     </Compile>
     <Compile Include="DS\NavigationManager.cs" />
     <Compile Include="DS\CodeCompletionVisual\CodeCompletionListView.cs" />
+    <Compile Include="DS\CodeCompletionVisual\CompletionRefresh.cs" />
     <Compile Include="DS\CodeCompletionVisual\CodeCompletionWindow.cs">
       <SubType>Form</SubType>
     </Compile>

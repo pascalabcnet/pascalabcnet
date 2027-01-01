@@ -224,12 +224,13 @@ namespace VisualPascalABCPlugins
             return true;
         }
 
-        private void StartCompletionRequest(ICodeFileDocument document, long ticket, char? trigger, int? memberStart = null)
+        private void StartCompletionRequest(ICodeFileDocument document, long ticket, char? trigger, int? memberStart = null,
+            Net10CompletionContext refreshing = null)
         {
             pendingDot = trigger == '.';
             pending = new Net10CompletionContext(document, memberStart);
             cancellation = new CancellationTokenSource();
-            _ = RequestAsync(pending, ticket, cancellation.Token, trigger);
+            _ = RequestAsync(pending, ticket, cancellation.Token, trigger, refreshing);
         }
 
         private void HintClosed(IntelliSenseHint hint)
@@ -242,7 +243,7 @@ namespace VisualPascalABCPlugins
             var context = pending != null ? (pendingDot ? pending : null) : displayed ?? waitingForModel;
             if (context?.Document != document || !CanShow(document) || !context.IsCurrent(out _)) return;
             Invalidate();
-            StartCompletionRequest(document, generation, '.', context.Offset);
+            StartCompletionRequest(document, generation, '.', context.Offset, displayed);
         }
 
         internal static bool FollowsNew(IDocument document, int offset)
@@ -322,7 +323,8 @@ namespace VisualPascalABCPlugins
             });
         }
 
-        private async Task RequestAsync(Net10CompletionContext context, long ticket, CancellationToken token, char? trigger)
+        private async Task RequestAsync(Net10CompletionContext context, long ticket, CancellationToken token, char? trigger,
+            Net10CompletionContext refreshing)
         {
             var area = context.Document.TextEditor.ActiveTextAreaControl.TextArea;
             object response = null;
@@ -340,10 +342,15 @@ namespace VisualPascalABCPlugins
                 if (token.IsCancellationRequested || !CanShow(context.Document) || !context.IsCurrent(out var prefix)) return;
                 var provider = new Net10CompletionProvider(response, ui, prefix);
                 pending = null;
+                if (refreshing != null)
+                {
+                    if (displayed == refreshing && ui is IExternalCompletionRefresh host)
+                        host.RefreshCompletion(context.Document, provider, provider.DefaultIndex >= 0);
+                    return;
+                }
                 if (provider.Items.Length == 0)
                 {
                     if (trigger == '.') waitingForModel = context;
-                    if (displayed != null && trigger == '.') CloseWindow();
                     return;
                 }
                 Opening?.Invoke(); // Avoid two dialog-key consumers for completion and parameter help.

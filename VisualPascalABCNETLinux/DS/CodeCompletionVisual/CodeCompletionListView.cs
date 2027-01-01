@@ -97,7 +97,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 	/// <summary>
 	/// Description of CodeCompletionListView.
 	/// </summary>
-	public class PABCNETCodeCompletionListView: System.Windows.Forms.UserControl
+	public partial class PABCNETCodeCompletionListView: System.Windows.Forms.UserControl
 	{
 		ICompletionData[] completionData;
 		int               firstItem    = 0;
@@ -172,7 +172,7 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
                          data.ImageIndex == (externalImages ?? VisualPascalABC.CodeCompletionProvider.ImagesProvider).IconNumberPrivateMethod ||
                          data.ImageIndex == (externalImages ?? VisualPascalABC.CodeCompletionProvider.ImagesProvider).IconNumberProtectedMethod)
                 {
-                    if (!data.Description.Contains("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + ")"))
+                    if (data.Description == null || !data.Description.Contains("(" + PascalABCCompiler.StringResources.Get("CODE_COMPLETION_EXTENSION") + ")"))
                         meths.Add(data);
                     else
                         extension_meths.Add(data);
@@ -226,11 +226,8 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
             externalImages = images;
 			TabStop = false;
 			SetStyle(ControlStyles.Selectable, false);
-			if (preserveOrder) { }
-            else if (VisualPascalABC.VisualPABCSingleton.MainForm.UserOptions.ShowCompletionInfoByGroup && is_by_dot)
-				completionData = SortByGroup(completionData);
-			else
-				Array.Sort(completionData);
+            DoubleBuffered = true;
+            completionData = OrderItems(completionData, is_by_dot, preserveOrder);
 			this.completionData = completionData;
 			for (int i=0; i<completionData.Length; i++)
 				cache.Add(completionData[i],i);

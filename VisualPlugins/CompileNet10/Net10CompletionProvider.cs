@@ -11,9 +11,10 @@ namespace VisualPascalABCPlugins
     // Data adapter only. The host owns the popup, keyboard navigation and prefix replacement.
     internal sealed class Net10CompletionProvider : ICompletionDataProvider
     {
-        private sealed class Item : DefaultCompletionData
+        private sealed class Item : DefaultCompletionData, IExternalCompletionItem
         {
             private readonly string insertion;
+            public string InsertionText => insertion;
             public Item(string label, string insertion, string description, int image)
                 : base(label, description, image) { this.insertion = insertion; }
             public override bool InsertAction(TextArea area, char ch) { area.InsertString(insertion); return false; }

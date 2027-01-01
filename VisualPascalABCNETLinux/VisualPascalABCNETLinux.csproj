@@ -98,6 +98,7 @@
       <Link>DS\NavigationManager.cs</Link>
     </Compile>
     <Compile Include="DS\CodeCompletionVisual\CodeCompletionListView.cs" />
+    <Compile Include="..\VisualPascalABCNET\DS\CodeCompletionVisual\CompletionRefresh.cs" />
     <Compile Include="DS\CodeCompletionVisual\CompletionDocumentation.cs" />
     <Compile Include="DS\CodeCompletionVisual\PassivePopupWindow.cs" />
     <Compile Include="DS\CodeCompletionVisual\CodeCompletionWindow.cs">

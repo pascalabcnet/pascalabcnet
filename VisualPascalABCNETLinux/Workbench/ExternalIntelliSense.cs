@@ -10,7 +10,7 @@ namespace VisualPascalABC
 {
     // Adapt the existing Linux widgets; their key handling, positioning, fonts
     // and nested-parameter stack stay in the same implementations as before.
-    public sealed class ExternalIntelliSenseSession : IExternalIntelliSenseSession, IExternalNavigationSession
+    public sealed class ExternalIntelliSenseSession : IExternalIntelliSenseSession, IExternalNavigationSession, IExternalCompletionRefresh
     {
         private readonly Form parent;
         private CodeCompletionImagesProvider images;
@@ -87,6 +87,13 @@ namespace VisualPascalABC
             {
                 if (ReferenceEquals(completion, shown)) { completion = null; NotifyClosed(IntelliSenseHint.Completion); }
             };
+        }
+
+        public void RefreshCompletion(ICodeFileDocument document, ICompletionDataProvider provider, bool preserveOrder)
+        {
+            if (disposed || completion == null || completion.IsDisposed || document.TextEditor.IsDisposed) return;
+            var items = provider.GenerateCompletionData(document.FileName, document.TextEditor.ActiveTextAreaControl.TextArea, '\0');
+            completion.RefreshItems(provider, items, preserveOrder);
         }
 
         public void ShowHover(ICodeFileDocument document, TextLocation position, Point mousePosition, string description)

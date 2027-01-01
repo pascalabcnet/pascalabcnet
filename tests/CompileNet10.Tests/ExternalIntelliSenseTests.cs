@@ -95,19 +95,29 @@ internal static partial class Program
                     Check(reopened && editor.Document.TextContent == "s." && area.Focused,
                         "Ctrl+Space reopens the member list without editing the document");
                     reopened = false;
+                    int closedBeforeReady = closed;
+                    const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+                    var windowField = typeof(ExternalIntelliSenseSession).GetField("completion", fields);
+                    var window = windowField.GetValue(session);
+                    var dataField = window.GetType().GetField("completionData", fields);
+                    var original = dataField.GetValue(window);
+                    session.RefreshCompletion(document, new Net10CompletionProvider(CompletionResponse(), session, ""), false);
+                    Check(ReferenceEquals(original, dataField.GetValue(window)), "identical items keep the original list");
+                    client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(
+                        new object[] { new Dictionary<string, object> { ["label"] = "Substring", ["insertText"] = "NewSubstring", ["kind"] = 2 } });
                     client.Ready(new Uri(document.FileName).AbsoluteUri, 2);
                     timeout.Restart();
-                    while (!reopened && timeout.ElapsedMilliseconds < 3000)
+                    while (ReferenceEquals(original, dataField.GetValue(window)) && timeout.ElapsedMilliseconds < 3000)
                     {
                         Application.DoEvents();
                         System.Threading.Thread.Sleep(1);
                     }
-                    Check(reopened && editor.Document.TextContent == "s." && area.Focused,
-                        "the ready model refreshes the open member list");
+                    Check(!ReferenceEquals(original, dataField.GetValue(window)) && ReferenceEquals(window, windowField.GetValue(session)) &&
+                        !reopened && closed == closedBeforeReady && area.Focused, "the ready model updates the existing window");
                     area.SimulateKeyPress('S');
                     area.SimulateKeyPress('u');
                     area.ExecuteDialogKey(Keys.Enter);
-                    Check(editor.Document.TextContent == "s.Substring", "reopened member list inserts the selected name once");
+                    Check(editor.Document.TextContent == "s.NewSubstring", "the updated list inserts the new text once");
                     editor.Document.TextContent = "s.";
                     area.Caret.Position = editor.Document.OffsetToPosition(2);
                     client.Completion = (parameters, token) => System.Threading.Tasks.Task.FromResult<object>(null);

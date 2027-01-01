@@ -49,6 +49,16 @@ namespace VisualPascalABCPlugins
     // All calls/events run on the IDE thread. A session owns only its own popups.
     // Dispose is idempotent; late calls on a disposed session are ignored.
     // Providers may use the host's images but must not dispose or modify them.
+    public interface IExternalCompletionRefresh
+    {
+        void RefreshCompletion(ICodeFileDocument document, ICompletionDataProvider provider, bool preserveOrder);
+    }
+
+    public interface IExternalCompletionItem : ICompletionData
+    {
+        string InsertionText { get; }
+    }
+
     public interface IExternalIntelliSenseSession : IDisposable
     {
         ImageList CompletionImages { get; }

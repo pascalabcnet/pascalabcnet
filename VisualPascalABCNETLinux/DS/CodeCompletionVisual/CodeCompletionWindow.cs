@@ -13,7 +13,7 @@ using ICSharpCode.TextEditor.Document;
 
 namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 {
-	public class PABCNETCodeCompletionWindow : PassivePopupWindow
+	public partial class PABCNETCodeCompletionWindow : PassivePopupWindow
 	{
 		private readonly Form parentForm;
 		protected readonly TextEditorControl control;
@@ -110,7 +110,15 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
         public void CalcFormWidth()
         {
             preferredWidth = codeCompletionListView.MeasureContentWidth() + 2 +
-                (vScrollBar.Parent == content ? vScrollBar.Width : 0);
+                (completionData.Length > VisualPascalABC.Constants.CompletionWindowMaxListLength ? vScrollBar.Width : 0);
+        }
+
+        private void UpdateCompletionSize(bool preserveOrder)
+        {
+            int limit = VisualPascalABC.Constants.CompletionWindowMaxListLength;
+            drawingSize.Height = codeCompletionListView.ItemHeight * Math.Min(limit, completionData.Length) + 2;
+            CalcFormWidth();
+            SetLocation();
         }
         
         public static PABCNETCodeCompletionWindow ShowCompletionWindowWithFirstChar(Form parent, TextEditorControl control, string fileName, ICompletionDataProvider completionDataProvider, char firstChar, PascalABCCompiler.Contracts.Parsers.KeywordKind keyw)
@@ -157,13 +165,14 @@ namespace ICSharpCode.TextEditor.Gui.CompletionWindow
 			content.Controls.Add(codeCompletionListView);
 			
 			int MaxListLength = VisualPascalABC.Constants.CompletionWindowMaxListLength;
-			if (completionData.Length > MaxListLength) {
+			{
 				vScrollBar.Dock = DockStyle.Right;
 				vScrollBar.Minimum = 0;
 				vScrollBar.Maximum = completionData.Length - 1;
 				vScrollBar.SmallChange = 1;
 				vScrollBar.LargeChange = MaxListLength;
 				codeCompletionListView.FirstItemChanged += new EventHandler(CodeCompletionListViewFirstItemChanged);
+				vScrollBar.Visible = completionData.Length > MaxListLength;
 				content.Controls.Add(vScrollBar);
 			}
 			contentHost = new CompletionContentHost(content) {

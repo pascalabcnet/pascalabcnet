@@ -293,13 +293,17 @@ namespace VisualPascalABC
                     {
                         bool? shown = CodeCompletion.CodeCompletionController.TryEditorQuery<bool?>(() =>
                         {
-                            if (previousWindow != null && previousWindow != codeCompletionWindow ||
-                                previousInsight != null && previousInsight != insightWindow)
+                            if (previousInsight != null && previousInsight != insightWindow)
                                 return true; // The user dismissed the provisional window.
-                            if (previousWindow != null && previousWindow == codeCompletionWindow)
+                            if (previousWindow != null)
                             {
-                                previousWindow.Close();
-                                previousWindow = null;
+                                if (previousWindow != codeCompletionWindow) return true;
+                                var fresh = new CodeCompletionProvider { PreparedModel = model };
+                                var items = fresh.GenerateCompletionDataWithKeyword(file, area, '_', KeywordKind.None);
+                                fresh.PreparedModel = null;
+                                if (items == null || items.Length == 0) return false;
+                                previousWindow.RefreshItems(fresh, items, false);
+                                return true;
                             }
                             if (previousInsight != null && previousInsight == insightWindow)
                             {
