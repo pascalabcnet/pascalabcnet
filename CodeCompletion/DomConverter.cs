@@ -104,11 +104,30 @@ namespace CodeCompletion
                 newEnd--;
             }
 
+            int lineStart = triggerOffset == 0 ? 0 : current.LastIndexOf('\n', triggerOffset - 1) + 1;
+#if NETFRAMEWORK
+            // A new expression on its own line can use the enclosing scope of the
+            // last successful DOM. Only accept an insertion: edits to declarations
+            // elsewhere in the same body must still wait for a fresh model.
+            int nextLine = current.Length > old.Length ? current.IndexOf('\n', triggerOffset) + 1 : 0;
+            bool insertedLine = nextLine > triggerOffset && current.Length - old.Length == nextLine - lineStart &&
+                lineStart <= prefix && string.CompareOrdinal(old, lineStart, current, nextLine, old.Length - lineStart) == 0;
+            // Enter may have been analysed before the receiver was typed.
+            bool filledBlankLine = oldEnd == prefix && prefix >= lineStart &&
+                string.IsNullOrWhiteSpace(old.Substring(lineStart, prefix - lineStart)) &&
+                prefix < old.Length && (old[prefix] == '\r' || old[prefix] == '\n') &&
+                IsTriggerEdit(current, triggerOffset, newEnd, trigger);
+            if (lineStart > 0 && (insertedLine || filledBlankLine) && BodyAt(lineStart) != null)
+            {
+                modelOffset = lineStart;
+                return true;
+            }
+
+#endif
             if (prefix < triggerOffset)
             {
                 // The edit precedes the receiver. Anchor the old position at the
                 // matching suffix, allowing an unfinished selector on this line.
-                int lineStart = current.LastIndexOf('\n', triggerOffset - 1) + 1;
                 int oldLine = oldEnd == 0 ? 0 : old.LastIndexOf('\n', oldEnd - 1) + 1;
                 modelOffset = oldLine + triggerOffset - lineStart;
                 if (modelOffset > oldEnd || modelOffset < prefix ||

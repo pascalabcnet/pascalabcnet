@@ -265,6 +265,22 @@ end;
 procedure Third; begin Println(2); end;
 begin end.";
             var procedureModel = controller.CompileOpenDocument(sampleFile, procedures, false);
+#if NETFRAMEWORK
+            var blankLine = procedures.Replace("  s.Substring(0, 1);", "  \n  s.Substring(0, 1);");
+            var blankModel = controller.CompileOpenDocument(sampleFile, blankLine, false);
+            foreach (var trigger in new[] { "s.", "s.Substring(" })
+            {
+                var edited = procedures.Replace("  s.Substring(0, 1);", "  " + trigger + "\n  s.Substring(0, 1);");
+                int offset = edited.IndexOf("  " + trigger, StringComparison.Ordinal) + 1 + trigger.Length;
+                Check(procedureModel.TryGetCompletionOffset(edited, offset, trigger[trigger.Length - 1], out int mapped)
+                    && mapped == procedures.IndexOf("  s.Substring(0, 1);", StringComparison.Ordinal),
+                    "new line reuses the enclosing scope " + trigger);
+                Check(blankModel.TryGetCompletionOffset(edited, offset, trigger[trigger.Length - 1], out int blankOffset)
+                    && blankOffset == mapped, "already parsed blank line reuses the enclosing scope " + trigger);
+                Check(!procedureModel.TryGetCompletionOffset(edited.Replace("'abc'", "12345"), offset,
+                    trigger[trigger.Length - 1], out _), "new line rejects an earlier type change " + trigger);
+            }
+#endif
             var changedReceiver = procedures.Replace("'abc'", "Arr(1,2)");
             int receiverDot = changedReceiver.IndexOf("s.Substring", StringComparison.Ordinal) + 1;
             int receiverLine = 7, receiverColumn = 3;
