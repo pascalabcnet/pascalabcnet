@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>PabcNuGet.SampleLib</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>PascalABC.NET</Authors>
+    <Description>Минимальная библиотека для проверки локального BaGet.</Description>
+  </PropertyGroup>
+
+</Project>

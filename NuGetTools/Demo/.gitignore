@@ -1,0 +1,10 @@
+bin/
+obj/
+.cache/
+*.nupkg
+demo.exe
+demo.deps.json
+demo.runtimeconfig.json
+demo-chase.exe
+demo-chase.deps.json
+demo-chase.runtimeconfig.json

@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="PabcNuGet.Core/PabcNuGet.Core.csproj" />
+  <Project Path="PabcNuGet.Core.Tests/PabcNuGet.Core.Tests.csproj" />
+  <Project Path="PabcNuGet.Cli/PabcNuGet.Cli.csproj" />
+  <Project Path="PabcNuGet.Cli.Tests/PabcNuGet.Cli.Tests.csproj" />
+  <Project Path="PabcNuGet.Packager/PabcNuGet.Packager.csproj" />
+</Solution>
